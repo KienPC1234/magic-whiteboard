@@ -1,0 +1,156 @@
+"""PDF import (rasterize pages + extract text) and annotated PDF export using PyMuPDF."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+import pymupdf
+
+from .db import EXPORTS_DIR, UPLOADS_DIR
+from .models import BoardElement, new_id
+
+
+def hex_to_rgb01(color: str) -> tuple[float, float, float]:
+    c = (color or "#0f172a").strip().lstrip("#")
+    if len(c) == 3:
+        c = "".join(ch * 2 for ch in c)
+    if len(c) != 6:
+        return (0.06, 0.09, 0.16)
+    try:
+        return (int(c[0:2], 16) / 255.0, int(c[2:4], 16) / 255.0, int(c[4:6], 16) / 255.0)
+    except ValueError:
+        return (0.06, 0.09, 0.16)
+
+
+def import_pdf_to_images(pdf_bytes: bytes, filename: str, dpi: int = 150) -> dict[str, Any]:
+    doc_id = new_id("doc")
+    doc_dir = UPLOADS_DIR / doc_id
+    doc_dir.mkdir(parents=True, exist_ok=True)
+    safe_name = Path(filename).name
+    pdf_path = doc_dir / safe_name
+    pdf_path.write_bytes(pdf_bytes)
+
+    pdf = pymupdf.open(str(pdf_path))
+    pages_meta: list[dict[str, Any]] = []
+    texts: list[str] = []
+    scale = dpi / 72.0
+
+    for idx in range(len(pdf)):
+        page = pdf[idx]
+        pix = page.get_pixmap(matrix=pymupdf.Matrix(scale, scale), alpha=False)
+        img_name = f"page_{idx + 1}.png"
+        img_path = doc_dir / img_name
+        pix.save(str(img_path))
+        texts.append(page.get_text("text"))
+        pages_meta.append(
+            {
+                "pageNumber": idx + 1,
+                "imageUrl": f"/files/uploads/{doc_id}/{img_name}",
+                "width": float(page.rect.width) * 1.25,
+                "height": float(page.rect.height) * 1.25,
+                "pdfWidth": float(page.rect.width),
+                "pdfHeight": float(page.rect.height),
+            }
+        )
+    pdf.close()
+
+    return {
+        "docId": doc_id,
+        "filename": safe_name,
+        "storedPath": str(pdf_path),
+        "pageCount": len(pages_meta),
+        "pages": pages_meta,
+        "extractedText": texts,
+    }
+
+
+def export_page_annotations_to_pdf(
+    source_pdf_path: str | None,
+    page_elements_list: list[tuple[int | None, list[BoardElement]]],
+    output_name: str | None = None,
+) -> Path:
+    """Export one or more board pages to a PDF file, preserving original PDF pages when present."""
+    EXPORTS_DIR.mkdir(parents=True, exist_ok=True)
+    out_path = EXPORTS_DIR / (output_name or f"board_export_{new_id('pdf')}.pdf")
+
+    out_doc = pymupdf.open()
+    src_doc = pymupdf.open(source_pdf_path) if (source_pdf_path and Path(source_pdf_path).exists()) else None
+
+    for doc_page_idx, elements in page_elements_list:
+        pdf_bg = next((e for e in elements if e.type == "pdf_page"), None)
+        if src_doc is not None and doc_page_idx is not None and 1 <= doc_page_idx <= len(src_doc):
+            out_doc.insert_pdf(src_doc, from_page=doc_page_idx - 1, to_page=doc_page_idx - 1)
+            page = out_doc[-1]
+            sx = page.rect.width / (pdf_bg.width if pdf_bg and pdf_bg.width > 0 else page.rect.width)
+            sy = page.rect.height / (pdf_bg.height if pdf_bg and pdf_bg.height > 0 else page.rect.height)
+            ox = pdf_bg.x if pdf_bg else 0.0
+            oy = pdf_bg.y if pdf_bg else 0.0
+        else:
+            page = out_doc.new_page(width=842, height=595)
+            # Fit elements into A4 landscape comfortably
+            content_els = [e for e in elements if not e.hidden and e.type != "pdf_page"]
+            if content_els:
+                min_x = min(e.x for e in content_els) - 30
+                min_y = min(e.y for e in content_els) - 30
+                max_x = max(e.x + max(e.width, 40) for e in content_els) + 30
+                max_y = max(e.y + max(e.height, 30) for e in content_els) + 30
+                bw = max(max_x - min_x, 400)
+                bh = max(max_y - min_y, 300)
+                fit_scale = min((page.rect.width - 40) / bw, (page.rect.height - 40) / bh, 1.0)
+                sx = sy = fit_scale
+                ox = min_x - 20 / fit_scale
+                oy = min_y - 20 / fit_scale
+            else:
+                sx = sy = 1.0
+                ox = oy = 0.0
+
+        def tx(x: float) -> float:
+            return (x - ox) * sx
+
+        def ty(y: float) -> float:
+            return (y - oy) * sy
+
+        for el in elements:
+            if el.hidden or el.type == "pdf_page":
+                continue
+            color = hex_to_rgb01(el.style.strokeColor)
+            if el.type in ("stroke", "highlight") and el.points and len(el.points) >= 2:
+                shape = page.new_shape()
+                pts = [pymupdf.Point(tx(p[0]), ty(p[1])) for p in el.points]
+                shape.draw_polyline(pts)
+                shape.finish(
+                    color=color,
+                    width=max(0.8, el.style.strokeWidth * sx),
+                    stroke_opacity=el.style.opacity if el.type == "highlight" else 1.0,
+                )
+                shape.commit()
+            elif el.type == "arrow" and el.points and len(el.points) >= 2:
+                shape = page.new_shape()
+                pts = [pymupdf.Point(tx(p[0]), ty(p[1])) for p in el.points]
+                shape.draw_polyline(pts)
+                shape.finish(color=color, width=max(1.0, el.style.strokeWidth * sx))
+                shape.commit()
+            elif el.type in ("shape", "sticky"):
+                rect = pymupdf.Rect(tx(el.x), ty(el.y), tx(el.x + el.width), ty(el.y + el.height))
+                shape = page.new_shape()
+                if el.shapeType in ("circle", "ellipse"):
+                    shape.draw_oval(rect)
+                else:
+                    shape.draw_rect(rect)
+                fill = hex_to_rgb01(el.style.fillColor) if el.style.fillColor and el.style.fillColor != "transparent" else None
+                shape.finish(color=color, fill=fill, width=max(0.8, el.style.strokeWidth * sx))
+                shape.commit()
+                if el.content:
+                    page.insert_textbox(rect, el.content, fontsize=max(8, el.style.fontSize * sx), color=(0.06, 0.09, 0.16))
+            elif el.type in ("text", "formula", "question_marker"):
+                txt = el.mathSource or el.content
+                if txt:
+                    rect = pymupdf.Rect(tx(el.x), ty(el.y), tx(el.x + max(el.width, 160)), ty(el.y + max(el.height, 40)))
+                    page.insert_textbox(rect, txt, fontsize=max(8, el.style.fontSize * sx), color=color)
+
+    out_doc.save(str(out_path))
+    out_doc.close()
+    if src_doc is not None:
+        src_doc.close()
+    return out_path

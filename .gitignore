@@ -1,0 +1,34 @@
+# Python & uv
+.venv/
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Jupyter & Marimo
+.ipynb_checkpoints/
+__marimo__/
+
+# Manim & Media caches
+media/
+Tex/
+
+# OS & Editors
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/
+
+# Temporary outputs
+*.tmp
+*.log
+
+# Whiteboard runtime data & frontend builds
+data/
+web/node_modules/
+web/dist/
+

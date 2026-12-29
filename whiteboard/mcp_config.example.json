@@ -1,0 +1,18 @@
+{
+  "mcpServers": {
+    "ai-learning-whiteboard": {
+      "command": "uv",
+      "args": [
+        "--directory",
+        "C:\\Users\\kienp\\source\\repos\\my-tutor",
+        "run",
+        "python",
+        "-m",
+        "whiteboard.mcp_server"
+      ],
+      "env": {
+        "WHITEBOARD_URL": "http://127.0.0.1:8765"
+      }
+    }
+  }
+}

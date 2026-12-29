@@ -1,0 +1,578 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Mô phỏng Chuyển động Ném xiên</title>
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" />
+  <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
+  <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js"
+          onload="renderMathInElement(document.body, {delimiters:[{left:'$$',right:'$$',display:true},{left:'$',right:'$',display:false}]});"></script>
+  <style>
+    :root {
+      --bg: #f8fafc;
+      --card: #ffffff;
+      --text: #0f172a;
+      --muted: #475569;
+      --border: #e2e8f0;
+      --primary: #2563eb;
+      --vel: #16a34a;
+      --acc: #dc2626;
+      --drag: #ea580c;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.55;
+    }
+    .container { max-width: 1220px; margin: 0 auto; padding: 20px; }
+    header { margin-bottom: 16px; }
+    header h1 { margin: 0 0 6px; font-size: 1.55rem; }
+    header p { margin: 0; color: var(--muted); }
+    .grid { display: grid; grid-template-columns: 1.75fr 1fr; gap: 18px; align-items: start; }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 16px;
+      box-shadow: 0 1px 3px rgba(15, 23, 42, 0.05);
+    }
+    canvas {
+      width: 100%;
+      display: block;
+      border-radius: 8px;
+      background: #ffffff;
+      border: 1px solid var(--border);
+    }
+    #simCanvas { height: 390px; }
+    #chartCanvas { height: 175px; margin-top: 12px; }
+    .legend { display: flex; gap: 14px; flex-wrap: wrap; font-size: 0.85rem; color: var(--muted); margin-top: 8px; }
+    .legend span { display: inline-flex; align-items: center; gap: 6px; }
+    .dot { width: 10px; height: 10px; border-radius: 50%; display: inline-block; }
+    .control { margin-bottom: 11px; }
+    .control label { display: flex; justify-content: space-between; font-size: 0.9rem; font-weight: 500; margin-bottom: 3px; }
+    input[type="range"] { width: 100%; accent-color: var(--primary); }
+    .btn-row { display: flex; gap: 8px; flex-wrap: wrap; margin: 12px 0; }
+    button {
+      border: 1px solid var(--border);
+      background: #fff;
+      color: var(--text);
+      padding: 7px 12px;
+      border-radius: 8px;
+      font-size: 0.88rem;
+      font-weight: 500;
+      cursor: pointer;
+    }
+    button.primary { background: var(--primary); color: #fff; border-color: var(--primary); }
+    button:hover { filter: brightness(0.96); }
+    .metrics { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 12px 0; }
+    .metric { background: #f8fafc; border: 1px solid var(--border); border-radius: 8px; padding: 7px 10px; }
+    .metric .k { font-size: 0.77rem; color: var(--muted); }
+    .metric .v { font-size: 0.98rem; font-weight: 600; font-variant-numeric: tabular-nums; }
+    .formula-box {
+      background: #f1f5f9;
+      border-left: 3px solid var(--primary);
+      padding: 10px 12px;
+      border-radius: 6px;
+      margin: 10px 0;
+      font-size: 0.9rem;
+    }
+    .check-row { display: flex; gap: 14px; flex-wrap: wrap; font-size: 0.88rem; margin: 8px 0; }
+    .check-row label { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
+    .note { font-size: 0.85rem; color: var(--muted); margin-top: 8px; }
+    @media (max-width: 900px) { .grid { grid-template-columns: 1fr; } }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <h1>Mô phỏng Vật lý: Chuyển động Ném xiên</h1>
+      <p>Khảo sát quỹ đạo, các thành phần vận tốc $(v_x, v_y)$, gia tốc trọng trường $\vec{g}$ và ảnh hưởng của lực cản không khí (đơn vị SI).</p>
+    </header>
+
+    <div class="grid">
+      <div class="card">
+        <canvas id="simCanvas"></canvas>
+        <div class="legend">
+          <span><i class="dot" style="background:#2563eb"></i>Quỹ đạo thực tế</span>
+          <span><i class="dot" style="background:#94a3b8"></i>Quỹ đạo lý tưởng ($k = 0$)</span>
+          <span><i class="dot" style="background:#16a34a"></i>Vector vận tốc $\vec{v}$</span>
+          <span><i class="dot" style="background:#dc2626"></i>Vector gia tốc $\vec{a}$</span>
+        </div>
+        <canvas id="chartCanvas"></canvas>
+      </div>
+
+      <div class="card">
+        <div class="control">
+          <label for="v0Slider"><span>Vận tốc ban đầu $v_0$ (m/s)</span><span id="v0Val">25.0</span></label>
+          <input type="range" id="v0Slider" min="5" max="45" step="0.5" value="25" />
+        </div>
+        <div class="control">
+          <label for="angleSlider"><span>Góc ném $\alpha$ (độ)</span><span id="angleVal">45°</span></label>
+          <input type="range" id="angleSlider" min="5" max="85" step="1" value="45" />
+        </div>
+        <div class="control">
+          <label for="y0Slider"><span>Độ cao ban đầu $y_0$ (m)</span><span id="y0Val">0.0</span></label>
+          <input type="range" id="y0Slider" min="0" max="30" step="0.5" value="0" />
+        </div>
+        <div class="control">
+          <label for="gSlider"><span>Gia tốc trọng trường $g$ (m/s²)</span><span id="gVal">9.81</span></label>
+          <input type="range" id="gSlider" min="1.62" max="20.0" step="0.01" value="9.81" />
+        </div>
+        <div class="control">
+          <label for="dragSlider"><span>Hệ số cản $k/m$ (1/s)</span><span id="dragVal">0.00</span></label>
+          <input type="range" id="dragSlider" min="0" max="0.5" step="0.01" value="0" />
+        </div>
+
+        <div class="check-row">
+          <label><input type="checkbox" id="showVectors" checked /> Hiện vector $\vec{v}, \vec{a}$</label>
+          <label><input type="checkbox" id="showIdeal" checked /> Hiện quỹ đạo lý tưởng</label>
+        </div>
+
+        <div class="btn-row">
+          <button id="playBtn" class="primary">Chạy</button>
+          <button id="pauseBtn">Tạm dừng</button>
+          <button id="stepBtn">Từng bước (+0.05s)</button>
+          <button id="resetBtn">Đặt lại</button>
+        </div>
+
+        <div class="metrics">
+          <div class="metric"><div class="k">Thời gian $t$</div><div class="v" id="tVal">0.00 s</div></div>
+          <div class="metric"><div class="k">Tọa độ $(x, y)$</div><div class="v" id="posVal">(0.0, 0.0) m</div></div>
+          <div class="metric"><div class="k">Vận tốc $(v_x, v_y)$</div><div class="v" id="velVal">(0.0, 0.0) m/s</div></div>
+          <div class="metric"><div class="k">Độ cao cực đại $H_{\max}$</div><div class="v" id="hmaxVal">0.00 m</div></div>
+          <div class="metric"><div class="k">Tầm xa $R$ (lý tưởng)</div><div class="v" id="rangeIdealVal">0.00 m</div></div>
+          <div class="metric"><div class="k">Tầm xa hiện tại</div><div class="v" id="rangeActualVal">0.00 m</div></div>
+        </div>
+
+        <div class="formula-box">
+          $$x(t) = v_0 \cos\alpha \cdot t, \quad y(t) = y_0 + v_0 \sin\alpha \cdot t - \tfrac{1}{2}gt^2$$
+          <div>Khi có lực cản tuyến tính $\vec{F}_c = -k\vec{v}$, bộ giải dùng Runge-Kutta bậc 4 (RK4) với bước $\Delta t = 0.005\text{ s}$.</div>
+        </div>
+
+        <p class="note">
+          <strong>Giả thiết mô hình:</strong> Vật là chất điểm, trọng trường đều thẳng đứng hướng xuống, không có gió ngang, mặt đất phẳng tại $y = 0$.
+        </p>
+      </div>
+    </div>
+  </div>
+
+  <script src="/engine/core/sim-sdk.js"></script>
+  <script>
+    const simCanvas = document.getElementById("simCanvas");
+    const simCtx = simCanvas.getContext("2d");
+    const chartCanvas = document.getElementById("chartCanvas");
+    const chartCtx = chartCanvas.getContext("2d");
+
+    const params = { v0: 25, angleDeg: 45, y0: 0, g: 9.81, drag: 0, showVectors: true, showIdeal: true };
+    const sim = {
+      t: 0, x: 0, y: 0, vx: 0, vy: 0,
+      trail: [],
+      history: [],
+      maxY: 0,
+      landed: false,
+      playing: false
+    };
+
+    const el = {
+      v0Slider: document.getElementById("v0Slider"),
+      angleSlider: document.getElementById("angleSlider"),
+      y0Slider: document.getElementById("y0Slider"),
+      gSlider: document.getElementById("gSlider"),
+      dragSlider: document.getElementById("dragSlider"),
+      showVectors: document.getElementById("showVectors"),
+      showIdeal: document.getElementById("showIdeal"),
+      v0Val: document.getElementById("v0Val"),
+      angleVal: document.getElementById("angleVal"),
+      y0Val: document.getElementById("y0Val"),
+      gVal: document.getElementById("gVal"),
+      dragVal: document.getElementById("dragVal"),
+      tVal: document.getElementById("tVal"),
+      posVal: document.getElementById("posVal"),
+      velVal: document.getElementById("velVal"),
+      hmaxVal: document.getElementById("hmaxVal"),
+      rangeIdealVal: document.getElementById("rangeIdealVal"),
+      rangeActualVal: document.getElementById("rangeActualVal")
+    };
+
+    function idealMetrics() {
+      const rad = (params.angleDeg * Math.PI) / 180;
+      const vx0 = params.v0 * Math.cos(rad);
+      const vy0 = params.v0 * Math.sin(rad);
+      const tFlight = (vy0 + Math.sqrt(vy0 * vy0 + 2 * params.g * params.y0)) / params.g;
+      const range = vx0 * tFlight;
+      const hMax = params.y0 + (vy0 * vy0) / (2 * params.g);
+      return { vx0, vy0, tFlight, range, hMax };
+    }
+
+    function resetSim() {
+      const { vx0, vy0 } = idealMetrics();
+      sim.t = 0;
+      sim.x = 0;
+      sim.y = params.y0;
+      sim.vx = vx0;
+      sim.vy = vy0;
+      sim.maxY = params.y0;
+      sim.landed = false;
+      sim.playing = false;
+      sim.trail = [{ x: sim.x, y: sim.y }];
+      sim.history = [{ t: 0, y: sim.y, vy: sim.vy }];
+      drawAll();
+    }
+
+    function deriv(s) {
+      return {
+        dx: s.vx,
+        dy: s.vy,
+        dvx: -params.drag * s.vx,
+        dvy: -params.g - params.drag * s.vy
+      };
+    }
+
+    function stepRK4(dt) {
+      if (sim.landed) return;
+      const s0 = { x: sim.x, y: sim.y, vx: sim.vx, vy: sim.vy };
+      const k1 = deriv(s0);
+      const s1 = {
+        x: s0.x + 0.5 * dt * k1.dx,
+        y: s0.y + 0.5 * dt * k1.dy,
+        vx: s0.vx + 0.5 * dt * k1.dvx,
+        vy: s0.vy + 0.5 * dt * k1.dvy
+      };
+      const k2 = deriv(s1);
+      const s2 = {
+        x: s0.x + 0.5 * dt * k2.dx,
+        y: s0.y + 0.5 * dt * k2.dy,
+        vx: s0.vx + 0.5 * dt * k2.dvx,
+        vy: s0.vy + 0.5 * dt * k2.dvy
+      };
+      const k3 = deriv(s2);
+      const s3 = {
+        x: s0.x + dt * k3.dx,
+        y: s0.y + dt * k3.dy,
+        vx: s0.vx + dt * k3.dvx,
+        vy: s0.vy + dt * k3.dvy
+      };
+      const k4 = deriv(s3);
+
+      const nx = s0.x + (dt / 6) * (k1.dx + 2 * k2.dx + 2 * k3.dx + k4.dx);
+      const ny = s0.y + (dt / 6) * (k1.dy + 2 * k2.dy + 2 * k3.dy + k4.dy);
+      const nvx = s0.vx + (dt / 6) * (k1.dvx + 2 * k2.dvx + 2 * k3.dvx + k4.dvx);
+      const nvy = s0.vy + (dt / 6) * (k1.dvy + 2 * k2.dvy + 2 * k3.dvy + k4.dvy);
+
+      if (ny <= 0 && sim.t > 0) {
+        const frac = sim.y / Math.max(sim.y - ny, 1e-9);
+        sim.t += dt * frac;
+        sim.x = sim.x + (nx - sim.x) * frac;
+        sim.y = 0;
+        sim.vx = sim.vx + (nvx - sim.vx) * frac;
+        sim.vy = sim.vy + (nvy - sim.vy) * frac;
+        sim.landed = true;
+        sim.playing = false;
+      } else {
+        sim.t += dt;
+        sim.x = nx;
+        sim.y = ny;
+        sim.vx = nvx;
+        sim.vy = nvy;
+      }
+      if (sim.y > sim.maxY) sim.maxY = sim.y;
+      sim.trail.push({ x: sim.x, y: sim.y });
+      sim.history.push({ t: sim.t, y: sim.y, vy: sim.vy });
+    }
+
+    function drawArrow(ctx, x1, y1, x2, y2, color, label) {
+      const head = 8;
+      const angle = Math.atan2(y2 - y1, x2 - x1);
+      ctx.save();
+      ctx.strokeStyle = color;
+      ctx.fillStyle = color;
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(x1, y1);
+      ctx.lineTo(x2, y2);
+      ctx.stroke();
+
+      ctx.beginPath();
+      ctx.moveTo(x2, y2);
+      ctx.lineTo(x2 - head * Math.cos(angle - Math.PI / 6), y2 - head * Math.sin(angle - Math.PI / 6));
+      ctx.lineTo(x2 - head * Math.cos(angle + Math.PI / 6), y2 - head * Math.sin(angle + Math.PI / 6));
+      ctx.closePath();
+      ctx.fill();
+
+      if (label) {
+        ctx.font = "600 12px system-ui, sans-serif";
+        ctx.fillText(label, x2 + 6, y2 - 4);
+      }
+      ctx.restore();
+    }
+
+    function drawSim() {
+      const w = simCanvas.clientWidth;
+      const h = simCanvas.clientHeight;
+      simCtx.clearRect(0, 0, w, h);
+
+      const ideal = idealMetrics();
+      const pad = { l: 48, r: 24, t: 24, b: 36 };
+      const plotW = w - pad.l - pad.r;
+      const plotH = h - pad.t - pad.b;
+
+      const worldMaxX = Math.max(ideal.range * 1.12, 20);
+      const worldMaxY = Math.max(ideal.hMax * 1.25, 12);
+      const scale = Math.min(plotW / worldMaxX, plotH / worldMaxY);
+
+      const toX = (x) => pad.l + x * scale;
+      const toY = (y) => h - pad.b - y * scale;
+
+      // Grid
+      const gridStep = worldMaxX > 80 ? 20 : worldMaxX > 35 ? 10 : 5;
+      simCtx.strokeStyle = "#f1f5f9";
+      simCtx.lineWidth = 1;
+      for (let x = 0; x <= plotW / scale; x += gridStep) {
+        simCtx.beginPath();
+        simCtx.moveTo(toX(x), pad.t);
+        simCtx.lineTo(toX(x), h - pad.b);
+        simCtx.stroke();
+      }
+      for (let y = 0; y <= plotH / scale; y += gridStep) {
+        simCtx.beginPath();
+        simCtx.moveTo(pad.l, toY(y));
+        simCtx.lineTo(w - pad.r, toY(y));
+        simCtx.stroke();
+      }
+
+      // Ground and axes
+      simCtx.strokeStyle = "#475569";
+      simCtx.lineWidth = 1.6;
+      simCtx.beginPath();
+      simCtx.moveTo(pad.l, toY(0));
+      simCtx.lineTo(w - pad.r, toY(0));
+      simCtx.moveTo(pad.l, pad.t);
+      simCtx.lineTo(pad.l, toY(0));
+      simCtx.stroke();
+
+      simCtx.fillStyle = "#475569";
+      simCtx.font = "11px system-ui, sans-serif";
+      simCtx.textAlign = "center";
+      for (let x = 0; x <= plotW / scale; x += gridStep) {
+        simCtx.fillText(x + "m", toX(x), h - 14);
+      }
+      simCtx.textAlign = "right";
+      for (let y = 0; y <= plotH / scale; y += gridStep) {
+        simCtx.fillText(y + "m", pad.l - 6, toY(y) + 4);
+      }
+
+      // Ideal dashed trajectory
+      if (params.showIdeal) {
+        simCtx.save();
+        simCtx.strokeStyle = "#94a3b8";
+        simCtx.setLineDash([6, 5]);
+        simCtx.lineWidth = 1.8;
+        simCtx.beginPath();
+        for (let i = 0; i <= 120; i++) {
+          const ti = (i / 120) * ideal.tFlight;
+          const ix = ideal.vx0 * ti;
+          const iy = params.y0 + ideal.vy0 * ti - 0.5 * params.g * ti * ti;
+          if (i === 0) simCtx.moveTo(toX(ix), toY(iy));
+          else simCtx.lineTo(toX(ix), toY(iy));
+        }
+        simCtx.stroke();
+        simCtx.restore();
+      }
+
+      // Actual trail
+      simCtx.strokeStyle = "#2563eb";
+      simCtx.lineWidth = 2.6;
+      simCtx.beginPath();
+      sim.trail.forEach((pt, i) => {
+        if (i === 0) simCtx.moveTo(toX(pt.x), toY(pt.y));
+        else simCtx.lineTo(toX(pt.x), toY(pt.y));
+      });
+      simCtx.stroke();
+
+      // Projectile
+      const px = toX(sim.x);
+      const py = toY(sim.y);
+
+      if (params.showVectors) {
+        const vScale = 2.4;
+        const aScale = 3.6;
+        const ax = -params.drag * sim.vx;
+        const ay = -params.g - params.drag * sim.vy;
+        drawArrow(simCtx, px, py, px + sim.vx * vScale, py - sim.vy * vScale, "#16a34a", "v");
+        drawArrow(simCtx, px, py, px + ax * aScale, py - ay * aScale, "#dc2626", "a");
+      }
+
+      simCtx.fillStyle = "#1d4ed8";
+      simCtx.beginPath();
+      simCtx.arc(px, py, 6.5, 0, Math.PI * 2);
+      simCtx.fill();
+      simCtx.strokeStyle = "#ffffff";
+      simCtx.lineWidth = 2;
+      simCtx.stroke();
+    }
+
+    function drawChart() {
+      const w = chartCanvas.clientWidth;
+      const h = chartCanvas.clientHeight;
+      chartCtx.clearRect(0, 0, w, h);
+
+      const ideal = idealMetrics();
+      const pad = { l: 48, r: 20, t: 22, b: 28 };
+      const plotW = w - pad.l - pad.r;
+      const plotH = h - pad.t - pad.b;
+
+      const tMax = Math.max(ideal.tFlight * 1.05, 1);
+      const vMax = Math.max(params.v0 * 1.1, 10);
+      const yMax = Math.max(ideal.hMax * 1.1, 10);
+
+      // Axes
+      chartCtx.strokeStyle = "#cbd5e1";
+      chartCtx.lineWidth = 1;
+      chartCtx.strokeRect(pad.l, pad.t, plotW, plotH);
+
+      chartCtx.fillStyle = "#334155";
+      chartCtx.font = "600 12px system-ui, sans-serif";
+      chartCtx.textAlign = "left";
+      chartCtx.fillText("Đồ thị theo thời gian: Độ cao y(t) [xanh] và Vận tốc dọc vy(t) [xanh lá]", pad.l, 15);
+
+      const midY = pad.t + plotH / 2;
+      chartCtx.strokeStyle = "#e2e8f0";
+      chartCtx.beginPath();
+      chartCtx.moveTo(pad.l, midY);
+      chartCtx.lineTo(w - pad.r, midY);
+      chartCtx.stroke();
+
+      if (sim.history.length > 1) {
+        // y(t)
+        chartCtx.strokeStyle = "#2563eb";
+        chartCtx.lineWidth = 2;
+        chartCtx.beginPath();
+        sim.history.forEach((pt, i) => {
+          const sx = pad.l + (pt.t / tMax) * plotW;
+          const sy = pad.t + plotH - (pt.y / yMax) * plotH;
+          if (i === 0) chartCtx.moveTo(sx, sy);
+          else chartCtx.lineTo(sx, sy);
+        });
+        chartCtx.stroke();
+
+        // vy(t)
+        chartCtx.strokeStyle = "#16a34a";
+        chartCtx.lineWidth = 2;
+        chartCtx.beginPath();
+        sim.history.forEach((pt, i) => {
+          const sx = pad.l + (pt.t / tMax) * plotW;
+          const sy = midY - (pt.vy / vMax) * (plotH / 2);
+          if (i === 0) chartCtx.moveTo(sx, sy);
+          else chartCtx.lineTo(sx, sy);
+        });
+        chartCtx.stroke();
+      }
+
+      chartCtx.fillStyle = "#64748b";
+      chartCtx.font = "11px system-ui, sans-serif";
+      chartCtx.textAlign = "right";
+      chartCtx.fillText("t = " + tMax.toFixed(1) + " s", w - pad.r, h - 8);
+    }
+
+    function updateReadout() {
+      const ideal = idealMetrics();
+      el.v0Val.textContent = params.v0.toFixed(1);
+      el.angleVal.textContent = params.angleDeg + "°";
+      el.y0Val.textContent = params.y0.toFixed(1);
+      el.gVal.textContent = params.g.toFixed(2);
+      el.dragVal.textContent = params.drag.toFixed(2);
+
+      el.tVal.textContent = sim.t.toFixed(2) + " s";
+      el.posVal.textContent = `(${sim.x.toFixed(1)}, ${sim.y.toFixed(1)}) m`;
+      el.velVal.textContent = `(${sim.vx.toFixed(1)}, ${sim.vy.toFixed(1)}) m/s`;
+      el.hmaxVal.textContent = sim.maxY.toFixed(2) + " m";
+      el.rangeIdealVal.textContent = ideal.range.toFixed(2) + " m";
+      el.rangeActualVal.textContent = sim.x.toFixed(2) + " m";
+    }
+
+    function drawAll() {
+      drawSim();
+      drawChart();
+      updateReadout();
+    }
+
+    function resizeAll() {
+      const dpr = window.devicePixelRatio || 1;
+      [simCanvas, chartCanvas].forEach((c) => {
+        const rect = c.getBoundingClientRect();
+        c.width = Math.round(rect.width * dpr);
+        c.height = Math.round(rect.height * dpr);
+        c.getContext("2d").setTransform(dpr, 0, 0, dpr, 0, 0);
+      });
+      drawAll();
+    }
+
+    let lastTime = performance.now();
+    function loop(now) {
+      const dtFrame = Math.min((now - lastTime) / 1000, 0.04);
+      lastTime = now;
+      if (sim.playing && !sim.landed) {
+        const subDt = 0.005;
+        let rem = dtFrame;
+        while (rem > 0 && !sim.landed) {
+          const step = Math.min(subDt, rem);
+          stepRK4(step);
+          rem -= step;
+        }
+        drawAll();
+      }
+      requestAnimationFrame(loop);
+    }
+
+    function bindParam(slider, key) {
+      slider.addEventListener("input", (e) => {
+        params[key] = parseFloat(e.target.value);
+        resetSim();
+      });
+    }
+    bindParam(el.v0Slider, "v0");
+    bindParam(el.angleSlider, "angleDeg");
+    bindParam(el.y0Slider, "y0");
+    bindParam(el.gSlider, "g");
+    bindParam(el.dragSlider, "drag");
+
+    el.showVectors.addEventListener("change", (e) => { params.showVectors = e.target.checked; drawAll(); });
+    el.showIdeal.addEventListener("change", (e) => { params.showIdeal = e.target.checked; drawAll(); });
+
+    document.getElementById("playBtn").addEventListener("click", () => {
+      if (sim.landed) resetSim();
+      sim.playing = true;
+    });
+    document.getElementById("pauseBtn").addEventListener("click", () => { sim.playing = false; });
+    document.getElementById("stepBtn").addEventListener("click", () => {
+      sim.playing = false;
+      for (let i = 0; i < 10; i++) stepRK4(0.005);
+      drawAll();
+    });
+    document.getElementById("resetBtn").addEventListener("click", resetSim);
+
+    window.addEventListener("resize", resizeAll);
+    resetSim();
+    resizeAll();
+    requestAnimationFrame(loop);
+
+    if (window.SimSDK) {
+      window.SimSDK.bindBridge("projectile-motion", function (p) {
+        var changed = false;
+        if (typeof p.v0 === "number") { params.v0 = p.v0; el.v0Slider.value = String(p.v0); changed = true; }
+        if (typeof p.angleDeg === "number") { params.angleDeg = p.angleDeg; el.angleSlider.value = String(p.angleDeg); changed = true; }
+        if (typeof p.y0 === "number") { params.y0 = p.y0; el.y0Slider.value = String(p.y0); changed = true; }
+        if (typeof p.g === "number") { params.g = p.g; el.gSlider.value = String(p.g); changed = true; }
+        if (typeof p.drag === "number") { params.drag = p.drag; el.dragSlider.value = String(p.drag); changed = true; }
+        if (changed) resetSim();
+        if (typeof p.playing === "boolean") sim.playing = p.playing;
+        drawAll();
+      }, function () { return Object.assign({}, params, { playing: sim.playing, t: sim.t }); });
+    }
+  </script>
+</body>
+</html>

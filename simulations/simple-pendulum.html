@@ -1,0 +1,536 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Mô phỏng Con lắc đơn</title>
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" />
+  <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
+  <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js"
+          onload="renderMathInElement(document.body, {delimiters:[{left:'$$',right:'$$',display:true},{left:'$',right:'$',display:false}]});"></script>
+  <style>
+    :root {
+      --bg: #f8fafc;
+      --card: #ffffff;
+      --text: #0f172a;
+      --muted: #475569;
+      --border: #e2e8f0;
+      --primary: #2563eb;
+      --approx: #94a3b8;
+      --vel: #16a34a;
+      --force: #dc2626;
+      --energy: #7c3aed;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.55;
+    }
+    .container { max-width: 1220px; margin: 0 auto; padding: 20px; }
+    header { margin-bottom: 16px; }
+    header h1 { margin: 0 0 6px; font-size: 1.55rem; }
+    header p { margin: 0; color: var(--muted); }
+    .grid { display: grid; grid-template-columns: 1.75fr 1fr; gap: 18px; align-items: start; }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 16px;
+      box-shadow: 0 1px 3px rgba(15, 23, 42, 0.05);
+    }
+    canvas {
+      width: 100%;
+      display: block;
+      border-radius: 8px;
+      background: #ffffff;
+      border: 1px solid var(--border);
+    }
+    #pendulumCanvas { height: 390px; }
+    #chartCanvas { height: 180px; margin-top: 12px; }
+    .legend { display: flex; gap: 14px; flex-wrap: wrap; font-size: 0.85rem; color: var(--muted); margin-top: 8px; }
+    .legend span { display: inline-flex; align-items: center; gap: 6px; }
+    .dot { width: 10px; height: 10px; border-radius: 50%; display: inline-block; }
+    .control { margin-bottom: 11px; }
+    .control label { display: flex; justify-content: space-between; font-size: 0.9rem; font-weight: 500; margin-bottom: 3px; }
+    input[type="range"] { width: 100%; accent-color: var(--primary); }
+    .btn-row { display: flex; gap: 8px; flex-wrap: wrap; margin: 12px 0; }
+    button {
+      border: 1px solid var(--border);
+      background: #fff;
+      color: var(--text);
+      padding: 7px 12px;
+      border-radius: 8px;
+      font-size: 0.88rem;
+      font-weight: 500;
+      cursor: pointer;
+    }
+    button.primary { background: var(--primary); color: #fff; border-color: var(--primary); }
+    button:hover { filter: brightness(0.96); }
+    .metrics { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 12px 0; }
+    .metric { background: #f8fafc; border: 1px solid var(--border); border-radius: 8px; padding: 7px 10px; }
+    .metric .k { font-size: 0.77rem; color: var(--muted); }
+    .metric .v { font-size: 0.96rem; font-weight: 600; font-variant-numeric: tabular-nums; }
+    .formula-box {
+      background: #f1f5f9;
+      border-left: 3px solid var(--primary);
+      padding: 10px 12px;
+      border-radius: 6px;
+      margin: 10px 0;
+      font-size: 0.9rem;
+    }
+    .check-row { display: flex; gap: 14px; flex-wrap: wrap; font-size: 0.88rem; margin: 8px 0; }
+    .check-row label { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
+    .note { font-size: 0.85rem; color: var(--muted); margin-top: 8px; }
+    @media (max-width: 900px) { .grid { grid-template-columns: 1fr; } }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <h1>Mô phỏng Vật lý: Con lắc đơn (Phi tuyến và Xấp xỉ góc nhỏ)</h1>
+      <p>Giải phương trình chính xác $\ddot{\theta} + \frac{g}{L}\sin\theta = 0$ bằng RK4 và so sánh với dao động điều hòa góc nhỏ $\theta(t) = \theta_0 \cos(\omega t)$.</p>
+    </header>
+
+    <div class="grid">
+      <div class="card">
+        <canvas id="pendulumCanvas"></canvas>
+        <div class="legend">
+          <span><i class="dot" style="background:#2563eb"></i>Con lắc chính xác ($\sin\theta$)</span>
+          <span><i class="dot" style="background:#94a3b8"></i>Xấp xỉ góc nhỏ ($\sin\theta \approx \theta$)</span>
+          <span><i class="dot" style="background:#16a34a"></i>Vận tốc tiếp tuyến $\vec{v}$</span>
+          <span><i class="dot" style="background:#dc2626"></i>Trọng lực $\vec{P}$ & Lực căng $\vec{T}$</span>
+        </div>
+        <canvas id="chartCanvas"></canvas>
+      </div>
+
+      <div class="card">
+        <div class="control">
+          <label for="lengthSlider"><span>Chiều dài dây $L$ (m)</span><span id="lengthVal">1.50</span></label>
+          <input type="range" id="lengthSlider" min="0.4" max="3.0" step="0.05" value="1.5" />
+        </div>
+        <div class="control">
+          <label for="massSlider"><span>Khối lượng $m$ (kg)</span><span id="massVal">1.0</span></label>
+          <input type="range" id="massSlider" min="0.2" max="5.0" step="0.1" value="1.0" />
+        </div>
+        <div class="control">
+          <label for="theta0Slider"><span>Góc lệch ban đầu $\theta_0$ (độ)</span><span id="theta0Val">45°</span></label>
+          <input type="range" id="theta0Slider" min="5" max="140" step="1" value="45" />
+        </div>
+        <div class="control">
+          <label for="gSlider"><span>Gia tốc trọng trường $g$ (m/s²)</span><span id="gVal">9.81</span></label>
+          <input type="range" id="gSlider" min="1.62" max="20.0" step="0.01" value="9.81" />
+        </div>
+        <div class="control">
+          <label for="dampSlider"><span>Hệ số tắt dần $b$ (1/s)</span><span id="dampVal">0.00</span></label>
+          <input type="range" id="dampSlider" min="0" max="0.6" step="0.01" value="0" />
+        </div>
+
+        <div class="check-row">
+          <label><input type="checkbox" id="showSmallAngle" checked /> So sánh xấp xỉ góc nhỏ</label>
+          <label><input type="checkbox" id="showVectors" checked /> Hiện vector $\vec{v}, \vec{P}, \vec{T}$</label>
+        </div>
+
+        <div class="btn-row">
+          <button id="playBtn" class="primary">Chạy</button>
+          <button id="pauseBtn">Tạm dừng</button>
+          <button id="stepBtn">Từng bước (+0.04s)</button>
+          <button id="resetBtn">Đặt lại</button>
+        </div>
+
+        <div class="metrics">
+          <div class="metric"><div class="k">Thời gian $t$</div><div class="v" id="tVal">0.00 s</div></div>
+          <div class="metric"><div class="k">Góc hiện tại $\theta$</div><div class="v" id="thetaVal">45.0°</div></div>
+          <div class="metric"><div class="k">Chu kỳ góc nhỏ $T_0 = 2\pi\sqrt{L/g}$</div><div class="v" id="t0Val">0.000 s</div></div>
+          <div class="metric"><div class="k">Độ lệch pha $|\theta - \theta_{\text{nhỏ}}|$</div><div class="v" id="diffVal">0.0°</div></div>
+          <div class="metric"><div class="k">Động năng $W_đ$ / Thế năng $W_t$</div><div class="v" id="kePeVal">0.00 / 0.00 J</div></div>
+          <div class="metric"><div class="k">Cơ năng $W = W_đ + W_t$</div><div class="v" id="totalEVal" style="color:#7c3aed">0.000 J</div></div>
+        </div>
+
+        <div class="formula-box">
+          $$\frac{d^2\theta}{dt^2} = -\frac{g}{L}\sin\theta - b\frac{d\theta}{dt}, \qquad T_0 = 2\pi\sqrt{\frac{L}{g}}$$
+          <div>Khi $\theta_0$ lớn (ví dụ $90^\circ$), con lắc thực dao động chậm hơn so với xấp xỉ góc nhỏ vì $\sin\theta < \theta$.</div>
+        </div>
+
+        <p class="note">
+          <strong>Giả thiết mô hình:</strong> Dây nhẹ không giãn, vật nặng là chất điểm, trục quay không ma sát (khi $b = 0$). Dùng RK4 với $\Delta t = 0.002\text{ s}$ để bảo toàn cơ năng chính xác.
+        </p>
+      </div>
+    </div>
+  </div>
+
+  <script src="/engine/core/sim-sdk.js"></script>
+  <script>
+    const pendCanvas = document.getElementById("pendulumCanvas");
+    const pendCtx = pendCanvas.getContext("2d");
+    const chartCanvas = document.getElementById("chartCanvas");
+    const chartCtx = chartCanvas.getContext("2d");
+
+    const params = { L: 1.5, m: 1.0, theta0Deg: 45, g: 9.81, damp: 0, showSmallAngle: true, showVectors: true };
+    const sim = {
+      t: 0,
+      theta: 0,
+      omega: 0,
+      history: [],
+      playing: true
+    };
+
+    const el = {
+      lengthSlider: document.getElementById("lengthSlider"),
+      massSlider: document.getElementById("massSlider"),
+      theta0Slider: document.getElementById("theta0Slider"),
+      gSlider: document.getElementById("gSlider"),
+      dampSlider: document.getElementById("dampSlider"),
+      showSmallAngle: document.getElementById("showSmallAngle"),
+      showVectors: document.getElementById("showVectors"),
+      lengthVal: document.getElementById("lengthVal"),
+      massVal: document.getElementById("massVal"),
+      theta0Val: document.getElementById("theta0Val"),
+      gVal: document.getElementById("gVal"),
+      dampVal: document.getElementById("dampVal"),
+      tVal: document.getElementById("tVal"),
+      thetaVal: document.getElementById("thetaVal"),
+      t0Val: document.getElementById("t0Val"),
+      diffVal: document.getElementById("diffVal"),
+      kePeVal: document.getElementById("kePeVal"),
+      totalEVal: document.getElementById("totalEVal")
+    };
+
+    function smallAngleTheta(t) {
+      const th0 = (params.theta0Deg * Math.PI) / 180;
+      const w0 = Math.sqrt(params.g / params.L);
+      const decay = Math.exp(-0.5 * params.damp * t);
+      return th0 * decay * Math.cos(w0 * t);
+    }
+
+    function energies(theta, omega) {
+      const v = params.L * omega;
+      const ke = 0.5 * params.m * v * v;
+      const pe = params.m * params.g * params.L * (1 - Math.cos(theta));
+      return { ke, pe, total: ke + pe };
+    }
+
+    function resetSim() {
+      sim.t = 0;
+      sim.theta = (params.theta0Deg * Math.PI) / 180;
+      sim.omega = 0;
+      sim.history = [{ t: 0, theta: sim.theta, small: sim.theta }];
+      drawAll();
+    }
+
+    function deriv(theta, omega) {
+      return {
+        dTheta: omega,
+        dOmega: -(params.g / params.L) * Math.sin(theta) - params.damp * omega
+      };
+    }
+
+    function stepRK4(dt) {
+      const k1 = deriv(sim.theta, sim.omega);
+      const k2 = deriv(sim.theta + 0.5 * dt * k1.dTheta, sim.omega + 0.5 * dt * k1.dOmega);
+      const k3 = deriv(sim.theta + 0.5 * dt * k2.dTheta, sim.omega + 0.5 * dt * k2.dOmega);
+      const k4 = deriv(sim.theta + dt * k3.dTheta, sim.omega + dt * k3.dOmega);
+
+      sim.theta += (dt / 6) * (k1.dTheta + 2 * k2.dTheta + 2 * k3.dTheta + k4.dTheta);
+      sim.omega += (dt / 6) * (k1.dOmega + 2 * k2.dOmega + 2 * k3.dOmega + k4.dOmega);
+      sim.t += dt;
+    }
+
+    function drawArrow(ctx, x1, y1, x2, y2, color, label) {
+      const len = Math.hypot(x2 - x1, y2 - y1);
+      if (len < 4) return;
+      const head = 7;
+      const angle = Math.atan2(y2 - y1, x2 - x1);
+      ctx.save();
+      ctx.strokeStyle = color;
+      ctx.fillStyle = color;
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(x1, y1);
+      ctx.lineTo(x2, y2);
+      ctx.stroke();
+
+      ctx.beginPath();
+      ctx.moveTo(x2, y2);
+      ctx.lineTo(x2 - head * Math.cos(angle - Math.PI / 6), y2 - head * Math.sin(angle - Math.PI / 6));
+      ctx.lineTo(x2 - head * Math.cos(angle + Math.PI / 6), y2 - head * Math.sin(angle + Math.PI / 6));
+      ctx.closePath();
+      ctx.fill();
+
+      if (label) {
+        ctx.font = "600 12px system-ui, sans-serif";
+        ctx.fillText(label, x2 + 5, y2 - 3);
+      }
+      ctx.restore();
+    }
+
+    function drawPendulum() {
+      const w = pendCanvas.clientWidth;
+      const h = pendCanvas.clientHeight;
+      pendCtx.clearRect(0, 0, w, h);
+
+      const pivotX = w / 2;
+      const pivotY = 58;
+      const pxPerMeter = Math.min(w * 0.42, h - 105) / Math.max(params.L, 1.0);
+      const rodLen = params.L * pxPerMeter;
+
+      // Support beam
+      pendCtx.strokeStyle = "#334155";
+      pendCtx.lineWidth = 4;
+      pendCtx.beginPath();
+      pendCtx.moveTo(pivotX - 70, pivotY);
+      pendCtx.lineTo(pivotX + 70, pivotY);
+      pendCtx.stroke();
+
+      // Equilibrium vertical dashed line
+      pendCtx.save();
+      pendCtx.strokeStyle = "#cbd5e1";
+      pendCtx.setLineDash([5, 5]);
+      pendCtx.lineWidth = 1.4;
+      pendCtx.beginPath();
+      pendCtx.moveTo(pivotX, pivotY);
+      pendCtx.lineTo(pivotX, pivotY + rodLen + 26);
+      pendCtx.stroke();
+
+      // Arc guide
+      pendCtx.beginPath();
+      const th0 = (params.theta0Deg * Math.PI) / 180;
+      pendCtx.arc(pivotX, pivotY, rodLen, Math.PI / 2 - th0, Math.PI / 2 + th0);
+      pendCtx.stroke();
+      pendCtx.restore();
+
+      // Small-angle ghost pendulum
+      if (params.showSmallAngle) {
+        const thS = smallAngleTheta(sim.t);
+        const gx = pivotX + rodLen * Math.sin(thS);
+        const gy = pivotY + rodLen * Math.cos(thS);
+        pendCtx.save();
+        pendCtx.strokeStyle = "#94a3b8";
+        pendCtx.setLineDash([4, 4]);
+        pendCtx.lineWidth = 2;
+        pendCtx.beginPath();
+        pendCtx.moveTo(pivotX, pivotY);
+        pendCtx.lineTo(gx, gy);
+        pendCtx.stroke();
+        pendCtx.fillStyle = "rgba(148, 163, 184, 0.55)";
+        pendCtx.beginPath();
+        pendCtx.arc(gx, gy, 12, 0, Math.PI * 2);
+        pendCtx.fill();
+        pendCtx.restore();
+      }
+
+      // Exact pendulum
+      const bx = pivotX + rodLen * Math.sin(sim.theta);
+      const by = pivotY + rodLen * Math.cos(sim.theta);
+
+      pendCtx.strokeStyle = "#1e293b";
+      pendCtx.lineWidth = 2.6;
+      pendCtx.beginPath();
+      pendCtx.moveTo(pivotX, pivotY);
+      pendCtx.lineTo(bx, by);
+      pendCtx.stroke();
+
+      if (params.showVectors) {
+        // Tangential velocity vector
+        const vMag = params.L * sim.omega;
+        const vScale = 18;
+        const vx = vMag * Math.cos(sim.theta);
+        const vy = -vMag * Math.sin(sim.theta);
+        drawArrow(pendCtx, bx, by, bx + vx * vScale, by + vy * vScale, "#16a34a", "v");
+
+        // Weight P = m*g downward
+        const fScale = 4.2 / Math.max(params.m, 0.5);
+        const P = params.m * params.g;
+        drawArrow(pendCtx, bx, by, bx, by + P * fScale, "#dc2626", "P");
+
+        // Tension T = m*g*cos(theta) + m*L*omega^2 toward pivot
+        const T = params.m * params.g * Math.cos(sim.theta) + params.m * params.L * sim.omega * sim.omega;
+        const tx = -Math.sin(sim.theta) * T * fScale;
+        const ty = -Math.cos(sim.theta) * T * fScale;
+        drawArrow(pendCtx, bx, by, bx + tx, by + ty, "#ea580c", "T");
+      }
+
+      // Bob & pivot
+      const bobR = 11 + Math.sqrt(params.m) * 4;
+      pendCtx.fillStyle = "#2563eb";
+      pendCtx.beginPath();
+      pendCtx.arc(bx, by, bobR, 0, Math.PI * 2);
+      pendCtx.fill();
+      pendCtx.strokeStyle = "#ffffff";
+      pendCtx.lineWidth = 2;
+      pendCtx.stroke();
+
+      pendCtx.fillStyle = "#0f172a";
+      pendCtx.beginPath();
+      pendCtx.arc(pivotX, pivotY, 4.5, 0, Math.PI * 2);
+      pendCtx.fill();
+    }
+
+    function drawChart() {
+      const w = chartCanvas.clientWidth;
+      const h = chartCanvas.clientHeight;
+      chartCtx.clearRect(0, 0, w, h);
+
+      const pad = { l: 48, r: 20, t: 22, b: 26 };
+      const plotW = w - pad.l - pad.r;
+      const plotH = h - pad.t - pad.b;
+
+      chartCtx.strokeStyle = "#cbd5e1";
+      chartCtx.lineWidth = 1;
+      chartCtx.strokeRect(pad.l, pad.t, plotW, plotH);
+
+      chartCtx.fillStyle = "#334155";
+      chartCtx.font = "600 12px system-ui, sans-serif";
+      chartCtx.textAlign = "left";
+      chartCtx.fillText("Đồ thị góc lệch θ(t): Chính xác [xanh] vs Xấp xỉ góc nhỏ [xám đứt]", pad.l, 15);
+
+      const midY = pad.t + plotH / 2;
+      chartCtx.strokeStyle = "#e2e8f0";
+      chartCtx.beginPath();
+      chartCtx.moveTo(pad.l, midY);
+      chartCtx.lineTo(w - pad.r, midY);
+      chartCtx.stroke();
+
+      const windowSec = 10;
+      const tEnd = Math.max(windowSec, sim.t);
+      const tStart = tEnd - windowSec;
+      const maxAmp = Math.max((params.theta0Deg * Math.PI) / 180, 0.2) * 1.15;
+
+      const visible = sim.history.filter((pt) => pt.t >= tStart);
+      if (visible.length > 1) {
+        if (params.showSmallAngle) {
+          chartCtx.save();
+          chartCtx.strokeStyle = "#94a3b8";
+          chartCtx.setLineDash([5, 4]);
+          chartCtx.lineWidth = 1.8;
+          chartCtx.beginPath();
+          visible.forEach((pt, i) => {
+            const sx = pad.l + ((pt.t - tStart) / windowSec) * plotW;
+            const sy = midY - (pt.small / maxAmp) * (plotH / 2);
+            if (i === 0) chartCtx.moveTo(sx, sy);
+            else chartCtx.lineTo(sx, sy);
+          });
+          chartCtx.stroke();
+          chartCtx.restore();
+        }
+
+        chartCtx.strokeStyle = "#2563eb";
+        chartCtx.lineWidth = 2.2;
+        chartCtx.beginPath();
+        visible.forEach((pt, i) => {
+          const sx = pad.l + ((pt.t - tStart) / windowSec) * plotW;
+          const sy = midY - (pt.theta / maxAmp) * (plotH / 2);
+          if (i === 0) chartCtx.moveTo(sx, sy);
+          else chartCtx.lineTo(sx, sy);
+        });
+        chartCtx.stroke();
+      }
+    }
+
+    function updateReadout() {
+      const thDeg = (sim.theta * 180) / Math.PI;
+      const thSmallDeg = (smallAngleTheta(sim.t) * 180) / Math.PI;
+      const T0 = 2 * Math.PI * Math.sqrt(params.L / params.g);
+      const E = energies(sim.theta, sim.omega);
+
+      el.lengthVal.textContent = params.L.toFixed(2);
+      el.massVal.textContent = params.m.toFixed(1);
+      el.theta0Val.textContent = params.theta0Deg + "°";
+      el.gVal.textContent = params.g.toFixed(2);
+      el.dampVal.textContent = params.damp.toFixed(2);
+
+      el.tVal.textContent = sim.t.toFixed(2) + " s";
+      el.thetaVal.textContent = thDeg.toFixed(1) + "°";
+      el.t0Val.textContent = T0.toFixed(3) + " s";
+      el.diffVal.textContent = Math.abs(thDeg - thSmallDeg).toFixed(1) + "°";
+      el.kePeVal.textContent = `${E.ke.toFixed(2)} / ${E.pe.toFixed(2)} J`;
+      el.totalEVal.textContent = E.total.toFixed(3) + " J";
+    }
+
+    function drawAll() {
+      drawPendulum();
+      drawChart();
+      updateReadout();
+    }
+
+    function resizeAll() {
+      const dpr = window.devicePixelRatio || 1;
+      [pendCanvas, chartCanvas].forEach((c) => {
+        const rect = c.getBoundingClientRect();
+        c.width = Math.round(rect.width * dpr);
+        c.height = Math.round(rect.height * dpr);
+        c.getContext("2d").setTransform(dpr, 0, 0, dpr, 0, 0);
+      });
+      drawAll();
+    }
+
+    let lastTime = performance.now();
+    function loop(now) {
+      const dtFrame = Math.min((now - lastTime) / 1000, 0.04);
+      lastTime = now;
+      if (sim.playing) {
+        const subDt = 0.002;
+        let rem = dtFrame;
+        while (rem > 0) {
+          const step = Math.min(subDt, rem);
+          stepRK4(step);
+          rem -= step;
+        }
+        sim.history.push({ t: sim.t, theta: sim.theta, small: smallAngleTheta(sim.t) });
+        if (sim.history.length > 900) sim.history.shift();
+        drawAll();
+      }
+      requestAnimationFrame(loop);
+    }
+
+    function bindParam(slider, key) {
+      slider.addEventListener("input", (e) => {
+        params[key] = parseFloat(e.target.value);
+        resetSim();
+      });
+    }
+    bindParam(el.lengthSlider, "L");
+    bindParam(el.massSlider, "m");
+    bindParam(el.theta0Slider, "theta0Deg");
+    bindParam(el.gSlider, "g");
+    bindParam(el.dampSlider, "damp");
+
+    el.showSmallAngle.addEventListener("change", (e) => { params.showSmallAngle = e.target.checked; drawAll(); });
+    el.showVectors.addEventListener("change", (e) => { params.showVectors = e.target.checked; drawAll(); });
+
+    document.getElementById("playBtn").addEventListener("click", () => { sim.playing = true; });
+    document.getElementById("pauseBtn").addEventListener("click", () => { sim.playing = false; });
+    document.getElementById("stepBtn").addEventListener("click", () => {
+      sim.playing = false;
+      for (let i = 0; i < 20; i++) stepRK4(0.002);
+      sim.history.push({ t: sim.t, theta: sim.theta, small: smallAngleTheta(sim.t) });
+      drawAll();
+    });
+    document.getElementById("resetBtn").addEventListener("click", () => {
+      sim.playing = false;
+      resetSim();
+    });
+
+    window.addEventListener("resize", resizeAll);
+    resetSim();
+    resizeAll();
+    requestAnimationFrame(loop);
+
+    if (window.SimSDK) {
+      window.SimSDK.bindBridge("simple-pendulum", function (p) {
+        var changed = false;
+        if (typeof p.L === "number") { params.L = p.L; el.lengthSlider.value = String(p.L); changed = true; }
+        if (typeof p.m === "number") { params.m = p.m; el.massSlider.value = String(p.m); changed = true; }
+        if (typeof p.theta0Deg === "number") { params.theta0Deg = p.theta0Deg; el.theta0Slider.value = String(p.theta0Deg); changed = true; }
+        if (typeof p.g === "number") { params.g = p.g; el.gSlider.value = String(p.g); changed = true; }
+        if (typeof p.damp === "number") { params.damp = p.damp; el.dampSlider.value = String(p.damp); changed = true; }
+        if (changed) resetSim();
+        if (typeof p.playing === "boolean") sim.playing = p.playing;
+        drawAll();
+      }, function () { return Object.assign({}, params, { playing: sim.playing, t: sim.t }); });
+    }
+  </script>
+</body>
+</html>

@@ -1,0 +1,385 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Mô phỏng Động cơ xăng 4 kỳ &amp; Đồ thị p–V</title>
+  <style>
+    :root { --bg:#f8fafc; --card:#fff; --text:#0f172a; --muted:#475569; --border:#e2e8f0; --primary:#2563eb; }
+    * { box-sizing:border-box; }
+    body { margin:0; font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; background:var(--bg); color:var(--text); }
+    .wrap { max-width:1180px; margin:0 auto; padding:16px; }
+    h1 { margin:0 0 4px; font-size:1.35rem; }
+    .sub { margin:0 0 12px; color:var(--muted); font-size:0.88rem; }
+    .grid { display:grid; grid-template-columns:1.15fr 1fr; gap:14px; align-items:start; }
+    .card { background:var(--card); border:1px solid var(--border); border-radius:12px; padding:14px; }
+    canvas { width:100%; display:block; border:1px solid var(--border); border-radius:8px; background:#fff; }
+    #engineCanvas { height:410px; }
+    #pvCanvas { height:255px; }
+    .btn-row { display:flex; gap:6px; flex-wrap:wrap; margin:8px 0; }
+    button { border:1px solid var(--border); background:#fff; padding:6px 10px; border-radius:7px; font-size:0.8rem; cursor:pointer; font-weight:500; }
+    button.primary { background:var(--primary); border-color:var(--primary); color:#fff; }
+    button.active { background:#eff6ff; border-color:#2563eb; color:#1d4ed8; }
+    .control { margin:8px 0; }
+    .control label { display:flex; justify-content:space-between; font-size:0.86rem; font-weight:500; }
+    input[type=range] { width:100%; accent-color:var(--primary); }
+    .stroke-info { margin-top:10px; padding:10px 12px; border-radius:8px; background:#eff6ff; border-left:4px solid #2563eb; font-size:0.88rem; }
+    @media (max-width:860px) { .grid { grid-template-columns:1fr; } }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <h1>Động cơ xăng 4 kỳ (Minh họa động học trục khuỷu – piston) &amp; Đồ thị p–V</h1>
+    <p class="sub">Chuyển động chính xác theo cơ cấu tay quay – thanh truyền (0° → 720° tương ứng 2 vòng quay trục khuỷu cho 1 chu trình).</p>
+
+    <div class="grid">
+      <div class="card">
+        <canvas id="engineCanvas"></canvas>
+      </div>
+      <div class="card">
+        <canvas id="pvCanvas"></canvas>
+
+        <div class="btn-row">
+          <button id="playBtn" class="primary">Tạm dừng</button>
+          <button onclick="jumpStroke(0)">1. Nạp</button>
+          <button onclick="jumpStroke(1)">2. Nén</button>
+          <button onclick="jumpStroke(2)">3. Cháy–Giãn nở</button>
+          <button onclick="jumpStroke(3)">4. Thải</button>
+        </div>
+
+        <div class="control">
+          <label><span>Góc quay trục khuỷu θ</span><span id="thetaVal">0°</span></label>
+          <input id="thetaSlider" type="range" min="0" max="720" step="1" value="0" />
+        </div>
+        <div class="control">
+          <label><span>Tốc độ</span><span id="spdVal">1.0x</span></label>
+          <input id="spdSlider" type="range" min="0.2" max="2.5" step="0.1" value="1.0" />
+        </div>
+        <label style="font-size:0.84rem; display:inline-flex; gap:6px; align-items:center;">
+          <input id="showLabels" type="checkbox" checked /> Hiện tên bộ phận
+        </label>
+
+        <div class="stroke-info" id="strokeInfo"></div>
+      </div>
+    </div>
+  </div>
+
+  <script src="/engine/core/sim-sdk.js"></script>
+  <script>
+    const eng = document.getElementById("engineCanvas");
+    const eCtx = eng.getContext("2d");
+    const pv = document.getElementById("pvCanvas");
+    const pCtx = pv.getContext("2d");
+
+    const STROKES = [
+      { name: "Kỳ 1: NẠP", desc: "Van nạp MỞ, van thải ĐÓNG. Piston đi xuống tạo áp suất thấp, hút hỗn hợp xăng–không khí vào xi lanh." },
+      { name: "Kỳ 2: NÉN", desc: "Cả hai van đều ĐÓNG. Piston đi lên nén hỗn hợp khí làm áp suất và nhiệt độ tăng cao." },
+      { name: "Kỳ 3: CHÁY & GIÃN NỞ (SINH CÔNG)", desc: "Bugi đánh lửa đốt cháy hỗn hợp ở gần điểm chết trên. Khí cháy giãn nở đẩy piston đi xuống, sinh công cơ học quay trục khuỷu." },
+      { name: "Kỳ 4: THẢI", desc: "Van thải MỞ, van nạp ĐÓNG. Piston đi lên đẩy khí thải ra ngoài, chuẩn bị chu trình mới." },
+    ];
+
+    const state = { thetaDeg: 0, speed: 1.0, playing: true };
+    const el = {
+      playBtn: document.getElementById("playBtn"),
+      thetaSlider: document.getElementById("thetaSlider"),
+      spdSlider: document.getElementById("spdSlider"),
+      thetaVal: document.getElementById("thetaVal"),
+      spdVal: document.getElementById("spdVal"),
+      showLabels: document.getElementById("showLabels"),
+      strokeInfo: document.getElementById("strokeInfo"),
+    };
+
+    function jumpStroke(idx) {
+      state.thetaDeg = idx * 180 + 40;
+      state.playing = false;
+      el.playBtn.textContent = "Chạy";
+      drawAll();
+    }
+    window.jumpStroke = jumpStroke;
+
+    // Normalized crank-slider volume & idealized p-V state
+    function getCyclePoint(deg) {
+      const th = (deg * Math.PI) / 180;
+      const strokeFrac = (1 - Math.cos(th)) / 2; // 0 = TDC (min V), 1 = BDC (max V)
+      const V = 1 + 7 * strokeFrac; // compression ratio ~8:1
+      let P = 1.0;
+      if (deg < 180) {
+        P = 0.85; // intake
+      } else if (deg < 360) {
+        P = 0.9 * Math.pow(8 / V, 1.3); // compression
+      } else if (deg < 540) {
+        const sparkBoost = deg < 385 ? 1 + (deg - 360) / 25 * 2.2 : 3.2;
+        P = sparkBoost * Math.pow(8 / V, 1.28) * 0.55; // expansion
+      } else {
+        P = 1.15; // exhaust
+      }
+      return { V, P };
+    }
+
+    function drawEngine() {
+      const w = eng.clientWidth;
+      const h = eng.clientHeight;
+      eCtx.clearRect(0, 0, w, h);
+
+      const cx = w / 2;
+      const crankY = h - 78;
+      const r = 46;
+      const L = 124;
+      const th = (state.thetaDeg * Math.PI) / 180;
+
+      // Crank pin
+      const pinX = cx + r * Math.sin(th);
+      const pinY = crankY - r * Math.cos(th);
+      // Exact slider-crank piston pin Y
+      const rodVert = Math.sqrt(Math.max(1, L * L - (pinX - cx) * (pinX - cx)));
+      const pistonPinY = pinY - rodVert;
+      const pistonTopY = pistonPinY - 26;
+      const tdcTopY = crankY - (r + L) - 26;
+      const cylTopY = tdcTopY - 36;
+      const cylW = 132;
+
+      // Stroke index
+      const strokeIdx = Math.min(3, Math.floor((state.thetaDeg % 720) / 180));
+      const intakeOpen = strokeIdx === 0;
+      const exhaustOpen = strokeIdx === 3;
+      const sparking = state.thetaDeg >= 352 && state.thetaDeg <= 378;
+
+      // Chamber gas color
+      let gasColor = "rgba(59,130,246,0.22)";
+      if (strokeIdx === 1) gasColor = "rgba(245,158,11,0.34)";
+      if (strokeIdx === 2) gasColor = sparking ? "rgba(253,224,71,0.8)" : "rgba(239,68,68,0.48)";
+      if (strokeIdx === 3) gasColor = "rgba(100,116,139,0.35)";
+
+      eCtx.fillStyle = gasColor;
+      eCtx.fillRect(cx - cylW / 2 + 4, cylTopY + 4, cylW - 8, Math.max(8, pistonTopY - cylTopY - 4));
+
+      // Cylinder walls
+      eCtx.strokeStyle = "#334155";
+      eCtx.lineWidth = 6;
+      eCtx.beginPath();
+      eCtx.moveTo(cx - cylW / 2, crankY - 72);
+      eCtx.lineTo(cx - cylW / 2, cylTopY);
+      eCtx.lineTo(cx + cylW / 2, cylTopY);
+      eCtx.lineTo(cx + cylW / 2, crankY - 72);
+      eCtx.stroke();
+
+      // Intake valve (left)
+      const ivDrop = intakeOpen ? 16 : 0;
+      eCtx.strokeStyle = intakeOpen ? "#2563eb" : "#475569";
+      eCtx.lineWidth = 5;
+      eCtx.beginPath();
+      eCtx.moveTo(cx - 34, cylTopY - 28 + ivDrop);
+      eCtx.lineTo(cx - 34, cylTopY + ivDrop);
+      eCtx.moveTo(cx - 48, cylTopY + ivDrop);
+      eCtx.lineTo(cx - 20, cylTopY + ivDrop);
+      eCtx.stroke();
+
+      // Exhaust valve (right)
+      const evDrop = exhaustOpen ? 16 : 0;
+      eCtx.strokeStyle = exhaustOpen ? "#dc2626" : "#475569";
+      eCtx.lineWidth = 5;
+      eCtx.beginPath();
+      eCtx.moveTo(cx + 34, cylTopY - 28 + evDrop);
+      eCtx.lineTo(cx + 34, cylTopY + evDrop);
+      eCtx.moveTo(cx + 20, cylTopY + evDrop);
+      eCtx.lineTo(cx + 48, cylTopY + evDrop);
+      eCtx.stroke();
+
+      // Spark plug (center)
+      eCtx.fillStyle = "#0f172a";
+      eCtx.fillRect(cx - 5, cylTopY - 26, 10, 32);
+      if (sparking) {
+        eCtx.fillStyle = "#facc15";
+        eCtx.beginPath();
+        eCtx.arc(cx, cylTopY + 12, 13, 0, Math.PI * 2);
+        eCtx.fill();
+      }
+
+      // Crankcase disk
+      eCtx.fillStyle = "#e2e8f0";
+      eCtx.strokeStyle = "#475569";
+      eCtx.lineWidth = 2;
+      eCtx.beginPath();
+      eCtx.arc(cx, crankY, 58, 0, Math.PI * 2);
+      eCtx.fill();
+      eCtx.stroke();
+
+      // Connecting rod
+      eCtx.strokeStyle = "#334155";
+      eCtx.lineWidth = 10;
+      eCtx.lineCap = "round";
+      eCtx.beginPath();
+      eCtx.moveTo(pinX, pinY);
+      eCtx.lineTo(cx, pistonPinY);
+      eCtx.stroke();
+
+      // Crank arm
+      eCtx.strokeStyle = "#1e293b";
+      eCtx.lineWidth = 8;
+      eCtx.beginPath();
+      eCtx.moveTo(cx, crankY);
+      eCtx.lineTo(pinX, pinY);
+      eCtx.stroke();
+
+      // Piston
+      eCtx.fillStyle = "#64748b";
+      eCtx.fillRect(cx - cylW / 2 + 6, pistonTopY, cylW - 12, 48);
+      eCtx.fillStyle = "#0f172a";
+      eCtx.beginPath();
+      eCtx.arc(cx, pistonPinY, 5, 0, Math.PI * 2);
+      eCtx.fill();
+      eCtx.beginPath();
+      eCtx.arc(pinX, pinY, 5, 0, Math.PI * 2);
+      eCtx.fill();
+      eCtx.beginPath();
+      eCtx.arc(cx, crankY, 5, 0, Math.PI * 2);
+      eCtx.fill();
+
+      // Gas flow arrows
+      if (intakeOpen) {
+        eCtx.fillStyle = "#2563eb";
+        eCtx.font = "700 12px system-ui, sans-serif";
+        eCtx.textAlign = "center";
+        eCtx.fillText("↓ Nạp khí", cx - 34, cylTopY + 38);
+      }
+      if (exhaustOpen) {
+        eCtx.fillStyle = "#dc2626";
+        eCtx.font = "700 12px system-ui, sans-serif";
+        eCtx.textAlign = "center";
+        eCtx.fillText("↑ Khí thải", cx + 34, cylTopY + 38);
+      }
+
+      if (el.showLabels.checked) {
+        eCtx.fillStyle = "#334155";
+        eCtx.font = "600 11px system-ui, sans-serif";
+        eCtx.textAlign = "right";
+        eCtx.fillText("Van nạp", cx - 72, cylTopY + 2);
+        eCtx.fillText("Xi lanh", cx - cylW / 2 - 10, cylTopY + 62);
+        eCtx.fillText("Piston", cx - cylW / 2 - 10, pistonTopY + 24);
+        eCtx.textAlign = "left";
+        eCtx.fillText("Van thải", cx + 72, cylTopY + 2);
+        eCtx.fillText("Bugi", cx + 10, cylTopY - 12);
+        eCtx.fillText("Thanh truyền", cx + 44, (pistonPinY + pinY) / 2);
+        eCtx.fillText("Trục khuỷu", cx + 64, crankY + 4);
+      }
+    }
+
+    function drawPV() {
+      const w = pv.clientWidth;
+      const h = pv.clientHeight;
+      pCtx.clearRect(0, 0, w, h);
+
+      const pad = { l: 44, r: 18, t: 24, b: 32 };
+      const pw = w - pad.l - pad.r;
+      const ph = h - pad.t - pad.b;
+
+      const toX = (V) => pad.l + ((V - 0.5) / 8.2) * pw;
+      const toY = (P) => h - pad.b - (P / 25) * ph;
+
+      // Axes
+      pCtx.strokeStyle = "#475569";
+      pCtx.lineWidth = 1.5;
+      pCtx.beginPath();
+      pCtx.moveTo(pad.l, pad.t);
+      pCtx.lineTo(pad.l, h - pad.b);
+      pCtx.lineTo(w - pad.r, h - pad.b);
+      pCtx.stroke();
+
+      pCtx.fillStyle = "#334155";
+      pCtx.font = "600 11px system-ui, sans-serif";
+      pCtx.textAlign = "left";
+      pCtx.fillText("p (áp suất)", pad.l + 6, pad.t + 6);
+      pCtx.textAlign = "right";
+      pCtx.fillText("V (thể tích)", w - pad.r, h - 10);
+
+      // Draw ideal 4-stroke loop
+      pCtx.strokeStyle = "rgba(37,99,235,0.4)";
+      pCtx.lineWidth = 2;
+      pCtx.beginPath();
+      for (let d = 0; d <= 720; d += 4) {
+        const pt = getCyclePoint(d);
+        if (d === 0) pCtx.moveTo(toX(pt.V), toY(pt.P));
+        else pCtx.lineTo(toX(pt.V), toY(pt.P));
+      }
+      pCtx.stroke();
+
+      // Current state marker
+      const cur = getCyclePoint(state.thetaDeg);
+      pCtx.fillStyle = "#dc2626";
+      pCtx.beginPath();
+      pCtx.arc(toX(cur.V), toY(cur.P), 6, 0, Math.PI * 2);
+      pCtx.fill();
+      pCtx.strokeStyle = "#fff";
+      pCtx.lineWidth = 2;
+      pCtx.stroke();
+
+      pCtx.fillStyle = "#64748b";
+      pCtx.font = "10px system-ui, sans-serif";
+      pCtx.textAlign = "right";
+      pCtx.fillText("Đồ thị p–V lý tưởng (diện tích ≈ công)", w - pad.r, pad.t + 6);
+    }
+
+    function drawAll() {
+      const idx = Math.min(3, Math.floor((state.thetaDeg % 720) / 180));
+      el.thetaVal.textContent = `${Math.round(state.thetaDeg)}°`;
+      el.thetaSlider.value = String(Math.round(state.thetaDeg));
+      el.spdVal.textContent = `${state.speed.toFixed(1)}x`;
+      el.strokeInfo.innerHTML = `<strong>${STROKES[idx].name}</strong><br/>${STROKES[idx].desc}`;
+      drawEngine();
+      drawPV();
+    }
+
+    function resize() {
+      const dpr = window.devicePixelRatio || 1;
+      [eng, pv].forEach((c) => {
+        const r = c.getBoundingClientRect();
+        c.width = Math.round(r.width * dpr);
+        c.height = Math.round(r.height * dpr);
+        c.getContext("2d").setTransform(dpr, 0, 0, dpr, 0, 0);
+      });
+      drawAll();
+    }
+
+    let last = performance.now();
+    function loop(now) {
+      const dt = Math.min((now - last) / 1000, 0.04);
+      last = now;
+      if (state.playing) {
+        state.thetaDeg = (state.thetaDeg + dt * 95 * state.speed) % 720;
+        drawAll();
+      }
+      requestAnimationFrame(loop);
+    }
+
+    el.playBtn.addEventListener("click", () => {
+      state.playing = !state.playing;
+      el.playBtn.textContent = state.playing ? "Tạm dừng" : "Chạy";
+    });
+    el.thetaSlider.addEventListener("input", (e) => {
+      state.thetaDeg = parseFloat(e.target.value);
+      state.playing = false;
+      el.playBtn.textContent = "Chạy";
+      drawAll();
+    });
+    el.spdSlider.addEventListener("input", (e) => { state.speed = parseFloat(e.target.value); drawAll(); });
+    el.showLabels.addEventListener("change", drawAll);
+
+    if (window.SimSDK) {
+      window.SimSDK.bindBridge("four-stroke-engine", function (p) {
+        if (typeof p.stroke === "number") { jumpStroke(Math.max(0, Math.min(3, p.stroke))); return; }
+        if (typeof p.theta === "number") state.thetaDeg = p.theta % 720;
+        if (typeof p.speed === "number") state.speed = p.speed;
+        if (typeof p.playing === "boolean") {
+          state.playing = p.playing;
+          el.playBtn.textContent = state.playing ? "Tạm dừng" : "Chạy";
+        }
+        drawAll();
+      }, function () { return Object.assign({}, state); });
+    }
+
+    window.addEventListener("resize", resize);
+    resize();
+    requestAnimationFrame(loop);
+  </script>
+</body>
+</html>

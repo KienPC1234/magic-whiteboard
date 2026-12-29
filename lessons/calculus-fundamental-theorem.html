@@ -1,0 +1,180 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Bài giảng: Định lý Cơ bản của Giải tích</title>
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" />
+  <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
+  <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js"
+          onload="renderMathInElement(document.body, {delimiters:[{left:'$$',right:'$$',display:true},{left:'$',right:'$',display:false}]});"></script>
+  <style>
+    :root {
+      --bg: #f8fafc;
+      --card: #ffffff;
+      --text: #0f172a;
+      --muted: #475569;
+      --border: #e2e8f0;
+      --primary: #2563eb;
+      --success: #16a34a;
+      --warn: #d97706;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.7;
+    }
+    main { max-width: 860px; margin: 0 auto; padding: 28px 20px 60px; }
+    article {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 32px;
+      box-shadow: 0 1px 4px rgba(15, 23, 42, 0.05);
+    }
+    h1 { margin-top: 0; font-size: 1.85rem; line-height: 1.25; }
+    h2 { margin-top: 28px; font-size: 1.3rem; border-bottom: 1px solid var(--border); padding-bottom: 6px; }
+    .meta { color: var(--muted); font-size: 0.9rem; margin-bottom: 20px; }
+    .box {
+      background: #f8fafc;
+      border-left: 4px solid var(--primary);
+      padding: 14px 18px;
+      border-radius: 8px;
+      margin: 16px 0;
+    }
+    .box.warn { border-left-color: var(--warn); background: #fffbeb; }
+    .box.check { border-left-color: var(--success); background: #f0fdf4; }
+    table { width: 100%; border-collapse: collapse; margin: 14px 0; font-size: 0.94rem; }
+    th, td { border: 1px solid var(--border); padding: 9px 12px; text-align: left; }
+    th { background: #f1f5f9; }
+    .widget {
+      background: #f8fafc;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 16px;
+      margin: 18px 0;
+    }
+    .widget label { display: flex; justify-content: space-between; font-weight: 500; margin-bottom: 6px; }
+    input[type="range"] { width: 100%; accent-color: var(--primary); }
+    .stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin-top: 12px; }
+    .stat { background: #fff; border: 1px solid var(--border); border-radius: 8px; padding: 10px; }
+    .stat .k { font-size: 0.8rem; color: var(--muted); }
+    .stat .v { font-size: 1.05rem; font-weight: 600; }
+    @media (max-width: 640px) { article { padding: 20px; } .stats { grid-template-columns: 1fr; } }
+  </style>
+</head>
+<body>
+  <main>
+    <article>
+      <h1>Định lý Cơ bản của Giải tích (Fundamental Theorem of Calculus)</h1>
+      <div class="meta">Môn học: Giải tích 1 | Mục tiêu: Hiểu mối liên hệ đảo ngược giữa Đạo hàm (tốc độ thay đổi) và Tích phân (tổng tích lũy).</div>
+
+      <h2>1. Câu hỏi dẫn nhập</h2>
+      <p>
+        Giả sử bạn đi xe máy và chỉ nhìn đồng hồ tốc độ $v(t)$ tại mỗi thời điểm $t$.
+        <strong>Tích phân</strong> cộng dồn các quãng đường nhỏ $v(t)\,dt$ để cho bạn biết tổng quãng đường đã đi.
+        Ngược lại, nếu bạn biết vị trí $s(t)$ theo thời gian, <strong>đạo hàm</strong> cho bạn biết tốc độ tức thời $v(t) = s'(t)$.
+        Định lý Cơ bản của Giải tích khẳng định hai phép toán tưởng như độc lập này thực chất là phép toán ngược của nhau.
+      </p>
+
+      <h2>2. Phát biểu chính xác và ý nghĩa ký hiệu</h2>
+      <div class="box">
+        <strong>Phần 1 (Đạo hàm của hàm diện tích tích lũy):</strong> Nếu $f$ liên tục trên $[a, b]$ và ta định nghĩa hàm diện tích tích lũy:
+        $$A(x) = \int_a^x f(t)\,dt$$
+        thì $A(x)$ khả vi trên $(a, b)$ và:
+        $$A'(x) = \frac{d}{dx}\left(\int_a^x f(t)\,dt\right) = f(x)$$
+      </div>
+
+      <div class="box">
+        <strong>Phần 2 (Công thức Newton-Leibniz):</strong> Nếu $f$ liên tục trên $[a, b]$ và $F$ là bất kỳ nguyên hàm nào của $f$ (tức là $F'(x) = f(x)$), thì:
+        $$\int_a^b f(x)\,dx = F(b) - F(a)$$
+      </div>
+
+      <table>
+        <thead>
+          <tr><th>Ký hiệu</th><th>Ý nghĩa</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>$f(t)$</td><td>Hàm tốc độ thay đổi (hoặc chiều cao đường cong tại điểm $t$)</td></tr>
+          <tr><td>$A(x)$</td><td>Diện tích có dấu tích lũy từ mốc cố định $a$ đến biên động $x$</td></tr>
+          <tr><td>$F(x)$</td><td>Một nguyên hàm của $f(x)$, thỏa mãn $F'(x) = f(x)$</td></tr>
+          <tr><td>$F(b) - F(a)$</td><td>Tổng độ biến thiên ròng của đại lượng tích lũy trên đoạn $[a, b]$</td></tr>
+        </tbody>
+      </table>
+
+      <h2>3. Trực giác chứng minh Phần 1</h2>
+      <p>
+        Khi biên phải nhích thêm một đoạn rất nhỏ $h$, phần diện tích tăng thêm là một dải hẹp nằm giữa $x$ và $x + h$:
+      </p>
+      $$A(x + h) - A(x) = \int_x^{x+h} f(t)\,dt \approx f(x) \cdot h$$
+      <p>
+        Chia hai vế cho $h$ rồi lấy giới hạn khi $h \to 0$:
+      </p>
+      $$A'(x) = \lim_{h \to 0} \frac{A(x + h) - A(x)}{h} = f(x)$$
+      <p>
+        Nói cách khác, <em>tốc độ tăng của diện tích</em> tại biên phải $x$ đúng bằng <em>chiều cao của đường cong</em> ngay tại $x$.
+      </p>
+
+      <h2>4. Kiểm nghiệm nhanh ngay trên bài giảng</h2>
+      <p>Xét hàm $f(t) = t^2$ với nguyên hàm $F(t) = \frac{t^3}{3}$ tính từ mốc $a = 0$ đến $x$:</p>
+      <div class="widget">
+        <label for="xSlider"><span>Kéo biên trên $x$</span><span id="xReadout">2.00</span></label>
+        <input type="range" id="xSlider" min="0" max="4" step="0.05" value="2.0" />
+        <div class="stats">
+          <div class="stat">
+            <div class="k">Chiều cao $f(x) = x^2$</div>
+            <div class="v" id="fxOut">4.000</div>
+          </div>
+          <div class="stat">
+            <div class="k">Diện tích $A(x) = \int_0^x t^2\,dt$</div>
+            <div class="v" id="areaOut">2.667</div>
+          </div>
+          <div class="stat">
+            <div class="k">Tốc độ tăng $\frac{A(x+h)-A(x)}{h}$ ($h=10^{-4}$)</div>
+            <div class="v" id="rateOut">4.000</div>
+          </div>
+        </div>
+      </div>
+
+      <h2>5. Lỗi thường gặp cần tránh</h2>
+      <div class="box warn">
+        <strong>Lỗi 1: Quên điều kiện liên tục trên $[a, b]$.</strong> Ví dụ $\int_{-1}^{1} \frac{1}{x^2}\,dx$ KHÔNG bằng $\left[-\frac{1}{x}\right]_{-1}^{1} = -2$, vì $1/x^2$ gián đoạn (tiến ra $+\infty$) tại $x = 0 \in [-1, 1]$.<br />
+        <strong>Lỗi 2: Nhầm biến tích phân với cận.</strong> Khi tính $\frac{d}{dx}\int_0^{x^2} \sin(t)\,dt$, phải áp dụng quy tắc dây chuyền (Chain Rule): kết quả là $\sin(x^2) \cdot 2x$, không phải $\sin(x^2)$.
+      </div>
+
+      <h2>6. Câu hỏi tự kiểm tra</h2>
+      <div class="box check">
+        Cho $g(x) = \int_1^{x^3} \sqrt{t^2 + 1}\,dt$. Không cần tính nguyên hàm, hãy tìm $g'(x)$ và kiểm tra giá trị $g'(1)$.
+      </div>
+    </article>
+  </main>
+
+  <script>
+    const slider = document.getElementById("xSlider");
+    const xReadout = document.getElementById("xReadout");
+    const fxOut = document.getElementById("fxOut");
+    const areaOut = document.getElementById("areaOut");
+    const rateOut = document.getElementById("rateOut");
+
+    function updateWidget() {
+      const x = parseFloat(slider.value);
+      const h = 1e-4;
+      const fx = x * x;
+      const area = (x * x * x) / 3;
+      const areaNext = Math.pow(x + h, 3) / 3;
+      const rate = (areaNext - area) / h;
+
+      xReadout.textContent = x.toFixed(2);
+      fxOut.textContent = fx.toFixed(4);
+      areaOut.textContent = area.toFixed(4);
+      rateOut.textContent = rate.toFixed(4);
+    }
+
+    slider.addEventListener("input", updateWidget);
+    updateWidget();
+  </script>
+</body>
+</html>

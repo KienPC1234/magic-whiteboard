@@ -1,0 +1,71 @@
+{
+  "version": "1.1.0",
+  "sdkUrl": "/engine/core/sim-sdk.js",
+  "themeUrl": "/engine/core/sim-theme.css",
+  "description": "Registry of reusable visual teaching components and verified simulations controllable by structured JSON actions.",
+  "components": [
+    {
+      "id": "derivative-tangent",
+      "category": "math/calculus",
+      "title": "Đạo hàm: Tiếp tuyến & Cát tuyến",
+      "url": "/simulations/derivative-tangent.html",
+      "parameters": ["funcKey", "x0", "h", "mode"],
+      "supportsPostMessage": true
+    },
+    {
+      "id": "riemann-sum",
+      "category": "math/calculus",
+      "title": "Tích phân bằng Tổng Riemann",
+      "url": "/simulations/riemann-sum.html",
+      "parameters": ["funcKey", "method", "n", "a", "b", "playing"],
+      "supportsPostMessage": true
+    },
+    {
+      "id": "projectile-motion",
+      "category": "physics/mechanics",
+      "title": "Chuyển động Ném xiên (RK4)",
+      "url": "/simulations/projectile-motion.html",
+      "parameters": ["v0", "angleDeg", "y0", "g", "drag", "playing"],
+      "supportsPostMessage": true
+    },
+    {
+      "id": "simple-pendulum",
+      "category": "physics/oscillations",
+      "title": "Con lắc đơn (Phi tuyến & Góc nhỏ)",
+      "url": "/simulations/simple-pendulum.html",
+      "parameters": ["L", "m", "theta0Deg", "g", "damp", "playing"],
+      "supportsPostMessage": true
+    },
+    {
+      "id": "heat-engine-flow",
+      "category": "physics/thermodynamics",
+      "title": "Động cơ nhiệt: Dòng năng lượng & Giới hạn Carnot",
+      "url": "/simulations/heat-engine-flow.html",
+      "parameters": ["Q1", "Q2", "T1", "T2"],
+      "supportsPostMessage": true
+    },
+    {
+      "id": "heat-engine-piston",
+      "category": "physics/thermodynamics",
+      "title": "Xi lanh, Piston & Phân tử khí (Định tính)",
+      "url": "/simulations/heat-engine-piston.html",
+      "parameters": ["temperature", "mode"],
+      "supportsPostMessage": true
+    },
+    {
+      "id": "four-stroke-engine",
+      "category": "physics/thermodynamics",
+      "title": "Động cơ xăng 4 kỳ & Đồ thị p-V đồng bộ",
+      "url": "/simulations/four-stroke-engine.html",
+      "parameters": ["theta", "speed", "playing", "stroke"],
+      "supportsPostMessage": true
+    }
+  ],
+  "lessons": [
+    {
+      "id": "calculus-fundamental-theorem",
+      "title": "Định lý Cơ bản của Giải tích",
+      "url": "/lessons/calculus-fundamental-theorem.html"
+    }
+  ]
+}
