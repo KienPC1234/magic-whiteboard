@@ -22,7 +22,9 @@ Môi trường học tập cá nhân lâu dài hỗ trợ đa môn học (Toán 
 | `notebooks/` | Jupyter / Marimo notebooks tương tác |
 | `animations/` | Script và video Manim khi cần hoạt họa chuyên sâu |
 | `templates/` | Mẫu HTML/CSS/KaTeX dùng chung cho bài giảng và mô phỏng |
-| `tools/` | Script Python hỗ trợ kiểm chứng toán học và vật lý |
+| `tools/` | Công cụ runtime (`board.py`, `verify_demos.py`) kiểm chứng toán học, vật lý và điều khiển bảng |
+| `tests/` | Kiểm thử E2E cho Whiteboard, Lecture Script và Classroom |
+| `scripts/` | Script khởi tạo dữ liệu mẫu và QA một lần |
 | `resources/` | Tài liệu tham khảo ngoài |
 | `outputs/` | Kết quả xuất tạm thời |
 

@@ -26,7 +26,7 @@ def run_cli(*args: str) -> subprocess.CompletedProcess[str]:
 def main() -> int:
     run_cli("start")
     try:
-        with httpx.AsyncClient if False else httpx.Client(base_url=BASE_URL, timeout=20.0) as client:
+        with httpx.Client(base_url=BASE_URL, timeout=20.0) as client:
             # 1. Create a fresh dedicated session for the complete Derivative Lecture
             r = client.post("/api/sessions", json={"title": "Bài giảng: Đạo hàm & Tiếp tuyến", "subject": "Toán học"})
             assert r.status_code == 200

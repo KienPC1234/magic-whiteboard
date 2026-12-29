@@ -27,8 +27,9 @@ desktop.ini
 *.tmp
 *.log
 
-# Whiteboard runtime data & frontend builds
+# Whiteboard runtime data, temporary exports & frontend builds
 data/
+outputs/
 web/node_modules/
 web/dist/
 

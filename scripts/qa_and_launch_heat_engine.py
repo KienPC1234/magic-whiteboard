@@ -30,7 +30,7 @@ def main() -> int:
     subprocess.run([sys.executable, str(ROOT / "tools" / "board.py"), "start"], cwd=str(ROOT), check=True)
 
     # 2. Seed Heat Engine 10-part lesson (verified physics with Pint)
-    from tools.seed_heat_engine_lesson import seed_lesson, verify_physics
+    from scripts.seed_heat_engine_lesson import seed_lesson, verify_physics
     verify_physics()
     sess_id, page_id, lec_id = seed_lesson()
 
