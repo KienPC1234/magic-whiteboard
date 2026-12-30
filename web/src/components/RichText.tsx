@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useEffect, useRef } from "react";
 import ReactMarkdown from "react-markdown";
 import rehypeKatex from "rehype-katex";
 import remarkGfm from "remark-gfm";
@@ -9,11 +9,40 @@ interface RichTextProps {
   text: string;
   className?: string;
   compact?: boolean;
+  onRenderStatus?: (status: "rendered" | "failed", error?: string) => void;
 }
 
-const RichTextInner: React.FC<RichTextProps> = ({ text, className, compact = false }) => {
+const RichTextInner: React.FC<RichTextProps> = ({
+  text,
+  className,
+  compact = false,
+  onRenderStatus,
+}) => {
+  const containerRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!onRenderStatus) return;
+    try {
+      const root = containerRef.current;
+      const errorNode = root?.querySelector(".katex-error");
+      if (errorNode) {
+        const message =
+          errorNode.getAttribute("title")?.trim() ||
+          errorNode.textContent?.trim() ||
+          "KaTeX render error";
+        onRenderStatus("failed", message);
+        return;
+      }
+      onRenderStatus("rendered");
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      onRenderStatus("failed", message);
+    }
+  }, [text, onRenderStatus]);
+
   return (
     <div
+      ref={containerRef}
       className={cn(
         compact
           ? "leading-[1.62] break-words [&_.katex]:px-0.5 [&_.katex-display]:my-2 [&_.katex-display]:overflow-x-auto [&_.katex-display]:py-1 [&_.katex]:leading-normal"

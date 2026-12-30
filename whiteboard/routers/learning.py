@@ -10,22 +10,16 @@ from fastapi import APIRouter, HTTPException, Query
 from ..context import AppContext
 from ..learning_sync import sync_memory_markdown
 from ..math_sandbox import run_math_sandbox
+from ..math_verifier import Verdict, verify_answer_async
 
-
-def _build_sympy_equiv_code(expected: str, student: str) -> str:
-    return (
-        "import sympy as sp\n"
-        f"exp_s = {expected!r}\n"
-        f"stu_s = {student!r}\n"
-        "try:\n"
-        "    e1 = sp.sympify(exp_s)\n"
-        "    e2 = sp.sympify(stu_s)\n"
-        "    diff = sp.simplify(e1 - e2)\n"
-        "    result = bool(diff == 0)\n"
-        "except Exception:\n"
-        "    result = (exp_s.strip().lower() == stu_s.strip().lower())\n"
-        "print(result)\n"
-    )
+_VERDICT_TO_DB = {
+    Verdict.CORRECT: "correct",
+    Verdict.INCORRECT: "incorrect",
+    Verdict.PARTIALLY_CORRECT: "partially_correct",
+    Verdict.UNVERIFIABLE: "unverifiable",
+    Verdict.INVALID_INPUT: "invalid_input",
+    Verdict.VERIFICATION_ERROR: "verification_error",
+}
 
 
 def build_learning_router(ctx: AppContext) -> APIRouter:
@@ -124,34 +118,60 @@ def build_learning_router(ctx: AppContext) -> APIRouter:
         verdict = "submitted"
         feedback = "Đã ghi nhận bài làm. Bạn có thể hỏi AI để xem giải thích chi tiết."
         verified_by_python = False
+        verification_payload: dict[str, Any] | None = None
 
         if ex["verifyCode"].strip():
             code = f"student_answer = {student_answer!r}\n{ex['verifyCode']}"
             res = await run_math_sandbox(code)
             if res.get("ok"):
-                verified_by_python = True
                 raw_res = str(res.get("result") or res.get("stdout") or "").strip().lower()
                 if raw_res in ("true", "1", "ok", "correct"):
                     verdict = "correct"
+                    verified_by_python = True
                     feedback = "Chính xác! Đã kiểm chứng tự động bằng Python Sandbox."
                 elif raw_res in ("false", "0", "wrong", "incorrect"):
                     verdict = "incorrect"
+                    verified_by_python = True
                     feedback = "Chưa chính xác theo kiểm chứng Python. Hãy xem lại bước biến đổi hoặc bật gợi ý."
                 else:
                     verdict = "submitted"
                     feedback = f"Kết quả kiểm chứng Python: {res.get('stdout') or res.get('result')}"
-        elif ex["expectedSolution"].strip():
-            code = _build_sympy_equiv_code(ex["expectedSolution"], student_answer)
-            res = await run_math_sandbox(code)
-            if res.get("ok"):
-                verified_by_python = True
-                is_match = str(res.get("result") or res.get("stdout") or "").strip().lower() == "true"
-                verdict = "correct" if is_match else "incorrect"
+                verification_payload = {
+                    "verdict": verdict.upper(),
+                    "isCorrect": verdict == "correct",
+                    "explanation": feedback,
+                    "answerType": "sandbox_code",
+                    "normalizedStudent": student_answer,
+                    "normalizedExpected": ex["expectedSolution"],
+                    "details": {"sandboxOutput": res.get("stdout") or res.get("result")},
+                }
+            else:
+                verdict = "verification_error"
+                verified_by_python = False
+                err_msg = str(res.get("error") or res.get("stderr") or "Lỗi hoặc quá thời gian thực thi.")
                 feedback = (
-                    "Chính xác! Biểu thức tương đương với đáp án chuẩn (đã kiểm chứng bằng SymPy)."
-                    if is_match
-                    else "Chưa khớp với đáp án chuẩn (đã kiểm chứng bằng SymPy). Hãy kiểm tra lại dấu, hệ số hoặc bấm Gợi ý."
+                    f"Không thể hoàn tất kiểm chứng tự động (lỗi hoặc quá thời gian): {err_msg}. "
+                    "Đáp án của bạn chưa bị đánh dấu sai."
                 )
+                verification_payload = {
+                    "verdict": Verdict.VERIFICATION_ERROR.value,
+                    "isCorrect": False,
+                    "explanation": feedback,
+                    "answerType": "sandbox_code",
+                    "normalizedStudent": student_answer,
+                    "normalizedExpected": ex["expectedSolution"],
+                    "details": {"error": err_msg},
+                }
+        elif ex["expectedSolution"].strip():
+            v_res = await verify_answer_async(ex["expectedSolution"], student_answer)
+            verdict = _VERDICT_TO_DB[v_res.verdict]
+            feedback = v_res.explanation
+            verified_by_python = v_res.verdict in (
+                Verdict.CORRECT,
+                Verdict.INCORRECT,
+                Verdict.PARTIALLY_CORRECT,
+            )
+            verification_payload = v_res.to_dict()
 
         updated = db.update_exercise_submission(
             exercise_id,
@@ -161,7 +181,10 @@ def build_learning_router(ctx: AppContext) -> APIRouter:
             verified_by_python=verified_by_python,
         )
         await hub.broadcast({"type": "exercise_updated", "sessionId": ex["sessionId"], "exercise": updated})
-        return {"ok": True, "exercise": updated}
+        response: dict[str, Any] = {"ok": True, "exercise": updated}
+        if verification_payload is not None:
+            response["verification"] = verification_payload
+        return response
 
     @router.get("/api/learning/reviews")
     async def list_reviews(due_only: bool = False) -> dict[str, Any]:

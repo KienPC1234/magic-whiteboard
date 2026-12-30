@@ -1,5 +1,6 @@
+import { Button, Input, Modal, Textarea } from "./ui";
 import React, { useEffect, useState } from "react";
-import { BookOpen, Check, Clock, Compass, GraduationCap, Play, RefreshCw, Sparkles, X } from "lucide-react";
+import { BookOpen, Check, Clock, Compass, Play, RefreshCw, Sparkles } from "lucide-react";
 import { api } from "../api";
 import type { SessionInfo } from "../types";
 
@@ -90,43 +91,17 @@ export const LearningDashboardModal: React.FC<LearningDashboardModalProps> = ({
   };
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 backdrop-blur-[1px] p-4"
-      onClick={onClose}
-    >
-      <div
-        className={`w-full max-w-3xl max-h-[86vh] rounded-xl border shadow-2xl flex flex-col overflow-hidden ${
-          dark ? "bg-slate-900 border-slate-700 text-slate-100" : "bg-white border-slate-200 text-slate-900"
-        }`}
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div
-          className={`px-5 py-3.5 border-b flex items-center justify-between ${
-            dark ? "border-slate-700" : "border-slate-200"
-          }`}
-        >
-          <div className="flex items-center gap-2 font-semibold text-sm">
-            <GraduationCap size={18} className="text-blue-600" />
-            <span>Tổng quan học tập (STEM AI Classroom)</span>
-          </div>
-          <div className="flex items-center gap-1.5">
-            <button
-              type="button"
-              onClick={() => setEditingOnboarding((v) => !v)}
-              className="px-2.5 py-1 rounded border text-xs hover:bg-slate-500/10"
-            >
-              {editingOnboarding ? "Xem tổng quan" : "Hồ sơ & Mục tiêu"}
-            </button>
-            <button type="button" onClick={() => void load()} className="p-1.5 rounded hover:bg-slate-500/15" title="Làm mới">
-              <RefreshCw size={14} className={loading ? "animate-spin" : ""} />
-            </button>
-            <button type="button" onClick={onClose} className="p-1.5 rounded hover:bg-slate-500/15" title="Đóng">
-              <X size={16} />
-            </button>
-          </div>
-        </div>
-
-        <div className="flex-1 overflow-y-auto p-5 space-y-5 text-xs">
+    <Modal open={open} onClose={onClose} title="Tổng quan học tập" maxWidthClass="max-w-3xl" footer={
+      <>
+        <Button variant="ghost" size="icon" aria-label="Làm mới" title="Làm mới" onClick={() => void load()}>
+          <RefreshCw size={15} className={loading ? "animate-spin motion-reduce:animate-none" : ""} />
+        </Button>
+        <Button onClick={() => setEditingOnboarding((value) => !value)}>
+          {editingOnboarding ? "Xem tổng quan" : "Hồ sơ và mục tiêu"}
+        </Button>
+      </>
+    }>
+        <div className="space-y-5 text-sm">
           {loading && !data ? (
             <div className="py-10 text-center opacity-70">Đang tải dữ liệu học tập...</div>
           ) : editingOnboarding ? (
@@ -183,7 +158,7 @@ export const LearningDashboardModal: React.FC<LearningDashboardModalProps> = ({
                           : "border-slate-200"
                       }`}
                     >
-                      <input
+                      <Input
                         type="radio"
                         name="style"
                         checked={preferredStyle === opt}
@@ -198,7 +173,7 @@ export const LearningDashboardModal: React.FC<LearningDashboardModalProps> = ({
 
               <div>
                 <label className="block font-medium mb-1">Mục tiêu cụ thể (mỗi dòng một mục tiêu)</label>
-                <textarea
+                <Textarea
                   rows={3}
                   value={goalText}
                   onChange={(e) => setGoalText(e.target.value)}
@@ -214,7 +189,7 @@ export const LearningDashboardModal: React.FC<LearningDashboardModalProps> = ({
                   type="button"
                   disabled={savingProfile}
                   onClick={() => void saveProfile()}
-                  className="px-4 py-2 rounded-lg bg-blue-600 text-white font-medium hover:bg-blue-700 inline-flex items-center gap-1.5"
+                  className="studio-button studio-primary"
                 >
                   <Check size={14} /> {savingProfile ? "Đang lưu..." : "Lưu & Bắt đầu học"}
                 </button>
@@ -277,7 +252,7 @@ export const LearningDashboardModal: React.FC<LearningDashboardModalProps> = ({
                                 onStartReview(item.subject, item.topic);
                                 onClose();
                               }}
-                              className="px-2.5 py-1 rounded bg-blue-600 text-white text-[11px] font-medium hover:bg-blue-700 inline-flex items-center gap-1"
+                              className="studio-button studio-primary"
                             >
                               <Sparkles size={11} /> Ôn với AI
                             </button>
@@ -345,7 +320,7 @@ export const LearningDashboardModal: React.FC<LearningDashboardModalProps> = ({
                         onClose();
                         onNewSession();
                       }}
-                      className="px-2.5 py-1 rounded bg-blue-600 text-white text-[11px] font-medium hover:bg-blue-700"
+                      className="studio-button studio-primary"
                     >
                       + Tạo buổi học mới
                     </button>
@@ -376,7 +351,6 @@ export const LearningDashboardModal: React.FC<LearningDashboardModalProps> = ({
             )
           )}
         </div>
-      </div>
-    </div>
+    </Modal>
   );
 };

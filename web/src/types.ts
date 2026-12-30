@@ -242,3 +242,33 @@ export interface ActiveLectureResponse {
   lecture: LectureInfo | null;
   steps: LectureStep[];
 }
+
+export interface StudentPrompt {
+  id: string;
+  sessionId: string;
+  pageId: string;
+  requestId: string;
+  runId: string;
+  question: string;
+  hint: string;
+  focusElementIds: string[];
+  status: "waiting" | "answered" | "skipped" | "cancelled";
+  studentResponse?: string | null;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export type StudentPromptAction = "answer" | "board_submit" | "hint" | "skip" | "cancel";
+
+export interface UndoRedoConflict {
+  elementId: string;
+  field?: string;
+  reason: string;
+}
+
+export interface UndoRedoResponse {
+  ok: boolean;
+  message?: string;
+  conflicts?: UndoRedoConflict[];
+  skippedIds?: string[];
+}

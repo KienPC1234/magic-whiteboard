@@ -287,9 +287,6 @@ export const FourStrokeEngineWidget: React.FC<FourStrokeEngineWidgetProps> = ({
   const strokeIdx = Math.min(3, Math.floor((thetaDeg % 720) / 180));
   const strokeInfo = STROKES[strokeIdx];
   const cardCls = dark ? "bg-slate-900 border-slate-700 text-slate-100" : "bg-slate-50 border-slate-200 text-slate-900";
-  const btnCls = dark
-    ? "bg-slate-800 border-slate-700 text-slate-200 hover:bg-slate-700"
-    : "bg-white border-slate-300 text-slate-700 hover:bg-slate-100";
 
   const emit = (nextTheta: number, nextSpeed = speed, nextPlaying = playing) => {
     onStateChange?.({
@@ -323,7 +320,7 @@ export const FourStrokeEngineWidget: React.FC<FourStrokeEngineWidgetProps> = ({
         <div className="flex flex-wrap gap-1">
           <button
             onClick={() => { const np = !playing; setPlaying(np); refState.current.playing = np; emit(thetaDeg, speed, np); }}
-            className="px-2.5 py-1 rounded-md bg-blue-600 text-white font-medium hover:bg-blue-700"
+            className="studio-button studio-button-sm studio-primary"
           >
             {playing ? "Tạm dừng" : "Chạy"}
           </button>
@@ -331,7 +328,7 @@ export const FourStrokeEngineWidget: React.FC<FourStrokeEngineWidgetProps> = ({
             <button
               key={label}
               onClick={() => jumpStroke(idx)}
-              className={`px-2 py-1 rounded-md border text-[11px] font-medium ${strokeIdx === idx ? "bg-blue-600/15 border-blue-500 text-blue-500" : btnCls}`}
+              className="studio-button studio-button-sm" aria-pressed={strokeIdx === idx}
             >
               {label}
             </button>

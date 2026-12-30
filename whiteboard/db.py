@@ -129,9 +129,29 @@ class WhiteboardDB(LectureRepoMixin, LearningRepoMixin):
                     author TEXT NOT NULL,
                     label TEXT NOT NULL,
                     snapshot_json TEXT NOT NULL,
+                    changed_fields_json TEXT,
                     undone INTEGER NOT NULL DEFAULT 0,
                     created_at TEXT NOT NULL
                 );
+
+                CREATE TABLE IF NOT EXISTS pending_prompts (
+                    id TEXT PRIMARY KEY,
+                    session_id TEXT NOT NULL,
+                    page_id TEXT NOT NULL,
+                    request_id TEXT NOT NULL,
+                    run_id TEXT NOT NULL,
+                    question TEXT NOT NULL,
+                    hint TEXT NOT NULL DEFAULT '',
+                    focus_element_ids_json TEXT NOT NULL DEFAULT '[]',
+                    status TEXT NOT NULL DEFAULT 'waiting',
+                    student_response TEXT,
+                    context_json TEXT NOT NULL DEFAULT '{}',
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE
+                );
+                CREATE INDEX IF NOT EXISTS idx_pending_prompts_session ON pending_prompts(session_id, status, created_at);
+                CREATE INDEX IF NOT EXISTS idx_transactions_lookup ON transactions(session_id, undone, page_id, author);
 
                 CREATE TABLE IF NOT EXISTS events (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -230,6 +250,7 @@ class WhiteboardDB(LectureRepoMixin, LearningRepoMixin):
                     updated_at TEXT NOT NULL
                 );
                 CREATE INDEX IF NOT EXISTS idx_chat_session ON chat_messages(session_id, created_at);
+                CREATE INDEX IF NOT EXISTS idx_chat_req_role_status ON chat_messages(session_id, request_id, role, status);
 
                 CREATE TABLE IF NOT EXISTS learner_profile (
                     id INTEGER PRIMARY KEY CHECK (id = 1),
@@ -289,6 +310,10 @@ class WhiteboardDB(LectureRepoMixin, LearningRepoMixin):
             )
             try:
                 conn.execute("ALTER TABLE sessions ADD COLUMN folder_id TEXT")
+            except sqlite3.OperationalError:
+                pass
+            try:
+                conn.execute("ALTER TABLE transactions ADD COLUMN changed_fields_json TEXT")
             except sqlite3.OperationalError:
                 pass
             conn.commit()
@@ -574,6 +599,78 @@ class WhiteboardDB(LectureRepoMixin, LearningRepoMixin):
     # ------------------------------------------------------------------
     # Elements & Transactions
     # ------------------------------------------------------------------
+    _TRACKED_ELEMENT_FIELDS = (
+        "x",
+        "y",
+        "width",
+        "height",
+        "rotation",
+        "zIndex",
+        "content",
+        "mathSource",
+        "shapeType",
+        "points",
+        "style",
+        "meta",
+        "locked",
+        "hidden",
+        "parentId",
+        "relatedElementIds",
+    )
+
+    @classmethod
+    def _compute_changed_fields(cls, before: dict[str, Any] | None, after: dict[str, Any] | None) -> list[str]:
+        b = before or {}
+        a = after or {}
+        return [k for k in cls._TRACKED_ELEMENT_FIELDS if b.get(k) != a.get(k)]
+
+    def _invalidate_redo_branch(
+        self,
+        conn: sqlite3.Connection,
+        session_id: str,
+        page_id: str,
+        author: AuthorType | None = None,
+        element_ids: list[str] | None = None,
+    ) -> int:
+        deleted = 0
+        if author:
+            cur = conn.execute(
+                "DELETE FROM transactions WHERE session_id = ? AND page_id = ? AND author = ? AND undone = 1",
+                (session_id, page_id, author),
+            )
+            deleted += cur.rowcount or 0
+        else:
+            cur = conn.execute(
+                "DELETE FROM transactions WHERE session_id = ? AND page_id = ? AND undone = 1",
+                (session_id, page_id),
+            )
+            deleted += cur.rowcount or 0
+
+        if element_ids:
+            target_set = set(element_ids)
+            rows = conn.execute(
+                "SELECT id, snapshot_json FROM transactions WHERE session_id = ? AND page_id = ? AND undone = 1",
+                (session_id, page_id),
+            ).fetchall()
+            to_delete: list[str] = []
+            for r in rows:
+                try:
+                    snap = json.loads(r["snapshot_json"] or "[]")
+                except json.JSONDecodeError:
+                    continue
+                if any(entry.get("id") in target_set for entry in snap if isinstance(entry, dict)):
+                    to_delete.append(r["id"])
+            if to_delete:
+                placeholders = ",".join("?" for _ in to_delete)
+                cur = conn.execute(f"DELETE FROM transactions WHERE id IN ({placeholders})", to_delete)
+                deleted += cur.rowcount or 0
+        return deleted
+
+    def _next_revision(self, row: sqlite3.Row, data: dict[str, Any]) -> int:
+        col_rev = int(row["revision"] or 0) if "revision" in row.keys() else 0  # noqa: SIM118 - sqlite3.Row __contains__ checks values
+        data_rev = int(data.get("revision", 0) or 0)
+        return max(col_rev, data_rev) + 1
+
     def _row_to_element(self, row: sqlite3.Row) -> BoardElement:
         data = json.loads(row["data_json"])
         return BoardElement(**data)
@@ -658,7 +755,7 @@ class WhiteboardDB(LectureRepoMixin, LearningRepoMixin):
                 createdAt=now,
                 updatedAt=now,
             )
-            snapshot = [{"id": el.id, "before": None, "beforeDeleted": True, "after": el.model_dump(), "afterDeleted": False}]
+            snapshot = [{"id": el.id, "before": None, "beforeDeleted": True, "after": el.model_dump(), "afterDeleted": False, "changedFields": list(self._TRACKED_ELEMENT_FIELDS)}]
             conn.execute(
                 """
                 INSERT INTO elements (id, session_id, page_id, type, author, z_index, data_json, revision, transaction_id, deleted, created_at, updated_at)
@@ -667,12 +764,22 @@ class WhiteboardDB(LectureRepoMixin, LearningRepoMixin):
                 (el.id, session_id, page_id, el.type, el.author, el.zIndex, json.dumps(el.model_dump(), ensure_ascii=False), tx_id, now, now),
             )
             if record_transaction and tx_id:
+                self._invalidate_redo_branch(conn, session_id, page_id, el.author, [el.id])
                 conn.execute(
                     """
-                    INSERT INTO transactions (id, session_id, page_id, author, label, snapshot_json, undone, created_at)
-                    VALUES (?, ?, ?, ?, ?, ?, 0, ?)
+                    INSERT INTO transactions (id, session_id, page_id, author, label, snapshot_json, changed_fields_json, undone, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?)
                     """,
-                    (tx_id, session_id, page_id, el.author, f"add:{el.type}", json.dumps(snapshot, ensure_ascii=False), now),
+                    (
+                        tx_id,
+                        session_id,
+                        page_id,
+                        el.author,
+                        f"add:{el.type}",
+                        json.dumps(snapshot, ensure_ascii=False),
+                        json.dumps({el.id: list(self._TRACKED_ELEMENT_FIELDS)}, ensure_ascii=False),
+                        now,
+                    ),
                 )
             conn.execute("UPDATE sessions SET updated_at=? WHERE id=?", (now, session_id))
             self._append_event_tx(conn, session_id, page_id, el.author, "element_added", tx_id, el.id, el.model_dump())
@@ -706,28 +813,40 @@ class WhiteboardDB(LectureRepoMixin, LearningRepoMixin):
                     updated["meta"] = merged
                 else:
                     updated[k] = v
-            updated["revision"] = int(before.get("revision", 1)) + 1
+            updated["revision"] = self._next_revision(row, before)
             updated["updatedAt"] = now
             tx_id = transaction_id or (new_id("tx") if record_transaction else None)
             if tx_id:
                 updated["transactionId"] = tx_id
             el = BoardElement(**updated)
+            after_dump = el.model_dump()
+            changed_fields = self._compute_changed_fields(before, after_dump)
 
             conn.execute(
                 """
                 UPDATE elements SET z_index=?, data_json=?, revision=?, transaction_id=?, updated_at=?
                 WHERE id=?
                 """,
-                (el.zIndex, json.dumps(el.model_dump(), ensure_ascii=False), el.revision, tx_id, now, element_id),
+                (el.zIndex, json.dumps(after_dump, ensure_ascii=False), el.revision, tx_id, now, element_id),
             )
             if record_transaction and tx_id:
-                snapshot = [{"id": el.id, "before": before, "beforeDeleted": False, "after": el.model_dump(), "afterDeleted": False}]
+                self._invalidate_redo_branch(conn, el.sessionId, el.pageId, author, [el.id])
+                snapshot = [{"id": el.id, "before": before, "beforeDeleted": False, "after": after_dump, "afterDeleted": False, "changedFields": changed_fields}]
                 conn.execute(
                     """
-                    INSERT INTO transactions (id, session_id, page_id, author, label, snapshot_json, undone, created_at)
-                    VALUES (?, ?, ?, ?, ?, ?, 0, ?)
+                    INSERT INTO transactions (id, session_id, page_id, author, label, snapshot_json, changed_fields_json, undone, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?)
                     """,
-                    (tx_id, el.sessionId, el.pageId, author, f"update:{el.type}", json.dumps(snapshot, ensure_ascii=False), now),
+                    (
+                        tx_id,
+                        el.sessionId,
+                        el.pageId,
+                        author,
+                        f"update:{el.type}",
+                        json.dumps(snapshot, ensure_ascii=False),
+                        json.dumps({el.id: changed_fields}, ensure_ascii=False),
+                        now,
+                    ),
                 )
             conn.execute("UPDATE sessions SET updated_at=? WHERE id=?", (now, el.sessionId))
             self._append_event_tx(conn, el.sessionId, el.pageId, author, "element_updated", tx_id, el.id, {"id": el.id, "patch": patch_dict})
@@ -747,16 +866,35 @@ class WhiteboardDB(LectureRepoMixin, LearningRepoMixin):
             if not row:
                 raise KeyError(f"Element not found: {element_id}")
             before = json.loads(row["data_json"])
+            new_rev = self._next_revision(row, before)
             tx_id = transaction_id or (new_id("tx") if record_transaction else None)
-            conn.execute("UPDATE elements SET deleted=1, updated_at=?, transaction_id=? WHERE id=?", (now, tx_id, element_id))
+            after = dict(before)
+            after["revision"] = new_rev
+            after["updatedAt"] = now
+            if tx_id:
+                after["transactionId"] = tx_id
+            conn.execute(
+                "UPDATE elements SET deleted=1, revision=?, data_json=?, updated_at=?, transaction_id=? WHERE id=?",
+                (new_rev, json.dumps(after, ensure_ascii=False), now, tx_id, element_id),
+            )
             if record_transaction and tx_id:
-                snapshot = [{"id": element_id, "before": before, "beforeDeleted": False, "after": before, "afterDeleted": True}]
+                self._invalidate_redo_branch(conn, row["session_id"], row["page_id"], author, [element_id])
+                snapshot = [{"id": element_id, "before": before, "beforeDeleted": False, "after": after, "afterDeleted": True, "changedFields": ["__deleted__"]}]
                 conn.execute(
                     """
-                    INSERT INTO transactions (id, session_id, page_id, author, label, snapshot_json, undone, created_at)
-                    VALUES (?, ?, ?, ?, ?, ?, 0, ?)
+                    INSERT INTO transactions (id, session_id, page_id, author, label, snapshot_json, changed_fields_json, undone, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?)
                     """,
-                    (tx_id, row["session_id"], row["page_id"], author, "delete", json.dumps(snapshot, ensure_ascii=False), now),
+                    (
+                        tx_id,
+                        row["session_id"],
+                        row["page_id"],
+                        author,
+                        "delete",
+                        json.dumps(snapshot, ensure_ascii=False),
+                        json.dumps({element_id: ["__deleted__"]}, ensure_ascii=False),
+                        now,
+                    ),
                 )
             conn.execute("UPDATE sessions SET updated_at=? WHERE id=?", (now, row["session_id"]))
             self._append_event_tx(conn, row["session_id"], row["page_id"], author, "element_deleted", tx_id, element_id, {"id": element_id})
@@ -774,18 +912,304 @@ class WhiteboardDB(LectureRepoMixin, LearningRepoMixin):
     ) -> None:
         if not snapshot:
             return
+        el_ids: list[str] = []
+        changed_map: dict[str, list[str]] = {}
+        enriched_snapshot: list[dict[str, Any]] = []
+        for entry in snapshot:
+            el_id = entry.get("id")
+            if el_id:
+                el_ids.append(el_id)
+            item = dict(entry)
+            if "changedFields" not in item:
+                if item.get("beforeDeleted") or item.get("before") is None:
+                    cf = list(self._TRACKED_ELEMENT_FIELDS)
+                elif item.get("afterDeleted"):
+                    cf = ["__deleted__"]
+                else:
+                    cf = self._compute_changed_fields(item.get("before"), item.get("after"))
+                item["changedFields"] = cf
+            if el_id:
+                changed_map[el_id] = item["changedFields"]
+            enriched_snapshot.append(item)
+
         with self._lock, self._connect() as conn:
+            self._invalidate_redo_branch(conn, session_id, page_id, author, el_ids)
             conn.execute(
                 """
-                INSERT OR REPLACE INTO transactions (id, session_id, page_id, author, label, snapshot_json, undone, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, 0, ?)
+                INSERT OR REPLACE INTO transactions (id, session_id, page_id, author, label, snapshot_json, changed_fields_json, undone, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?)
                 """,
-                (tx_id, session_id, page_id, author, label, json.dumps(snapshot, ensure_ascii=False), utc_now_iso()),
+                (
+                    tx_id,
+                    session_id,
+                    page_id,
+                    author,
+                    label,
+                    json.dumps(enriched_snapshot, ensure_ascii=False),
+                    json.dumps(changed_map, ensure_ascii=False),
+                    utc_now_iso(),
+                ),
             )
             conn.commit()
 
+    def apply_batch_atomic(
+        self,
+        session_id: str,
+        page_id: str,
+        actions: list[Any],
+        *,
+        author: AuthorType = "agent",
+        label: str = "Agent action",
+        transaction_id: str | None = None,
+        fail_on_missing: bool = True,
+    ) -> dict[str, Any]:
+        """Apply a batch of board actions inside one atomic SQLite transaction."""
+        tx_id = transaction_id or new_id("tx")
+        now = utc_now_iso()
+        with self._lock:
+            conn = sqlite3.connect(str(self.db_path), timeout=30.0, isolation_level=None, check_same_thread=False)
+            try:
+                conn.row_factory = sqlite3.Row
+                conn.execute("PRAGMA journal_mode=WAL;")
+                conn.execute("PRAGMA foreign_keys=ON;")
+                conn.execute("BEGIN IMMEDIATE")
+
+                existing = conn.execute("SELECT id FROM transactions WHERE id = ?", (tx_id,)).fetchone()
+                if existing:
+                    conn.execute("COMMIT")
+                    return {
+                        "ok": True,
+                        "deduplicated": True,
+                        "transactionId": tx_id,
+                        "pageId": page_id,
+                        "results": [],
+                        "events": [],
+                    }
+
+                results: list[dict[str, Any]] = []
+                broadcast_events: list[dict[str, Any]] = []
+                snapshot: list[dict[str, Any]] = []
+                changed_map: dict[str, list[str]] = {}
+                touched_ids: list[str] = []
+
+                for raw_act in actions:
+                    act = raw_act.model_dump() if hasattr(raw_act, "model_dump") else dict(raw_act)
+                    op = act.get("op")
+                    act_author: AuthorType = act.get("author") or author
+
+                    if op == "add":
+                        raw_el = act.get("element")
+                        if raw_el is None:
+                            raise ValueError("Batch action 'add' requires 'element'")
+                        el_payload = ElementCreate(**raw_el) if isinstance(raw_el, dict) else raw_el
+                        target_page = el_payload.pageId or page_id
+                        el_id = el_payload.id or new_id("el")
+                        z = el_payload.zIndex if el_payload.zIndex is not None else self._next_z(conn, target_page)
+                        el = BoardElement(
+                            id=el_id,
+                            pageId=target_page,
+                            sessionId=session_id,
+                            type=el_payload.type,
+                            author=el_payload.author or act_author,
+                            x=el_payload.x,
+                            y=el_payload.y,
+                            width=el_payload.width,
+                            height=el_payload.height,
+                            rotation=el_payload.rotation,
+                            zIndex=z,
+                            content=el_payload.content,
+                            mathSource=el_payload.mathSource,
+                            shapeType=el_payload.shapeType,
+                            points=el_payload.points,
+                            style=el_payload.style,
+                            meta=el_payload.meta,
+                            parentId=el_payload.parentId,
+                            relatedElementIds=el_payload.relatedElementIds,
+                            locked=el_payload.locked,
+                            hidden=el_payload.hidden,
+                            revision=1,
+                            transactionId=tx_id,
+                            createdAt=now,
+                            updatedAt=now,
+                        )
+                        el_dump = el.model_dump()
+                        conn.execute(
+                            """
+                            INSERT INTO elements (id, session_id, page_id, type, author, z_index, data_json, revision, transaction_id, deleted, created_at, updated_at)
+                            VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, 0, ?, ?)
+                            """,
+                            (el.id, session_id, target_page, el.type, el.author, el.zIndex, json.dumps(el_dump, ensure_ascii=False), tx_id, now, now),
+                        )
+                        cf = list(self._TRACKED_ELEMENT_FIELDS)
+                        snapshot.append({"id": el.id, "before": None, "beforeDeleted": True, "after": el_dump, "afterDeleted": False, "changedFields": cf})
+                        changed_map[el.id] = cf
+                        touched_ids.append(el.id)
+                        self._append_event_tx(conn, session_id, target_page, el.author, "element_added", tx_id, el.id, el_dump)
+                        results.append({"op": "add", "id": el.id, "ok": True, "element": el_dump})
+                        broadcast_events.append({"type": "element_added", "pageId": target_page, "element": el_dump})
+
+                    elif op in ("update", "move"):
+                        target_id = act.get("id")
+                        if not target_id:
+                            raise ValueError(f"Batch action '{op}' requires 'id'")
+                        row = conn.execute("SELECT * FROM elements WHERE id = ? AND session_id = ? AND deleted = 0", (target_id, session_id)).fetchone()
+                        if not row:
+                            if fail_on_missing:
+                                raise KeyError(f"Element not found: {target_id}")
+                            results.append({"op": op, "id": target_id, "ok": False, "skipped": True})
+                            continue
+                        before = json.loads(row["data_json"])
+                        updated = dict(before)
+                        raw_patch = act.get("patch")
+                        patch_dict: dict[str, Any] = {}
+                        if isinstance(raw_patch, ElementPatch):
+                            patch_dict.update(raw_patch.model_dump(exclude_none=True))
+                        elif isinstance(raw_patch, dict):
+                            patch_dict.update({k: v for k, v in raw_patch.items() if v is not None})
+                        if op == "move":
+                            for k in ("x", "y", "width", "height"):
+                                if act.get(k) is not None:
+                                    patch_dict[k] = act[k]
+                        for k, v in patch_dict.items():
+                            if k == "style" and isinstance(v, dict):
+                                merged = dict(updated.get("style") or {})
+                                merged.update(v)
+                                updated["style"] = merged
+                            elif k == "meta" and isinstance(v, dict):
+                                merged = dict(updated.get("meta") or {})
+                                merged.update(v)
+                                updated["meta"] = merged
+                            else:
+                                updated[k] = v
+                        updated["revision"] = self._next_revision(row, before)
+                        updated["updatedAt"] = now
+                        updated["transactionId"] = tx_id
+                        el = BoardElement(**updated)
+                        after_dump = el.model_dump()
+                        cf = self._compute_changed_fields(before, after_dump)
+                        conn.execute(
+                            "UPDATE elements SET z_index=?, data_json=?, revision=?, transaction_id=?, updated_at=? WHERE id=?",
+                            (el.zIndex, json.dumps(after_dump, ensure_ascii=False), el.revision, tx_id, now, target_id),
+                        )
+                        snapshot.append({"id": target_id, "before": before, "beforeDeleted": False, "after": after_dump, "afterDeleted": False, "changedFields": cf})
+                        changed_map[target_id] = list(dict.fromkeys([*changed_map.get(target_id, []), *cf]))
+                        touched_ids.append(target_id)
+                        self._append_event_tx(conn, session_id, el.pageId, act_author, "element_updated", tx_id, target_id, {"id": target_id, "patch": patch_dict})
+                        results.append({"op": op, "id": target_id, "ok": True, "element": after_dump})
+                        broadcast_events.append({"type": "element_updated", "pageId": el.pageId, "element": after_dump})
+
+                    elif op == "delete":
+                        target_id = act.get("id")
+                        if not target_id:
+                            raise ValueError("Batch action 'delete' requires 'id'")
+                        row = conn.execute("SELECT * FROM elements WHERE id = ? AND session_id = ? AND deleted = 0", (target_id, session_id)).fetchone()
+                        if not row:
+                            if fail_on_missing:
+                                raise KeyError(f"Element not found: {target_id}")
+                            results.append({"op": "delete", "id": target_id, "ok": False, "skipped": True})
+                            continue
+                        before = json.loads(row["data_json"])
+                        new_rev = self._next_revision(row, before)
+                        after_dump = dict(before)
+                        after_dump["revision"] = new_rev
+                        after_dump["updatedAt"] = now
+                        after_dump["transactionId"] = tx_id
+                        conn.execute(
+                            "UPDATE elements SET deleted=1, revision=?, data_json=?, updated_at=?, transaction_id=? WHERE id=?",
+                            (new_rev, json.dumps(after_dump, ensure_ascii=False), now, tx_id, target_id),
+                        )
+                        snapshot.append({"id": target_id, "before": before, "beforeDeleted": False, "after": after_dump, "afterDeleted": True, "changedFields": ["__deleted__"]})
+                        changed_map[target_id] = ["__deleted__"]
+                        touched_ids.append(target_id)
+                        self._append_event_tx(conn, session_id, row["page_id"], act_author, "element_deleted", tx_id, target_id, {"id": target_id})
+                        results.append({"op": "delete", "id": target_id, "ok": True})
+                        broadcast_events.append({"type": "element_deleted", "pageId": row["page_id"], "elementId": target_id})
+
+                    elif op == "highlight":
+                        target_id = act.get("id")
+                        hl_payload = {
+                            "elementId": target_id,
+                            "x": act.get("x"),
+                            "y": act.get("y"),
+                            "width": act.get("width"),
+                            "height": act.get("height"),
+                        }
+                        self._append_event_tx(conn, session_id, page_id, act_author, "highlight", tx_id, target_id, hl_payload)
+                        results.append({"op": "highlight", "id": target_id, "ok": True})
+                        broadcast_events.append({"type": "highlight", "pageId": page_id, **hl_payload})
+
+                    elif op == "focus":
+                        target_id = act.get("id")
+                        focus_payload = {
+                            "elementId": target_id,
+                            "x": act.get("x"),
+                            "y": act.get("y"),
+                            "width": act.get("width"),
+                            "height": act.get("height"),
+                        }
+                        self._append_event_tx(conn, session_id, page_id, act_author, "focus", tx_id, target_id, focus_payload)
+                        results.append({"op": "focus", "id": target_id, "ok": True})
+                        broadcast_events.append({"type": "focus", "pageId": page_id, **focus_payload})
+
+                    elif op == "answer_question":
+                        qid = act.get("questionId") or act.get("id")
+                        if not qid:
+                            raise ValueError("Batch action 'answer_question' requires 'questionId'")
+                        qrow = conn.execute("SELECT * FROM questions WHERE id = ? AND session_id = ?", (qid, session_id)).fetchone()
+                        if not qrow:
+                            if fail_on_missing:
+                                raise KeyError(f"Question not found: {qid}")
+                            results.append({"op": "answer_question", "questionId": qid, "ok": False, "skipped": True})
+                            continue
+                        response_text = act.get("response") if act.get("response") is not None else qrow["agent_response"]
+                        conn.execute(
+                            "UPDATE questions SET status='answered', agent_response=?, updated_at=? WHERE id=?",
+                            (response_text, now, qid),
+                        )
+                        q_updated = self._row_to_question(conn.execute("SELECT * FROM questions WHERE id=?", (qid,)).fetchone())
+                        self._append_event_tx(conn, session_id, qrow["page_id"], act_author, "question_updated", tx_id, qid, {"status": "answered"})
+                        results.append({"op": "answer_question", "questionId": qid, "ok": True, "question": q_updated.model_dump()})
+                        broadcast_events.append({"type": "question_updated", "pageId": qrow["page_id"], "question": q_updated.model_dump()})
+
+                    else:
+                        raise ValueError(f"Unsupported batch op: {op}")
+
+                if snapshot:
+                    self._invalidate_redo_branch(conn, session_id, page_id, author, touched_ids)
+                    conn.execute(
+                        """
+                        INSERT INTO transactions (id, session_id, page_id, author, label, snapshot_json, changed_fields_json, undone, created_at)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?)
+                        """,
+                        (
+                            tx_id,
+                            session_id,
+                            page_id,
+                            author,
+                            label,
+                            json.dumps(snapshot, ensure_ascii=False),
+                            json.dumps(changed_map, ensure_ascii=False),
+                            now,
+                        ),
+                    )
+                conn.execute("UPDATE sessions SET updated_at=? WHERE id=?", (now, session_id))
+                conn.execute("COMMIT")
+                return {
+                    "ok": True,
+                    "deduplicated": False,
+                    "transactionId": tx_id,
+                    "pageId": page_id,
+                    "results": results,
+                    "events": broadcast_events,
+                }
+            except Exception:
+                conn.execute("ROLLBACK")
+                raise
+            finally:
+                conn.close()
+
     def undo_last(self, session_id: str, author: AuthorType | None = None, page_id: str | None = None) -> dict[str, Any] | None:
-        """Undo the most recent non-undone transaction, optionally scoped to author ('student' or 'agent')."""
+        """Undo the most recent non-undone transaction with conflict-aware per-field rollback."""
         now = utc_now_iso()
         with self._lock, self._connect() as conn:
             sql = "SELECT * FROM transactions WHERE session_id = ? AND undone = 0"
@@ -801,20 +1225,161 @@ class WhiteboardDB(LectureRepoMixin, LearningRepoMixin):
             if not tx:
                 return None
 
+            tx_rowid = conn.execute("SELECT rowid FROM transactions WHERE id = ?", (tx["id"],)).fetchone()[0]
+            later_rows = conn.execute(
+                "SELECT snapshot_json FROM transactions WHERE session_id = ? AND page_id = ? AND undone = 0 AND rowid > ?",
+                (session_id, tx["page_id"], tx_rowid),
+            ).fetchall()
+            later_element_ids: set[str] = set()
+            for lr in later_rows:
+                try:
+                    for item in json.loads(lr["snapshot_json"] or "[]"):
+                        if isinstance(item, dict) and item.get("id"):
+                            later_element_ids.add(item["id"])
+                except json.JSONDecodeError:
+                    continue
+
             snapshot = json.loads(tx["snapshot_json"])
             affected_ids: list[str] = []
+            conflicts: list[dict[str, Any]] = []
+            skipped_ids: list[str] = []
+
             for entry in reversed(snapshot):
                 el_id = entry["id"]
                 before = entry.get("before")
+                after = entry.get("after")
                 before_deleted = bool(entry.get("beforeDeleted"))
-                affected_ids.append(el_id)
+                after_deleted = bool(entry.get("afterDeleted"))
+                cur_row = conn.execute("SELECT * FROM elements WHERE id = ?", (el_id,)).fetchone()
+
                 if before_deleted or before is None:
-                    conn.execute("UPDATE elements SET deleted=1, updated_at=? WHERE id=?", (now, el_id))
-                else:
+                    # Transaction created this element
+                    if el_id in later_element_ids:
+                        conflicts.append({"elementId": el_id, "field": "__element__", "reason": "modified_by_later_transaction"})
+                        skipped_ids.append(el_id)
+                        continue
+                    if cur_row and int(cur_row["deleted"]) == 0:
+                        cur_data = json.loads(cur_row["data_json"])
+                        new_rev = self._next_revision(cur_row, cur_data)
+                        cur_data["revision"] = new_rev
+                        cur_data["updatedAt"] = now
+                        cur_data["transactionId"] = tx["id"]
+                        conn.execute(
+                            "UPDATE elements SET deleted=1, revision=?, data_json=?, updated_at=?, transaction_id=? WHERE id=?",
+                            (new_rev, json.dumps(cur_data, ensure_ascii=False), now, tx["id"], el_id),
+                        )
+                        affected_ids.append(el_id)
+                    else:
+                        skipped_ids.append(el_id)
+
+                elif after_deleted:
+                    # Transaction deleted this element -> restore before unless modified later
+                    if el_id in later_element_ids:
+                        conflicts.append({"elementId": el_id, "field": "__element__", "reason": "modified_by_later_transaction"})
+                        skipped_ids.append(el_id)
+                        continue
+                    restored = dict(before)
+                    base_row = cur_row
+                    if base_row is not None:
+                        cur_data = json.loads(base_row["data_json"])
+                        new_rev = self._next_revision(base_row, cur_data)
+                    else:
+                        new_rev = int(restored.get("revision", 0) or 0) + 1
+                    restored["revision"] = new_rev
+                    restored["updatedAt"] = now
+                    restored["transactionId"] = tx["id"]
                     conn.execute(
-                        "UPDATE elements SET data_json=?, z_index=?, deleted=0, updated_at=? WHERE id=?",
-                        (json.dumps(before, ensure_ascii=False), int(before.get("zIndex", 1)), now, el_id),
+                        "UPDATE elements SET data_json=?, z_index=?, revision=?, transaction_id=?, deleted=0, updated_at=? WHERE id=?",
+                        (
+                            json.dumps(restored, ensure_ascii=False),
+                            int(restored.get("zIndex", 1)),
+                            new_rev,
+                            tx["id"],
+                            now,
+                            el_id,
+                        ),
                     )
+                    affected_ids.append(el_id)
+
+                else:
+                    # Transaction updated this element -> conflict-aware selective field revert
+                    if not cur_row or int(cur_row["deleted"]) == 1:
+                        conflicts.append({"elementId": el_id, "field": "__element__", "reason": "element_deleted_or_missing"})
+                        skipped_ids.append(el_id)
+                        continue
+
+                    current = json.loads(cur_row["data_json"])
+                    after_dict = after if isinstance(after, dict) else {}
+                    changed_fields = entry.get("changedFields")
+                    if changed_fields is None:
+                        changed_fields = self._compute_changed_fields(before, after_dict)
+
+                    reverted_any = False
+                    for k in changed_fields:
+                        if k == "__deleted__":
+                            continue
+                        if (
+                            k in ("style", "meta")
+                            and isinstance(before.get(k), dict)
+                            and isinstance(after_dict.get(k), dict)
+                            and isinstance(current.get(k), dict)
+                        ):
+                            merged = dict(current[k])
+                            subkeys = set(before[k].keys()) | set(after_dict[k].keys())
+                            for sk in subkeys:
+                                if before[k].get(sk) == after_dict[k].get(sk):
+                                    continue
+                                if merged.get(sk) == after_dict[k].get(sk):
+                                    if sk in before[k]:
+                                        merged[sk] = before[k][sk]
+                                    else:
+                                        merged.pop(sk, None)
+                                    reverted_any = True
+                                else:
+                                    conflicts.append(
+                                        {
+                                            "elementId": el_id,
+                                            "field": f"{k}.{sk}",
+                                            "reason": "modified_by_later_transaction",
+                                        }
+                                    )
+                            current[k] = merged
+                        else:
+                            if current.get(k) == after_dict.get(k):
+                                if k in before:
+                                    current[k] = before[k]
+                                else:
+                                    current.pop(k, None)
+                                reverted_any = True
+                            else:
+                                conflicts.append(
+                                    {
+                                        "elementId": el_id,
+                                        "field": k,
+                                        "reason": "modified_by_later_transaction",
+                                    }
+                                )
+
+                    if reverted_any:
+                        new_rev = self._next_revision(cur_row, current)
+                        current["revision"] = new_rev
+                        current["updatedAt"] = now
+                        current["transactionId"] = tx["id"]
+                        conn.execute(
+                            "UPDATE elements SET data_json=?, z_index=?, revision=?, transaction_id=?, deleted=0, updated_at=? WHERE id=?",
+                            (
+                                json.dumps(current, ensure_ascii=False),
+                                int(current.get("zIndex", 1)),
+                                new_rev,
+                                tx["id"],
+                                now,
+                                el_id,
+                            ),
+                        )
+                        affected_ids.append(el_id)
+                    else:
+                        skipped_ids.append(el_id)
+
             conn.execute("UPDATE transactions SET undone=1 WHERE id=?", (tx["id"],))
             self._append_event_tx(
                 conn,
@@ -824,10 +1389,18 @@ class WhiteboardDB(LectureRepoMixin, LearningRepoMixin):
                 "transaction_undone",
                 tx["id"],
                 None,
-                {"label": tx["label"], "affectedIds": affected_ids},
+                {"label": tx["label"], "affectedIds": affected_ids, "conflicts": conflicts, "skippedIds": skipped_ids},
             )
             conn.commit()
-            return {"transactionId": tx["id"], "pageId": tx["page_id"], "author": tx["author"], "label": tx["label"], "affectedIds": affected_ids}
+            return {
+                "transactionId": tx["id"],
+                "pageId": tx["page_id"],
+                "author": tx["author"],
+                "label": tx["label"],
+                "affectedIds": affected_ids,
+                "conflicts": conflicts,
+                "skippedIds": skipped_ids,
+            }
 
     def redo_last(self, session_id: str, author: AuthorType | None = None, page_id: str | None = None) -> dict[str, Any] | None:
         now = utc_now_iso()
@@ -849,15 +1422,88 @@ class WhiteboardDB(LectureRepoMixin, LearningRepoMixin):
             affected_ids: list[str] = []
             for entry in snapshot:
                 el_id = entry["id"]
+                before = entry.get("before")
                 after = entry.get("after")
+                before_deleted = bool(entry.get("beforeDeleted"))
                 after_deleted = bool(entry.get("afterDeleted"))
+                cur_row = conn.execute("SELECT * FROM elements WHERE id = ?", (el_id,)).fetchone()
                 affected_ids.append(el_id)
+
                 if after_deleted or after is None:
-                    conn.execute("UPDATE elements SET deleted=1, updated_at=? WHERE id=?", (now, el_id))
-                else:
+                    if cur_row:
+                        cur_data = json.loads(cur_row["data_json"])
+                        new_rev = self._next_revision(cur_row, cur_data)
+                        cur_data["revision"] = new_rev
+                        cur_data["updatedAt"] = now
+                        cur_data["transactionId"] = tx["id"]
+                        conn.execute(
+                            "UPDATE elements SET deleted=1, revision=?, data_json=?, transaction_id=?, updated_at=? WHERE id=?",
+                            (new_rev, json.dumps(cur_data, ensure_ascii=False), tx["id"], now, el_id),
+                        )
+                    else:
+                        conn.execute("UPDATE elements SET deleted=1, updated_at=? WHERE id=?", (now, el_id))
+                elif not before_deleted and cur_row and int(cur_row["deleted"]) == 0 and isinstance(before, dict):
+                    current = json.loads(cur_row["data_json"])
+                    changed_fields = entry.get("changedFields")
+                    if changed_fields is None:
+                        changed_fields = self._compute_changed_fields(before, after)
+                    for k in changed_fields:
+                        if k == "__deleted__":
+                            continue
+                        if (
+                            k in ("style", "meta")
+                            and isinstance(before.get(k), dict)
+                            and isinstance(after.get(k), dict)
+                            and isinstance(current.get(k), dict)
+                        ):
+                            merged = dict(current[k])
+                            for sk in set(before[k].keys()) | set(after[k].keys()):
+                                if before[k].get(sk) == after[k].get(sk):
+                                    continue
+                                if sk in after[k]:
+                                    merged[sk] = after[k][sk]
+                                else:
+                                    merged.pop(sk, None)
+                            current[k] = merged
+                        elif k in after:
+                            current[k] = after[k]
+                        else:
+                            current.pop(k, None)
+                    new_rev = self._next_revision(cur_row, current)
+                    current["revision"] = new_rev
+                    current["updatedAt"] = now
+                    current["transactionId"] = tx["id"]
                     conn.execute(
-                        "UPDATE elements SET data_json=?, z_index=?, deleted=0, updated_at=? WHERE id=?",
-                        (json.dumps(after, ensure_ascii=False), int(after.get("zIndex", 1)), now, el_id),
+                        "UPDATE elements SET data_json=?, z_index=?, revision=?, transaction_id=?, deleted=0, updated_at=? WHERE id=?",
+                        (
+                            json.dumps(current, ensure_ascii=False),
+                            int(current.get("zIndex", 1)),
+                            new_rev,
+                            tx["id"],
+                            now,
+                            el_id,
+                        ),
+                    )
+                else:
+                    restored = dict(after)
+                    if cur_row is not None:
+                        cur_data = json.loads(cur_row["data_json"])
+                        new_rev = self._next_revision(cur_row, cur_data)
+                    else:
+                        new_rev = int(restored.get("revision", 0) or 0) + 1
+                    restored["revision"] = new_rev
+                    restored["updatedAt"] = now
+                    restored["transactionId"] = tx["id"]
+                    conn.execute(
+                        "UPDATE elements SET data_json=?, z_index=?, revision=?, transaction_id=?, deleted=0, updated_at=? WHERE id=?",
+                        (
+                            json.dumps(restored, ensure_ascii=False),
+                            int(restored.get("zIndex", 1)),
+                            new_rev,
+                            tx["id"],
+                            now,
+                            el_id,
+                        ),
                     )
             conn.execute("UPDATE transactions SET undone=0 WHERE id=?", (tx["id"],))
             self._append_event_tx(
@@ -1190,6 +1836,140 @@ class WhiteboardDB(LectureRepoMixin, LearningRepoMixin):
             conn.commit()
             return cur.rowcount or 0
 
+    # ------------------------------------------------------------------
+    # Pending Prompts (Human-in-the-loop single resume persistence)
+    # ------------------------------------------------------------------
+    def _row_to_pending_prompt(self, row: sqlite3.Row) -> dict[str, Any]:
+        return {
+            "id": row["id"],
+            "sessionId": row["session_id"],
+            "pageId": row["page_id"],
+            "requestId": row["request_id"],
+            "runId": row["run_id"],
+            "question": row["question"],
+            "hint": row["hint"],
+            "focusElementIds": json.loads(row["focus_element_ids_json"] or "[]"),
+            "status": row["status"],
+            "studentResponse": row["student_response"],
+            "context": json.loads(row["context_json"] or "{}"),
+            "createdAt": row["created_at"],
+            "updatedAt": row["updated_at"],
+        }
+
+    def create_pending_prompt(
+        self,
+        session_id: str,
+        page_id: str,
+        request_id: str,
+        run_id: str,
+        question: str,
+        hint: str = "",
+        focus_element_ids: list[str] | None = None,
+        context: dict[str, Any] | None = None,
+        prompt_id: str | None = None,
+    ) -> dict[str, Any]:
+        now = utc_now_iso()
+        pid = prompt_id or new_id("pp")
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO pending_prompts (
+                    id, session_id, page_id, request_id, run_id, question, hint,
+                    focus_element_ids_json, status, student_response, context_json,
+                    created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'waiting', NULL, ?, ?, ?)
+                """,
+                (
+                    pid,
+                    session_id,
+                    page_id,
+                    request_id,
+                    run_id,
+                    question,
+                    hint,
+                    json.dumps(focus_element_ids or [], ensure_ascii=False),
+                    json.dumps(context or {}, ensure_ascii=False),
+                    now,
+                    now,
+                ),
+            )
+            conn.commit()
+            row = conn.execute("SELECT * FROM pending_prompts WHERE id = ?", (pid,)).fetchone()
+            return self._row_to_pending_prompt(row)
+
+    def get_pending_prompt(self, prompt_id: str) -> dict[str, Any] | None:
+        with self._lock, self._connect() as conn:
+            row = conn.execute("SELECT * FROM pending_prompts WHERE id = ?", (prompt_id,)).fetchone()
+            return self._row_to_pending_prompt(row) if row else None
+
+    def get_active_pending_prompt(self, session_id: str) -> dict[str, Any] | None:
+        with self._lock, self._connect() as conn:
+            row = conn.execute(
+                """
+                SELECT * FROM pending_prompts
+                WHERE session_id = ? AND status = 'waiting'
+                ORDER BY created_at DESC, rowid DESC LIMIT 1
+                """,
+                (session_id,),
+            ).fetchone()
+            return self._row_to_pending_prompt(row) if row else None
+
+    def list_pending_prompts(self, session_id: str, status: str | None = None) -> list[dict[str, Any]]:
+        with self._lock, self._connect() as conn:
+            if status is not None:
+                rows = conn.execute(
+                    """
+                    SELECT * FROM pending_prompts
+                    WHERE session_id = ? AND status = ?
+                    ORDER BY created_at DESC, rowid DESC
+                    """,
+                    (session_id, status),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    """
+                    SELECT * FROM pending_prompts
+                    WHERE session_id = ?
+                    ORDER BY created_at DESC, rowid DESC
+                    """,
+                    (session_id,),
+                ).fetchall()
+            return [self._row_to_pending_prompt(r) for r in rows]
+
+    def resolve_pending_prompt(
+        self,
+        prompt_id: str,
+        status: str,
+        student_response: str | None = None,
+        *,
+        session_id: str | None = None,
+    ) -> dict[str, Any] | None:
+        now = utc_now_iso()
+        with self._lock, self._connect() as conn:
+            if session_id is not None:
+                cur = conn.execute(
+                    """
+                    UPDATE pending_prompts
+                    SET status = ?, student_response = ?, updated_at = ?
+                    WHERE id = ? AND session_id = ? AND status = 'waiting'
+                    """,
+                    (status, student_response, now, prompt_id, session_id),
+                )
+            else:
+                cur = conn.execute(
+                    """
+                    UPDATE pending_prompts
+                    SET status = ?, student_response = ?, updated_at = ?
+                    WHERE id = ? AND status = 'waiting'
+                    """,
+                    (status, student_response, now, prompt_id),
+                )
+            if cur.rowcount == 0:
+                return None
+            conn.commit()
+            row = conn.execute("SELECT * FROM pending_prompts WHERE id = ?", (prompt_id,)).fetchone()
+            return self._row_to_pending_prompt(row) if row else None
+
     def delete_session(self, session_id: str) -> bool:
         with self._lock, self._connect() as conn:
             row = conn.execute("SELECT id FROM sessions WHERE id = ?", (session_id,)).fetchone()
@@ -1202,6 +1982,7 @@ class WhiteboardDB(LectureRepoMixin, LearningRepoMixin):
             conn.execute("DELETE FROM elements WHERE session_id = ?", (session_id,))
             conn.execute("DELETE FROM pages WHERE session_id = ?", (session_id,))
             conn.execute("DELETE FROM questions WHERE session_id = ?", (session_id,))
+            conn.execute("DELETE FROM pending_prompts WHERE session_id = ?", (session_id,))
             conn.execute("DELETE FROM events WHERE session_id = ?", (session_id,))
             conn.execute("DELETE FROM chat_messages WHERE session_id = ?", (session_id,))
             conn.execute("DELETE FROM exercises WHERE session_id = ?", (session_id,))

@@ -1,3 +1,4 @@
+import { Select } from "../ui";
 import { useEffect, useRef, useState } from "react";
 import { Coordinates, Mafs, MovablePoint, Plot, Point, Vector } from "mafs";
 import "mafs/core.css";
@@ -153,13 +154,15 @@ export function MafsWaveWidget({ dark, externalState, initialState, onStateChang
       </p>
       {mode === "function" ? (
         <div className="studio-native-controls">
-          <label className="studio-function-family"><span>Hàm gốc</span>
-            <select aria-label="Hàm gốc" value={family} onChange={(event) => {
-              if (isFunctionKey(event.target.value)) update({ family: event.target.value });
-            }}>
-              {Object.entries(FUNCTIONS).map(([key, item]) => <option value={key} key={key}>{item.label}</option>)}
-            </select>
-          </label>
+          <div className="studio-function-family"><span>Hàm gốc</span>
+            <Select
+              label="Hàm gốc"
+              value={family}
+              size="sm"
+              onValueChange={(value) => { if (isFunctionKey(value)) update({ family: value }); }}
+              options={Object.entries(FUNCTIONS).map(([value, item]) => ({ value, label: item.label }))}
+            />
+          </div>
           {([
             ["a", "Hệ số dọc a", -3, 3],
             ["h", "Dịch ngang h", -4, 4],

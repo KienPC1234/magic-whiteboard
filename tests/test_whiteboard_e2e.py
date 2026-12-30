@@ -1,12 +1,23 @@
-"""End-to-end acceptance tests for the Real-Time Collaborative AI Whiteboard."""
+"""End-to-end acceptance tests for the Real-Time Collaborative AI Whiteboard.
+
+Runs cleanly under both ``uv run pytest tests/test_whiteboard_e2e.py`` and
+``uv run python tests/test_whiteboard_e2e.py`` using an isolated temporary
+SQLite database and an ephemeral localhost port (never touches production DB
+or port 8765).
+"""
 
 from __future__ import annotations
 
 import asyncio
 import json
+import os
+import socket
 import subprocess
 import sys
 import tempfile
+import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 import httpx
@@ -14,27 +25,138 @@ import pymupdf
 import websockets
 
 ROOT = Path(__file__).resolve().parent.parent
-BASE_URL = "http://127.0.0.1:8765"
-WS_URL = "ws://127.0.0.1:8765/ws"
+
+_SERVER_BOOTSTRAP = r"""
+import os
+import sys
+from pathlib import Path
+
+repo_root = Path(sys.argv[1]).resolve()
+data_dir = Path(sys.argv[2]).resolve()
+db_path = Path(sys.argv[3]).resolve()
+port = int(sys.argv[4])
+
+if str(repo_root) not in sys.path:
+    sys.path.insert(0, str(repo_root))
+
+import whiteboard.db as wb_db
+
+wb_db.DATA_DIR = data_dir
+wb_db.DB_PATH = db_path
+wb_db.UPLOADS_DIR = data_dir / "uploads"
+wb_db.SCREENSHOTS_DIR = data_dir / "screenshots"
+wb_db.EXPORTS_DIR = data_dir / "exports"
+wb_db.ensure_data_dirs()
+
+default_prod_db = (repo_root / "data" / "whiteboard.db").resolve()
+orig_init = wb_db.WhiteboardDB.__init__
+
+def _isolated_init(self, path: Path = db_path) -> None:
+    target = Path(path).resolve()
+    orig_init(self, db_path if target == default_prod_db else path)
+
+wb_db.WhiteboardDB.__init__ = _isolated_init
+
+import uvicorn
+import whiteboard.server as wb_server
+
+uvicorn.run(wb_server.app, host="127.0.0.1", port=port, log_level="warning")
+"""
 
 
-def run_cli(*args: str) -> subprocess.CompletedProcess[str]:
+def _find_free_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        return int(sock.getsockname()[1])
+
+
+def _wait_for_health(base_url: str, timeout_s: float = 20.0) -> None:
+    deadline = time.monotonic() + timeout_s
+    last_err: Exception | None = None
+    with httpx.Client(base_url=base_url, timeout=1.5) as client:
+        while time.monotonic() < deadline:
+            try:
+                resp = client.get("/api/health")
+                if resp.status_code == 200:
+                    return
+            except httpx.HTTPError as exc:
+                last_err = exc
+            time.sleep(0.15)
+    raise RuntimeError(f"Isolated server at {base_url} did not become ready within {timeout_s}s: {last_err}")
+
+
+@contextmanager
+def _isolated_server(data_dir: Path, db_path: Path, port: int | None = None) -> Iterator[tuple[str, str]]:
+    """Spawn an isolated uvicorn process bound to an ephemeral port and temp DB."""
+    chosen_port = port if port is not None else _find_free_port()
+    base_url = f"http://127.0.0.1:{chosen_port}"
+    ws_url = f"ws://127.0.0.1:{chosen_port}/ws"
+
+    env = os.environ.copy()
+    env["WHITEBOARD_HOST"] = "127.0.0.1"
+    env["WHITEBOARD_PORT"] = str(chosen_port)
+    env["WHITEBOARD_URL"] = base_url
+    env["WHITEBOARD_DB_PATH"] = str(db_path)
+
+    proc = subprocess.Popen(
+        [
+            sys.executable,
+            "-c",
+            _SERVER_BOOTSTRAP,
+            str(ROOT),
+            str(data_dir),
+            str(db_path),
+            str(chosen_port),
+        ],
+        cwd=str(ROOT),
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        try:
+            _wait_for_health(base_url)
+        except Exception as exc:
+            stderr_out = ""
+            if proc.poll() is not None and proc.stderr is not None:
+                stderr_out = proc.stderr.read()
+            raise RuntimeError(f"{exc}\nServer stderr:\n{stderr_out}") from exc
+        yield base_url, ws_url
+    finally:
+        if proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=8.0)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait(timeout=5.0)
+        if proc.stdout is not None:
+            proc.stdout.close()
+        if proc.stderr is not None:
+            proc.stderr.close()
+
+
+def run_cli(base_url: str, *args: str) -> subprocess.CompletedProcess[str]:
+    env = os.environ.copy()
+    env["WHITEBOARD_URL"] = base_url
     return subprocess.run(
         [sys.executable, str(ROOT / "tools" / "board.py"), *args],
         cwd=str(ROOT),
+        env=env,
         capture_output=True,
         text=True,
         check=True,
     )
 
 
-async def test_ws_and_flows() -> None:
-    async with websockets.connect(WS_URL) as ws:
+async def _run_ws_and_flows(base_url: str, ws_url: str) -> tuple[str, str]:
+    async with websockets.connect(ws_url) as ws:
         hello = json.loads(await ws.recv())
         assert hello["type"] == "connected", f"Unexpected hello: {hello}"
         print("[PASS] WebSocket connected:", hello)
 
-        async with httpx.AsyncClient(base_url=BASE_URL, timeout=15.0) as client:
+        async with httpx.AsyncClient(base_url=base_url, timeout=15.0) as client:
             # 0. Create an isolated test session
             r = await client.post("/api/sessions", json={"title": "E2E Test Session", "subject": "Toán học"})
             assert r.status_code == 200
@@ -163,7 +285,7 @@ async def test_ws_and_flows() -> None:
                 json.dump(actions_payload, tf, ensure_ascii=False)
                 tf_path = Path(tf.name)
             try:
-                cli_res = json.loads(run_cli("apply", "--file", str(tf_path)).stdout)
+                cli_res = json.loads(run_cli(base_url, "apply", "--file", str(tf_path)).stdout)
                 assert cli_res["ok"] and len(cli_res["results"]) == 4
             finally:
                 tf_path.unlink(missing_ok=True)
@@ -228,8 +350,30 @@ async def test_ws_and_flows() -> None:
             assert r_bad_origin.status_code == 403
             print("[PASS] Test 9 (Security Host/Origin middleware returned 403)")
 
-            # Return test session id for restart persistence check
             return sess_id, student_stroke_id
+
+
+def test_ws_and_flows(tmp_path: Path) -> None:
+    data_dir = tmp_path / "wb_data"
+    db_path = data_dir / "whiteboard.db"
+
+    with _isolated_server(data_dir, db_path) as (base_url, ws_url):
+        sess_id, _stroke_id = asyncio.run(_run_ws_and_flows(base_url, ws_url))
+
+    # Test 11: Persistence across full server restart using the same temp DB
+    with (
+        _isolated_server(data_dir, db_path) as (base_url, _ws_url),
+        httpx.Client(base_url=base_url, timeout=10.0) as client,
+    ):
+        st = client.get(f"/api/state?session_id={sess_id}").json()
+        assert st["session"]["id"] == sess_id
+        print("[PASS] Test 11 (Session persisted across stop/restart)")
+
+        # Test 12: Check built React SPA is served at /
+        root_html = client.get("/")
+        assert root_html.status_code == 200
+        assert "AI Classroom" in root_html.text and 'id="root"' in root_html.text
+        print(f"[PASS] Test 12 (Built React SPA served at {base_url}/)")
 
 
 def test_mcp_import() -> None:
@@ -248,27 +392,9 @@ def test_mcp_import() -> None:
 
 
 def main() -> int:
-    run_cli("start")
-    try:
-        sess_id, _stroke_id = asyncio.run(test_ws_and_flows())
-        test_mcp_import()
-    finally:
-        run_cli("stop")
-
-    # Test 11: Persistence across full server restart
-    run_cli("start")
-    try:
-        with httpx.Client(base_url=BASE_URL, timeout=10.0) as client:
-            st = client.get(f"/api/state?session_id={sess_id}").json()
-            assert st["session"]["id"] == sess_id
-            print("[PASS] Test 11 (Session persisted across stop/restart)")
-            # Check frontend HTML is served at /
-            root_html = client.get("/")
-            assert root_html.status_code == 200 and "AI Learning Whiteboard" in root_html.text
-            print("[PASS] Test 12 (Built React SPA served at http://127.0.0.1:8765/)")
-    finally:
-        run_cli("stop")
-
+    with tempfile.TemporaryDirectory(prefix="wb_e2e_cli_") as tmp_dir:
+        test_ws_and_flows(Path(tmp_dir))
+    test_mcp_import()
     print("ALL 12 ACCEPTANCE TESTS PASSED.")
     return 0
 

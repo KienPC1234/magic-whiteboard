@@ -95,10 +95,16 @@ export function ChatSidebar({
       <header className="flex items-center justify-between gap-3 border-b px-4 py-3">
         <div className="min-w-0">
           <h2 className="text-sm font-semibold">Giáo viên AI</h2>
-          <p role="status" className="flex items-start gap-1.5 text-xs text-slate-600 dark:text-slate-300">
-            {busy && <Loader2 size={13} className="mt-0.5 shrink-0 animate-spin motion-reduce:animate-none" />}
+          <p role="status" className="flex items-start gap-1.5 text-xs text-[var(--studio-muted)]">
+            {busy && agent?.status !== "WAITING_FOR_STUDENT" && (
+              <Loader2 size={13} className="mt-0.5 shrink-0 animate-spin motion-reduce:animate-none" />
+            )}
             <span className="line-clamp-2 break-words" title={agent?.statusMessage}>
-              {ready ? agent?.statusMessage || "Sẵn sàng nhận câu hỏi" : "Đang tải cuộc trò chuyện…"}
+              {ready
+                ? agent?.status === "WAITING_FOR_STUDENT"
+                  ? "Đang chờ bạn trả lời…"
+                  : agent?.statusMessage || "Sẵn sàng nhận câu hỏi"
+                : "Đang tải cuộc trò chuyện…"}
             </span>
           </p>
         </div>
@@ -116,7 +122,7 @@ export function ChatSidebar({
               setWorking(false);
             }
           }}
-          className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-slate-300 px-2 py-1.5 text-xs hover:bg-slate-500/10 disabled:opacity-40 dark:border-slate-700"
+          className="studio-button studio-button-sm shrink-0"
         >
           <MessageSquarePlus size={15} /> Chat mới
         </button>
@@ -134,7 +140,7 @@ export function ChatSidebar({
       >
         {ready && messages.length === 0 && (
           <div className="space-y-3 py-4">
-            <p className="text-sm leading-relaxed text-slate-600 dark:text-slate-300">
+            <p className="text-sm leading-relaxed text-[var(--studio-muted)]">
               Hỏi về bài đang học hoặc chọn một đối tượng trên bảng để gửi kèm câu hỏi.
             </p>
             <div className="flex flex-wrap gap-2">
@@ -144,7 +150,7 @@ export function ChatSidebar({
                 ["Tạo mô phỏng", "Hãy tạo hoặc gợi ý mô phỏng trực quan cho phần này trên bảng."],
               ].map(([label, prompt]) => (
                 <button key={label} type="button" disabled={working} onClick={() => void send(prompt)}
-                  className="rounded-md border border-slate-300 px-2 py-1.5 text-xs hover:bg-blue-500/10 dark:border-slate-600">
+                  className="studio-button studio-button-sm">
                   {label}
                 </button>
               ))}
@@ -154,7 +160,7 @@ export function ChatSidebar({
         <div className="space-y-4">
           {messages.map((message) => (
             <article key={message.id} className={message.role === "user" ? "pl-5" : "pr-2"}>
-              <p className="mb-1 text-xs font-medium text-slate-600 dark:text-slate-300">
+              <p className="mb-1 text-xs font-medium text-[var(--studio-muted)]">
                 {message.role === "user" ? "Bạn" : message.role === "assistant" ? "Giáo viên AI" : "Hệ thống"}
               </p>
               <div className={`min-w-0 break-words rounded-xl px-3 py-2.5 text-sm ${message.role === "user"
@@ -220,7 +226,7 @@ export function ChatSidebar({
         void send(draft, true);
       }}>
         {selectionSummary && (
-          <div className="flex items-center justify-between gap-2 rounded-md bg-blue-500/10 px-2.5 py-1.5 text-xs text-blue-800 dark:text-blue-200">
+          <div className="flex items-center justify-between gap-2 rounded-md bg-[var(--studio-accent-soft)] px-2.5 py-1.5 text-xs text-[var(--studio-accent)]">
             <span>{selectionSummary}</span>
             <button type="button" onClick={onClearSelection} aria-label="Bỏ vùng chọn khỏi câu hỏi">
               <X size={15} />
@@ -255,16 +261,16 @@ export function ChatSidebar({
               void send(draft, true);
             }
           }}
-          className="block w-full resize-none rounded-lg border border-slate-300 bg-transparent px-3 py-2 text-sm focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-500/30 dark:border-slate-600"
+          className="studio-field studio-textarea resize-none"
         />
         <div className="flex flex-wrap items-center justify-end gap-2">
           <button type="button" onClick={onImport} disabled={!ready} title="Nhập PDF hoặc ảnh lên bảng"
-            className="mr-auto inline-flex items-center gap-1.5 rounded-md px-2 py-2 text-xs hover:bg-slate-500/10 disabled:opacity-50">
+            className="studio-button studio-ghost mr-auto">
             <Paperclip size={14} /> Nhập lên bảng
           </button>
           {busy && (
             <button type="button" disabled={working || !ready} onClick={() => void onCancel()}
-              className="inline-flex items-center gap-1.5 rounded-md px-2 py-2 text-xs text-red-700 hover:bg-red-500/10 dark:text-red-300">
+              className="studio-button studio-danger">
               <Square size={13} /> Dừng
             </button>
           )}

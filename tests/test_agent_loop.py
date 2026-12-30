@@ -11,7 +11,7 @@ from whiteboard.db import WhiteboardDB
 from whiteboard.models import BBox, ElementCreate
 
 
-def test_adaptive_tools_expand_and_repeated_write_is_only_applied_once(tmp_path, monkeypatch):
+def test_adaptive_tools_expand_and_repeated_write_executes(tmp_path, monkeypatch):
     requests = []
     db = WhiteboardDB(tmp_path / "agent.db")
     session = db.ensure_default_session()
@@ -36,7 +36,7 @@ def test_adaptive_tools_expand_and_repeated_write_is_only_applied_once(tmp_path,
             {"delta": {"tool_calls": [{"index": 0, "id": "call3", "function": {
                 "name": "add_text", "arguments": '{"text":"Một ghi chú"}'
             }}]}, "finish_reason": "tool_calls"},
-            {"delta": {"content": "Mình đã ghi một lần."}, "finish_reason": "stop"},
+            {"delta": {"content": "Mình đã ghi hai lần."}, "finish_reason": "stop"},
         ]
         return httpx.Response(200, text=f"data: {json.dumps({'choices': [choices[len(requests)-1]]})}\n\ndata: [DONE]\n\n")
 
@@ -54,9 +54,9 @@ def test_adaptive_tools_expand_and_repeated_write_is_only_applied_once(tmp_path,
     assert len(requests) == 5
     assert [tool["function"]["name"] for tool in requests[0]["tools"]] == ["load_tools"]
     assert "add_text" in {tool["function"]["name"] for tool in requests[1]["tools"]}
-    assert "tools" not in requests[-1]
-    assert [element.content for element in db.get_elements(session.activePageId)] == ["Một ghi chú"]
-    assert db.list_chat_messages(session.id)[-1]["content"] == "Mình đã ghi một lần."
+    # Mutable writes are never silently deduplicated solely by arguments
+    assert [element.content for element in db.get_elements(session.activePageId)] == ["Một ghi chú", "Một ghi chú"]
+    assert db.list_chat_messages(session.id)[-1]["content"] == "Mình đã ghi hai lần."
 
 
 def test_earlier_completed_turn_survives_a_burst_of_queued_user_messages(tmp_path):

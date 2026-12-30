@@ -96,7 +96,7 @@ export const FlashcardAudioWidget: React.FC<FlashcardAudioWidgetProps> = ({
           type="button"
           onClick={() => speak(flipped && card.example ? card.example : card.front, card.lang)}
           disabled={speaking}
-          className="px-2.5 py-1.5 rounded-lg bg-blue-600 text-white font-medium inline-flex items-center gap-1.5 hover:bg-blue-700 disabled:opacity-60"
+          className="studio-button studio-button-sm studio-primary"
           title="Đọc phát âm bằng giọng trình duyệt"
         >
           <Volume2 size={14} />

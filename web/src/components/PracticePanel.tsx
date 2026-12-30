@@ -63,12 +63,12 @@ export const PracticePanel: React.FC<PracticePanelProps> = ({
       <div className="flex items-center justify-between gap-2">
         <div>
           <h3 className="font-semibold text-sm">Luyện tập chủ động</h3>
-          <p className="opacity-70 text-[11px]">Bài tập phân tầng có kiểm chứng tự động bằng Python/SymPy</p>
+          <p className="opacity-70 text-[11px]">Làm bài và kiểm tra đáp án</p>
         </div>
         <button
           type="button"
           onClick={() => onRequestExercises("phân tầng từ cơ bản đến vận dụng")}
-          className="px-2.5 py-1.5 rounded-md bg-blue-600 text-white text-[11px] font-medium hover:bg-blue-700 inline-flex items-center gap-1 shrink-0"
+          className="studio-button studio-primary shrink-0"
         >
           <Sparkles size={12} /> Tạo bài tập
         </button>
@@ -85,14 +85,14 @@ export const PracticePanel: React.FC<PracticePanelProps> = ({
             <button
               type="button"
               onClick={() => onRequestExercises("2 bài cơ bản (Nhận biết & Thông hiểu)")}
-              className="px-2.5 py-1 rounded border text-[11px] hover:bg-blue-500/10 hover:border-blue-500"
+              className="studio-button studio-button-sm"
             >
               + 2 bài cơ bản
             </button>
             <button
               type="button"
               onClick={() => onRequestExercises("2 bài vận dụng có đáp án SymPy để tự chấm")}
-              className="px-2.5 py-1 rounded border text-[11px] hover:bg-blue-500/10 hover:border-blue-500"
+              className="studio-button studio-button-sm"
             >
               + 2 bài vận dụng
             </button>
@@ -167,18 +167,15 @@ export const PracticePanel: React.FC<PracticePanelProps> = ({
                   onKeyDown={(e) => {
                     if (e.key === "Enter") void handleSubmit(ex);
                   }}
+                  aria-label="Đáp án"
                   placeholder="Nhập đáp án (vd: 2*x + 3 hoặc 8/3)..."
-                  className={`flex-1 px-2.5 py-1.5 rounded border text-xs outline-none ${
-                    dark
-                      ? "bg-slate-900 border-slate-600 text-slate-100 focus:border-blue-500"
-                      : "bg-white border-slate-300 text-slate-900 focus:border-blue-500"
-                  }`}
+                  className="studio-field flex-1"
                 />
                 <button
                   type="button"
                   disabled={submittingId === ex.id || !val.trim()}
                   onClick={() => void handleSubmit(ex)}
-                  className="px-2.5 py-1.5 rounded bg-blue-600 text-white text-xs font-medium hover:bg-blue-700 disabled:opacity-50 inline-flex items-center gap-1"
+                  className="studio-button studio-primary"
                 >
                   <Send size={12} /> {submittingId === ex.id ? "Đang chấm..." : "Nộp"}
                 </button>

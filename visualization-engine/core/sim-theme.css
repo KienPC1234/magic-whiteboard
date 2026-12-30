@@ -102,14 +102,21 @@
 .sim-control input[type="range"], .sim-experiment input[type="range"] { width: 100%; min-height: 22px; margin-inline: 0; }
 .sim-body input, .sim-experiment input { accent-color: var(--sim-accent); }
 .sim-control select, .sim-experiment select {
+  appearance: none;
   width: 100%;
   min-height: 36px;
-  padding: 5px 8px;
-  border-radius: 6px;
+  padding: 5px 30px 5px 10px;
+  border-radius: 7px;
   border: 1px solid var(--sim-border);
-  background: var(--sim-surface);
+  background:
+    linear-gradient(45deg, transparent 50%, var(--sim-muted) 50%) right 15px center / 5px 5px no-repeat,
+    linear-gradient(135deg, var(--sim-muted) 50%, transparent 50%) right 10px center / 5px 5px no-repeat,
+    var(--sim-surface);
   color: var(--sim-text);
   font: inherit;
+}
+@media (forced-colors: active) {
+  .sim-control select, .sim-experiment select { appearance: auto; }
 }
 .sim-row, .sim-experiment .btn-row { display: flex; gap: 6px; flex-wrap: wrap; }
 .sim-btn, .sim-experiment button {

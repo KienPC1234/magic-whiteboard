@@ -98,7 +98,7 @@ export const CodeTraceWidget: React.FC<CodeTraceWidgetProps> = ({
             type="button"
             onClick={() => { setPlaying(false); setStepIdx(0); }}
             title="Về đầu"
-            className={`p-1.5 rounded border ${dark ? "border-slate-700 hover:bg-slate-800" : "border-slate-300 hover:bg-slate-100"}`}
+            className="studio-icon"
           >
             <RotateCcw size={13} />
           </button>
@@ -107,7 +107,7 @@ export const CodeTraceWidget: React.FC<CodeTraceWidgetProps> = ({
             disabled={safeIdx <= 0}
             onClick={() => { setPlaying(false); setStepIdx((i) => Math.max(0, i - 1)); }}
             title="Bước trước"
-            className={`p-1.5 rounded border disabled:opacity-40 ${dark ? "border-slate-700 hover:bg-slate-800" : "border-slate-300 hover:bg-slate-100"}`}
+            className="studio-icon"
           >
             <SkipBack size={13} />
           </button>
@@ -117,7 +117,7 @@ export const CodeTraceWidget: React.FC<CodeTraceWidgetProps> = ({
               if (safeIdx >= steps.length - 1) setStepIdx(0);
               setPlaying((p) => !p);
             }}
-            className="px-2.5 py-1.5 rounded bg-blue-600 text-white font-medium inline-flex items-center gap-1 hover:bg-blue-700"
+            className="studio-button studio-button-sm studio-primary"
           >
             {playing ? <Pause size={13} /> : <Play size={13} />}
             <span>{playing ? "Dừng" : "Chạy"}</span>
@@ -127,7 +127,7 @@ export const CodeTraceWidget: React.FC<CodeTraceWidgetProps> = ({
             disabled={safeIdx >= steps.length - 1}
             onClick={() => { setPlaying(false); setStepIdx((i) => Math.min(steps.length - 1, i + 1)); }}
             title="Bước tiếp"
-            className={`p-1.5 rounded border disabled:opacity-40 ${dark ? "border-slate-700 hover:bg-slate-800" : "border-slate-300 hover:bg-slate-100"}`}
+            className="studio-icon"
           >
             <SkipForward size={13} />
           </button>

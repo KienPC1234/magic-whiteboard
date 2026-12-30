@@ -12,6 +12,9 @@ import type {
   PageInfo,
   QuestionRecord,
   SessionInfo,
+  StudentPrompt,
+  StudentPromptAction,
+  UndoRedoResponse,
   Viewport,
 } from "./types";
 
@@ -104,13 +107,13 @@ export const api = {
     const p = new URLSearchParams({ session_id: sessionId });
     if (author) p.set("author", author);
     if (pageId) p.set("page_id", pageId);
-    return req<{ ok: boolean; message?: string }>(`/api/undo?${p.toString()}`, { method: "POST" });
+    return req<UndoRedoResponse>(`/api/undo?${p.toString()}`, { method: "POST" });
   },
   redo: (sessionId: string, author?: AuthorType, pageId?: string) => {
     const p = new URLSearchParams({ session_id: sessionId });
     if (author) p.set("author", author);
     if (pageId) p.set("page_id", pageId);
-    return req<{ ok: boolean; message?: string }>(`/api/redo?${p.toString()}`, { method: "POST" });
+    return req<UndoRedoResponse>(`/api/redo?${p.toString()}`, { method: "POST" });
   },
   createQuestion: (
     sessionId: string,
@@ -233,6 +236,29 @@ export const api = {
       `/api/classroom/messages?session_id=${encodeURIComponent(sessionId)}&reset_agent=${resetAgent ? "true" : "false"}`,
       { method: "DELETE" }
     ),
+  getPendingPrompts: (sessionId: string) =>
+    req<{
+      ok: boolean;
+      sessionId: string;
+      activePrompt: StudentPrompt | null;
+      prompts: StudentPrompt[];
+    }>(`/api/classroom/prompts?session_id=${encodeURIComponent(sessionId)}`),
+  respondToPrompt: (
+    promptId: string,
+    payload: {
+      sessionId: string;
+      action: StudentPromptAction;
+      response?: string;
+    }
+  ) =>
+    req<{
+      ok: boolean;
+      prompt?: StudentPrompt | null;
+      message?: string;
+    }>(`/api/classroom/prompts/${encodeURIComponent(promptId)}/respond`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
   getMemory: () =>
     req<{
       ok: boolean;

@@ -607,20 +607,4 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
             },
         },
     },
-    {
-        "type": "function",
-        "function": {
-            "name": "ask_student",
-            "description": "Pause teaching and ask the student a guiding question on the board before continuing to the next step.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "question": {"type": "string", "description": "Short question for the student to answer or solve on the board."},
-                    "hint": {"type": "string", "description": "Optional brief hint if the student gets stuck."},
-                    "focusElementIds": {"type": "array", "items": {"type": "string"}, "description": "Optional board element IDs the student should look at."},
-                },
-                "required": ["question"],
-            },
-        },
-    },
 ]

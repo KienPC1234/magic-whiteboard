@@ -12,11 +12,14 @@ import { SessionWrapupModal } from "./components/SessionWrapupModal";
 import type { ExerciseItem } from "./components/PracticePanel";
 import { ReplayBar } from "./components/ReplayBar";
 import { RightPanel, type SidebarTab } from "./components/RightPanel";
+import { StudentPromptBanner } from "./components/StudentPromptBanner";
 import { ToolbarLeft, boardToolName } from "./components/ToolbarLeft";
 import { TopBar } from "./components/TopBar";
-import { WhiteboardCanvas } from "./components/WhiteboardCanvas";
+import { WhiteboardCanvas, type ElementRenderStatusInfo } from "./components/WhiteboardCanvas";
 import { hasNativeWidget } from "./components/widgets/WidgetRegistry";
+import { useBoardHistory } from "./hooks/useBoardHistory";
 import { useBoardSocket } from "./hooks/useBoardSocket";
+import { useStudentPrompt } from "./hooks/useStudentPrompt";
 import { computeFitViewport, computeFocusViewport, getElementBBox } from "./utils/geometry";
 import type {
   BBox,
@@ -38,6 +41,8 @@ import type {
 const QuickPlotModal = lazy(() => import("./components/QuickPlotModal").then((module) => ({ default: module.QuickPlotModal })));
 
 const VIEWPORT_SAVE_DEBOUNCE_MS = 300;
+const MAX_DELETED_IDS_PER_PAGE = 200;
+const MAX_PENDING_ACK_EVENTS = 512;
 const screenshotParams = new URLSearchParams(window.location.search);
 const captureMode = screenshotParams.get("capture") === "board";
 
@@ -141,11 +146,54 @@ export default function App() {
   const socketWasConnected = useRef(false);
   const toastTimer = useRef<number | undefined>(undefined);
   const aiTurnAddedCountRef = useRef(0);
+  const pendingRenderEventIdsRef = useRef<
+    Map<string, { eventId?: string; revision: number; sessionId?: string; pageId?: string }>
+  >(new Map());
+  const deletedElementIdsRef = useRef<Map<string, Set<string>>>(new Map());
 
   activePageRef.current = activePageId;
   sessionRef.current = session;
   lectureRef.current = lecture;
   followRef.current = followTeacher;
+
+  const trackPendingAckEvent = useCallback(
+    (elementId: string, revision: number, eventId?: string, sessionId?: string, pageId?: string) => {
+      if (!elementId) return;
+      const map = pendingRenderEventIdsRef.current;
+      map.delete(elementId);
+      map.set(elementId, { eventId, revision, sessionId, pageId });
+      while (map.size > MAX_PENDING_ACK_EVENTS) {
+        const oldest = map.keys().next().value;
+        if (oldest === undefined) break;
+        map.delete(oldest);
+      }
+    },
+    []
+  );
+
+  const markElementDeleted = useCallback((pageId: string, elementId: string) => {
+    if (!pageId || !elementId) return;
+    let set = deletedElementIdsRef.current.get(pageId);
+    if (!set) {
+      set = new Set<string>();
+      deletedElementIdsRef.current.set(pageId, set);
+    }
+    set.delete(elementId);
+    set.add(elementId);
+    while (set.size > MAX_DELETED_IDS_PER_PAGE) {
+      const oldest = set.values().next().value;
+      if (oldest === undefined) break;
+      set.delete(oldest);
+    }
+  }, []);
+
+  const unmarkElementDeleted = useCallback((pageId: string, elementId: string) => {
+    deletedElementIdsRef.current.get(pageId)?.delete(elementId);
+  }, []);
+
+  const isElementDeleted = useCallback((pageId: string, elementId: string) => {
+    return deletedElementIdsRef.current.get(pageId)?.has(elementId) ?? false;
+  }, []);
 
   const showToast = useCallback((msg: string, action?: { label: string; onClick: () => void }) => {
     setToast(msg);
@@ -157,12 +205,45 @@ export default function App() {
     }, action ? 6500 : 2800);
   }, []);
 
+  const focusBBox = useCallback((bbox: BBox, maxZoom = 1.8) => {
+    if (!canvasRef.current) return;
+    const vp = computeFocusViewport(bbox, canvasRef.current.clientWidth, canvasRef.current.clientHeight, maxZoom);
+    setViewport(vp);
+  }, []);
+
+  const focusElementIds = useCallback((ids: string[]) => {
+    if (!ids.length) return;
+    const targets = elementsRef.current.filter((el) => ids.includes(el.id));
+    if (!targets.length) return;
+    setSelectedIds(targets.map((el) => el.id));
+    const minX = Math.min(...targets.map((el) => el.x));
+    const minY = Math.min(...targets.map((el) => el.y));
+    const maxX = Math.max(...targets.map((el) => el.x + (el.width || 120)));
+    const maxY = Math.max(...targets.map((el) => el.y + (el.height || 60)));
+    focusBBox({ x: minX, y: minY, width: Math.max(80, maxX - minX), height: Math.max(60, maxY - minY) }, 1.5);
+  }, [focusBBox]);
+
+  const {
+    activePrompt,
+    clearPrompt,
+    applyPendingPrompt,
+    handlePromptWSMessage,
+    handlePromptRespond,
+  } = useStudentPrompt({
+    sessionId: session?.id,
+    followTeacher,
+    focusElementIds,
+    showToast,
+  });
+
   useEffect(() => {
+    const pendingEvents = pendingRenderEventIdsRef.current;
     return () => {
       if (viewportSaveTimer.current) window.clearTimeout(viewportSaveTimer.current);
       if (laserClearTimer.current) window.clearTimeout(laserClearTimer.current);
       if (pointerClearTimer.current) window.clearTimeout(pointerClearTimer.current);
       if (toastTimer.current) window.clearTimeout(toastTimer.current);
+      pendingEvents.clear();
     };
   }, []);
 
@@ -176,15 +257,17 @@ export default function App() {
         api.getState(sid, pid),
       ]);
       if (loadId !== stateLoadId.current) return;
-      const [evRes, lecRes, chatRes, exRes, dashRes] = await Promise.all([
+      const [evRes, lecRes, chatRes, promptRes, exRes, dashRes] = await Promise.all([
         api.getChanges(st.session.id, 300),
         api.getActiveLecture(st.session.id, st.activePageId),
         api.getClassroomMessages(st.session.id),
+        api.getPendingPrompts(st.session.id).catch(() => null),
         api.listExercises(st.session.id).catch(() => ({ ok: true, exercises: [] })),
         api.getLearningDashboard().catch(() => null),
       ]);
       if (loadId !== stateLoadId.current) return;
-      if (st.session.id !== sessionRef.current?.id || st.activePageId !== activePageRef.current) {
+      const sessionChanged = st.session.id !== sessionRef.current?.id;
+      if (sessionChanged || st.activePageId !== activePageRef.current) {
         setSelectedIds([]);
         setSelectionBox(null);
         setContextOpen(false);
@@ -195,6 +278,11 @@ export default function App() {
         setSimCommands({});
         setReplayOpen(false);
         setReplayPlaying(false);
+        pendingRenderEventIdsRef.current.clear();
+        if (sessionChanged) {
+          clearPrompt();
+          deletedElementIdsRef.current.clear();
+        }
       }
       loadedBoardOnce.current = true;
       setSessions(sessList);
@@ -203,6 +291,9 @@ export default function App() {
       setPages(st.pages);
       setActivePageId(st.activePageId);
       setElements(st.elements);
+      for (const el of st.elements) {
+        unmarkElementDeleted(st.activePageId, el.id);
+      }
       setQuestions(st.questions);
       setDocuments(st.documents);
       const savedViewport = st.session.viewport || { x: 0, y: 0, zoom: 1 };
@@ -220,6 +311,7 @@ export default function App() {
       setNewStepBadge(0);
       setChatMessages(chatRes.messages);
       setAgentSnap(chatRes.agent);
+      applyPendingPrompt(promptRes?.activePrompt, st.session.id);
       setExercises(exRes.exercises || []);
       if (dashRes?.ok) {
         setDueReviewCount(dashRes.stats.dueReviewCount || 0);
@@ -228,7 +320,14 @@ export default function App() {
     } finally {
       if (loadId === stateLoadId.current) setLoadingBoard(false);
     }
-  }, []);
+  }, [applyPendingPrompt, clearPrompt, unmarkElementDeleted]);
+
+  const { runUndo, runRedo } = useBoardHistory({
+    sessionId: session?.id,
+    pageId: activePageId,
+    showToast,
+    onRefreshState: (sid, pid) => loadState(sid, pid),
+  });
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
@@ -246,26 +345,40 @@ export default function App() {
     }, VIEWPORT_SAVE_DEBOUNCE_MS);
   }, []);
 
-  const focusBBox = useCallback((bbox: BBox, maxZoom = 1.8) => {
-    if (!canvasRef.current) return;
-    const vp = computeFocusViewport(bbox, canvasRef.current.clientWidth, canvasRef.current.clientHeight, maxZoom);
-    setViewport(vp);
-  }, []);
-
   const handleWSMessage = useCallback(
     (msg: { type: string; [key: string]: any }) => {
       const curPage = activePageRef.current;
       const curSession = sessionRef.current?.id;
-      if (msg.type.startsWith("chat_") || msg.type === "classroom_status") {
-        if (!curSession || (msg.sessionId ?? msg.agent?.sessionId) !== curSession) return;
+      if (
+        msg.type.startsWith("chat_") ||
+        msg.type === "classroom_status" ||
+        msg.type === "student_prompt" ||
+        msg.type === "student_prompt_resolved"
+      ) {
+        if (!curSession || (msg.sessionId ?? msg.agent?.sessionId ?? msg.prompt?.sessionId) !== curSession) return;
       }
       switch (msg.type) {
         case "element_added":
-          if (msg.element?.pageId === curPage) {
-            setElements((prev) => (prev.some((e) => e.id === msg.element.id) ? prev : [...prev, msg.element]));
-            if (msg.element.author === "agent") {
+          if (msg.element?.pageId === curPage && msg.element?.id) {
+            const incoming = msg.element as BoardElement;
+            if (isElementDeleted(curPage, incoming.id)) break;
+            const incomingRev = incoming.revision ?? 0;
+            trackPendingAckEvent(
+              incoming.id,
+              incomingRev,
+              typeof msg.eventId === "string" ? msg.eventId : undefined,
+              curSession,
+              curPage
+            );
+            setElements((prev) => {
+              const existing = prev.find((e) => e.id === incoming.id);
+              if (!existing) return [...prev, incoming];
+              if (incomingRev < (existing.revision ?? 0)) return prev;
+              return prev.map((e) => (e.id === incoming.id ? incoming : e));
+            });
+            if (incoming.author === "agent") {
               aiTurnAddedCountRef.current += 1;
-              const eid = String(msg.element.id);
+              const eid = String(incoming.id);
               setRecentAgentIds((prev) => (prev.includes(eid) ? prev : [...prev, eid]));
               window.setTimeout(() => {
                 setRecentAgentIds((prev) => prev.filter((id) => id !== eid));
@@ -274,12 +387,30 @@ export default function App() {
           }
           break;
         case "element_updated":
-          if (msg.element?.pageId === curPage) {
-            setElements((prev) => prev.map((e) => (e.id === msg.element.id ? msg.element : e)));
+          if (msg.element?.pageId === curPage && msg.element?.id) {
+            const incoming = msg.element as BoardElement;
+            if (isElementDeleted(curPage, incoming.id)) break;
+            const incomingRev = incoming.revision ?? 0;
+            trackPendingAckEvent(
+              incoming.id,
+              incomingRev,
+              typeof msg.eventId === "string" ? msg.eventId : undefined,
+              curSession,
+              curPage
+            );
+            setElements((prev) =>
+              prev.map((e) => {
+                if (e.id !== incoming.id) return e;
+                if (incomingRev < (e.revision ?? 0)) return e;
+                return incoming;
+              })
+            );
           }
           break;
         case "element_deleted":
-          if (msg.pageId === curPage) {
+          if (msg.pageId === curPage && msg.id) {
+            markElementDeleted(curPage, String(msg.id));
+            pendingRenderEventIdsRef.current.delete(String(msg.id));
             setElements((prev) => prev.filter((e) => e.id !== msg.id));
             setSelectedIds((prev) => prev.filter((id) => id !== msg.id));
           }
@@ -287,6 +418,9 @@ export default function App() {
         case "page_elements_replaced":
           if (msg.pageId === curPage) {
             const nextElements: BoardElement[] = msg.elements || [];
+            for (const el of nextElements) {
+              unmarkElementDeleted(curPage, el.id);
+            }
             const previousParams = new Map(elementsRef.current
               .filter((element) => element.type === "simulation")
               .map((element) => [element.id, JSON.stringify(element.meta?.simParams || {})]));
@@ -449,9 +583,7 @@ export default function App() {
             showToast(`AI đã thêm ${addedCount} phần tử lên bảng`, {
               label: "Hoàn tác AI",
               onClick: () => {
-                api.undo(sid, "agent", pid)
-                  .then((r) => showToast(r.ok ? "Đã hoàn tác thao tác của AI" : (r.message || "")))
-                  .catch(() => {});
+                void runUndo("agent", "Đã hoàn tác thao tác của AI", sid, pid);
               },
             });
           }
@@ -474,7 +606,12 @@ export default function App() {
         case "chat_cleared":
           setChatMessages([]);
           setContextTurn(null);
+          clearPrompt();
           setAgentSnap(msg.agent || null);
+          break;
+        case "student_prompt":
+        case "student_prompt_resolved":
+          handlePromptWSMessage(msg, curSession);
           break;
         case "session_created":
         case "session_updated":
@@ -541,10 +678,31 @@ export default function App() {
           break;
       }
     },
-    [focusBBox, loadState, showToast]
+    [clearPrompt, focusBBox, handlePromptWSMessage, isElementDeleted, loadState, markElementDeleted, runUndo, showToast, trackPendingAckEvent, unmarkElementDeleted]
   );
 
-  useBoardSocket(handleWSMessage, setWsConnected);
+  const { sendAck } = useBoardSocket(handleWSMessage, setWsConnected);
+
+  const handleElementRenderStatus = useCallback(
+    (info: ElementRenderStatusInfo) => {
+      const pending = pendingRenderEventIdsRef.current.get(info.elementId);
+      const rev = info.revision ?? pending?.revision;
+      const matchesPending = pending && (info.revision === undefined || pending.revision === info.revision);
+      sendAck({
+        eventId: matchesPending ? pending.eventId : undefined,
+        elementId: info.elementId,
+        revision: rev,
+        sessionId: info.sessionId ?? pending?.sessionId ?? sessionRef.current?.id,
+        pageId: info.pageId ?? pending?.pageId ?? activePageRef.current,
+        status: info.status,
+        error: info.error ?? null,
+      });
+      if (matchesPending && (info.status === "rendered" || info.status === "failed")) {
+        pendingRenderEventIdsRef.current.delete(info.elementId);
+      }
+    },
+    [sendAck]
+  );
 
   useEffect(() => {
     if (!wsConnected) return;
@@ -607,15 +765,19 @@ export default function App() {
 
   const handleDeleteElement = useCallback(
     async (id: string) => {
+      const curPage = activePageRef.current;
+      if (curPage) markElementDeleted(curPage, id);
+      pendingRenderEventIdsRef.current.delete(id);
       setElements((prev) => prev.filter((e) => e.id !== id));
       setSelectedIds((prev) => prev.filter((sid) => sid !== id));
       try {
         await api.deleteElement(id, "student");
       } catch (err: any) {
+        if (curPage) unmarkElementDeleted(curPage, id);
         showToast(`Lỗi xóa đối tượng: ${err.message}`);
       }
     },
-    [showToast]
+    [markElementDeleted, showToast, unmarkElementDeleted]
   );
 
   // Global keyboard shortcuts
@@ -627,20 +789,19 @@ export default function App() {
         target instanceof HTMLInputElement ||
         target instanceof HTMLTextAreaElement ||
         target instanceof HTMLSelectElement ||
-        (target instanceof HTMLElement && (target.isContentEditable || target.closest("aside, [role=dialog], .studio-context-card")))
+        (target instanceof HTMLElement && (target.isContentEditable || target.closest("aside, dialog, [role=dialog], [role=combobox], .studio-select-menu, .studio-context-card")))
       ) {
         return;
       }
       const k = e.key.toLowerCase();
       if ((e.ctrlKey || e.metaKey) && k === "z" && session) {
         e.preventDefault();
-        const edit = e.shiftKey ? api.redo : api.undo;
-        void edit(session.id, "student", activePageId).catch((error: Error) => showToast(error.message));
+        void (e.shiftKey ? runRedo("student") : runUndo("student"));
         return;
       }
       if ((e.ctrlKey || e.metaKey) && k === "y" && session) {
         e.preventDefault();
-        api.redo(session.id, "student", activePageId).catch(() => {});
+        void runRedo("student");
         return;
       }
       if (e.key === "Escape") {
@@ -675,7 +836,7 @@ export default function App() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [session, activePageId, selectedIds, handleDeleteElement, handleSelect, showToast]);
+  }, [session, activePageId, selectedIds, handleDeleteElement, handleSelect, runRedo, runUndo]);
 
   const replayGroups = useMemo(() => {
     const groups: Array<{ key: string; author: string; label: string; endIndex: number; count: number }> = [];
@@ -1089,8 +1250,19 @@ export default function App() {
       if (msg.type === "wb_sim_ready" && msg.simId) {
         const srcWin = event.source as Window | null;
         srcWin?.postMessage({ type: "wb_sim_theme", theme: dark ? "dark" : "light" }, window.location.origin);
-        if (msg.state && typeof msg.state === "object") {
-          setSimStates((prev) => ({ ...prev, [source.dataset.simId!]: { ...msg.state, simKey: String(msg.simId) } }));
+        const elementId = source.dataset.simId;
+        if (elementId) {
+          const targetEl = elementsRef.current.find((el) => el.id === elementId);
+          handleElementRenderStatus({
+            elementId,
+            revision: targetEl?.revision,
+            sessionId: targetEl?.sessionId ?? sessionRef.current?.id,
+            pageId: targetEl?.pageId ?? activePageRef.current,
+            status: "rendered",
+          });
+        }
+        if (msg.state && typeof msg.state === "object" && elementId) {
+          setSimStates((prev) => ({ ...prev, [elementId]: { ...msg.state, simKey: String(msg.simId) } }));
         }
       } else if (msg.type === "wb_sim_state" && msg.simId && msg.state && typeof msg.state === "object") {
         setSimStates((prev) => ({ ...prev, [source.dataset.simId!]: { ...msg.state, simKey: String(msg.simId) } }));
@@ -1098,7 +1270,7 @@ export default function App() {
     };
     window.addEventListener("message", onMessage);
     return () => window.removeEventListener("message", onMessage);
-  }, [dark]);
+  }, [dark, handleElementRenderStatus]);
 
   useEffect(() => {
     document.querySelectorAll("iframe").forEach((frame) => {
@@ -1171,9 +1343,9 @@ export default function App() {
           const updated = await api.patchPage(activePageId, { background: bg });
           setPages((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
         }}
-        onUndoStudent={() => session && api.undo(session.id, "student", activePageId).then((r) => !r.ok && showToast(r.message || ""))}
-        onRedoStudent={() => session && api.redo(session.id, "student", activePageId).then((r) => !r.ok && showToast(r.message || ""))}
-        onUndoAgent={() => session && api.undo(session.id, "agent", activePageId).then((r) => showToast(r.ok ? "Đã hoàn tác nhóm thao tác AI (giữ nguyên nét bạn vẽ)" : (r.message || "")))}
+        onUndoStudent={() => void runUndo("student")}
+        onRedoStudent={() => void runRedo("student")}
+        onUndoAgent={() => void runUndo("agent", "Đã hoàn tác nhóm thao tác AI (giữ nguyên nét bạn vẽ)")}
         onToggleTheme={() => {
           if (!session) return;
           const next = dark ? "light" : "dark";
@@ -1277,6 +1449,7 @@ export default function App() {
             simCommands={simCommands}
             simStates={simStates}
             onSimStateChange={(simId, st) => setSimStates((prev) => ({ ...prev, [simId]: st }))}
+            onElementRenderStatus={handleElementRenderStatus}
           />
 
           {!captureMode && !loadingBoard && !replayOpen && session && activePageId &&
@@ -1313,6 +1486,15 @@ export default function App() {
                 setRightOpen(true);
               }}
               onClose={() => setContextOpen(false)}
+            />
+          )}
+
+          {!captureMode && !loadingBoard && !replayOpen && activePrompt && (
+            <StudentPromptBanner
+              prompt={activePrompt}
+              dark={dark}
+              onFocusElements={focusElementIds}
+              onRespond={handlePromptRespond}
             />
           )}
 
@@ -1717,7 +1899,6 @@ export default function App() {
 
       <LLMSettingsModal
         open={llmSettingsOpen}
-        dark={dark}
         onClose={() => setLlmSettingsOpen(false)}
         onSaved={(cfg) => {
           showToast(

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import logging
 from typing import Any
 from urllib.parse import urlencode
 
@@ -11,19 +12,20 @@ from fastapi import APIRouter, HTTPException, Request
 
 from ..context import AppContext
 from ..db import SCREENSHOTS_DIR
-from ..layout import element_bbox, elements_in_bbox, estimate_text_box, find_free_spot
+from ..layout import element_bbox, elements_in_bbox, find_free_spot
 from ..models import (
     AuthorType,
     BatchRequest,
     BBox,
     ElementCreate,
     ElementPatch,
-    ElementStyle,
     QuestionCreate,
     TeacherPointer,
     new_id,
 )
 from ..screenshot import capture_live_screenshot, render_elements_fallback_png
+
+logger = logging.getLogger(__name__)
 
 
 def build_board_router(ctx: AppContext) -> APIRouter:
@@ -78,110 +80,45 @@ def build_board_router(ctx: AppContext) -> APIRouter:
         if req.author == "agent":
             hub.mark_agent_seen("processing")
 
-        tx_id = req.transactionId or new_id("tx")
-        existing = db.get_elements(pid)
-        snapshot: list[dict[str, Any]] = []
-        results: list[dict[str, Any]] = []
-        broadcast_events: list[dict[str, Any]] = []
+        try:
+            result = db.apply_batch_atomic(
+                sess.id,
+                pid,
+                req.actions,
+                author=req.author,
+                label=req.label,
+                transaction_id=req.transactionId,
+                fail_on_missing=True,
+            )
+        except KeyError as exc:
+            raise HTTPException(404, str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
 
-        for item in req.actions:
-            op = item.op
-            if op == "add" and item.element is not None:
-                el_create = item.element.model_copy(deep=True)
-                el_create.author = item.author or req.author
-                el_create.pageId = el_create.pageId or pid
-                if el_create.type in ("text", "formula", "sticky") and (el_create.width == 120.0 and el_create.height == 40.0):
-                    tw, th = estimate_text_box(el_create.mathSource or el_create.content, el_create.style.fontSize, el_create.type == "formula")
-                    el_create.width = tw
-                    el_create.height = th
-                if item.autoPlaceNear is not None:
-                    fx, fy = find_free_spot(existing, el_create.width, el_create.height, anchor=item.autoPlaceNear)
-                    el_create.x = fx
-                    el_create.y = fy
-                created = db.add_element(sess.id, el_create.pageId, el_create, transaction_id=tx_id, record_transaction=False)
-                existing.append(created)
-                snapshot.append({"id": created.id, "before": None, "beforeDeleted": True, "after": created.model_dump(), "afterDeleted": False})
-                results.append({"op": "add", "id": created.id, "element": created.model_dump()})
-                broadcast_events.append({"type": "element_added", "element": created.model_dump()})
+        if result.get("deduplicated"):
+            return result
 
-            elif op == "update" and item.id and item.patch is not None:
-                before = db.get_element(item.id)
-                if not before:
-                    results.append({"op": "update", "id": item.id, "error": "not_found"})
-                    continue
-                updated = db.update_element(item.id, item.patch, author=item.author or req.author, transaction_id=tx_id, record_transaction=False)
-                snapshot.append({"id": updated.id, "before": before.model_dump(), "beforeDeleted": False, "after": updated.model_dump(), "afterDeleted": False})
-                results.append({"op": "update", "id": updated.id, "element": updated.model_dump()})
-                broadcast_events.append({"type": "element_updated", "element": updated.model_dump()})
-
-            elif op == "move" and item.id:
-                before = db.get_element(item.id)
-                if not before:
-                    results.append({"op": "move", "id": item.id, "error": "not_found"})
-                    continue
-                patch = ElementPatch(x=item.x, y=item.y)
-                updated = db.update_element(item.id, patch, author=item.author or req.author, transaction_id=tx_id, record_transaction=False)
-                snapshot.append({"id": updated.id, "before": before.model_dump(), "beforeDeleted": False, "after": updated.model_dump(), "afterDeleted": False})
-                results.append({"op": "move", "id": updated.id, "element": updated.model_dump()})
-                broadcast_events.append({"type": "element_updated", "element": updated.model_dump()})
-
-            elif op == "delete" and item.id:
-                before = db.get_element(item.id)
-                if not before:
-                    results.append({"op": "delete", "id": item.id, "error": "not_found"})
-                    continue
-                db.delete_element(item.id, author=item.author or req.author, transaction_id=tx_id, record_transaction=False)
-                snapshot.append({"id": item.id, "before": before.model_dump(), "beforeDeleted": False, "after": before.model_dump(), "afterDeleted": True})
-                results.append({"op": "delete", "id": item.id, "deleted": True})
-                broadcast_events.append({"type": "element_deleted", "id": item.id, "pageId": pid, "author": req.author})
-
-            elif op == "highlight":
-                hx = item.x if item.x is not None else 100.0
-                hy = item.y if item.y is not None else 100.0
-                hw = item.width if item.width is not None else 120.0
-                hh = item.height if item.height is not None else 44.0
-                el_create = ElementCreate(
-                    pageId=pid,
-                    type="shape",
-                    shapeType="rect",
-                    author=item.author or req.author,
-                    x=hx,
-                    y=hy,
-                    width=hw,
-                    height=hh,
-                    style=ElementStyle(strokeColor="#ea580c", fillColor="rgba(251, 146, 60, 0.22)", strokeWidth=2.0, opacity=0.9, rounded=True),
-                    meta={"isHighlightBox": True},
-                )
-                created = db.add_element(sess.id, pid, el_create, transaction_id=tx_id, record_transaction=False)
-                existing.append(created)
-                snapshot.append({"id": created.id, "before": None, "beforeDeleted": True, "after": created.model_dump(), "afterDeleted": False})
-                results.append({"op": "highlight", "id": created.id, "element": created.model_dump()})
-                broadcast_events.append({"type": "element_added", "element": created.model_dump()})
-
-            elif op == "focus":
-                fx = item.x if item.x is not None else 0.0
-                fy = item.y if item.y is not None else 0.0
-                fw = item.width if item.width is not None else 400.0
-                fh = item.height if item.height is not None else 250.0
-                broadcast_events.append({"type": "focus_region", "pageId": pid, "bbox": {"x": fx, "y": fy, "width": fw, "height": fh}})
-                results.append({"op": "focus", "bbox": {"x": fx, "y": fy, "width": fw, "height": fh}})
-
-            elif op == "answer_question" and item.questionId:
-                try:
-                    q = db.update_question(item.questionId, "answered", item.response or "")
-                    broadcast_events.append({"type": "question_updated", "question": q.model_dump()})
-                    results.append({"op": "answer_question", "id": q.id, "status": "answered"})
-                except KeyError:
-                    results.append({"op": "answer_question", "id": item.questionId, "error": "not_found"})
-
-        db.record_transaction(tx_id, sess.id, pid, req.author, req.label, snapshot)
         if req.author == "agent":
             hub.mark_agent_seen("idle")
 
-        for ev in broadcast_events:
-            await hub.broadcast(ev)
+        broadcast_errors: list[str] = []
+        for ev in result.get("events", []):
+            try:
+                await hub.broadcast(ev)
+            except Exception as exc:
+                logger.exception("Failed to broadcast batch event %s", ev.get("type"))
+                broadcast_errors.append(str(exc))
 
-        return {"ok": True, "transactionId": tx_id, "pageId": pid, "results": results}
+        response: dict[str, Any] = {
+            "ok": True,
+            "deduplicated": False,
+            "transactionId": result["transactionId"],
+            "pageId": result["pageId"],
+            "results": result["results"],
+        }
+        if broadcast_errors:
+            response["broadcastWarning"] = "; ".join(broadcast_errors)
+        return response
 
     @router.post("/api/undo")
     async def undo_action(session_id: str | None = None, author: AuthorType | None = None, page_id: str | None = None) -> dict[str, Any]:
@@ -191,7 +128,7 @@ def build_board_router(ctx: AppContext) -> APIRouter:
             return {"ok": False, "message": "Không còn thao tác để hoàn tác"}
         elements = [e.model_dump() for e in db.get_elements(res["pageId"])]
         await hub.broadcast({"type": "page_elements_replaced", "pageId": res["pageId"], "elements": elements, "reason": "undo", "author": res["author"]})
-        return {"ok": True, **res}
+        return {"ok": True, **res, "conflicts": res.get("conflicts", []), "skippedIds": res.get("skippedIds", [])}
 
     @router.post("/api/redo")
     async def redo_action(session_id: str | None = None, author: AuthorType | None = None, page_id: str | None = None) -> dict[str, Any]:
@@ -201,7 +138,7 @@ def build_board_router(ctx: AppContext) -> APIRouter:
             return {"ok": False, "message": "Không còn thao tác để làm lại"}
         elements = [e.model_dump() for e in db.get_elements(res["pageId"])]
         await hub.broadcast({"type": "page_elements_replaced", "pageId": res["pageId"], "elements": elements, "reason": "redo", "author": res["author"]})
-        return {"ok": True, **res}
+        return {"ok": True, **res, "conflicts": res.get("conflicts", []), "skippedIds": res.get("skippedIds", [])}
 
     @router.get("/api/selection")
     async def get_selection(session_id: str | None = None) -> dict[str, Any]:

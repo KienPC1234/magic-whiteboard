@@ -1,0 +1,224 @@
+"""Unit tests for streaming boundaries, board-aware context builder, and student resume helpers."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from pathlib import Path
+from typing import Any
+
+import httpx
+import pytest
+
+from whiteboard import openai_agent
+from whiteboard.agent.context_builder import (
+    build_context_block,
+    compute_board_revision,
+    detect_board_revision_change,
+    summarize_board_state,
+)
+from whiteboard.agent.streaming import (
+    DeltaFlusher,
+    SSEStreamAccumulator,
+    needs_turn_separator,
+    parse_sse_data_line,
+    turn_separator,
+)
+from whiteboard.agent.student_interaction import (
+    build_student_resume_payload,
+    format_resume_context_lines,
+)
+from whiteboard.db import WhiteboardDB
+from whiteboard.models import ElementCreate
+
+
+def test_turn_separator_handles_boundaries_without_doubling_newlines() -> None:
+    assert needs_turn_separator("Bước 1.", "Bây giờ sang bước 2.") is True
+    assert turn_separator("Bước 1.", "Bây giờ sang bước 2.") == "\n\n"
+    assert turn_separator("Hãy thử:", "x² - 5x + 6 = 0") == "\n\n"
+    assert turn_separator("Dòng 1\n", "Dòng 2") == "\n"
+    assert turn_separator("Dòng 1", "\nDòng 2") == "\n"
+    assert turn_separator("Dòng 1\n\n", "Dòng 2") == ""
+    assert turn_separator("Dòng 1", "\n\nDòng 2") == ""
+    assert turn_separator("Dòng 1\n", "\nDòng 2") == ""
+    assert turn_separator("", "Bắt đầu") == ""
+    assert turn_separator("   ", "Bắt đầu") == ""
+    assert turn_separator("Đã có", "\n") == ""
+
+
+def test_sse_accumulator_preserves_tokens_inside_turn() -> None:
+    acc = SSEStreamAccumulator()
+    tokens = ["Xin ", "chào ", "bạn, ", "ta có ", "$x^2", " - 5x", " + 6 = 0$", "```py\nx=1\n```"]
+    for tok in tokens:
+        c_tok, r_tok, first_r = acc.ingest_choice({"delta": {"content": tok}})
+        assert c_tok == tok
+        assert r_tok is None
+        assert first_r is False
+    assert acc.content_text == "Xin chào bạn, ta có $x^2 - 5x + 6 = 0$```py\nx=1\n```"
+
+    done, payload = parse_sse_data_line("data: [DONE]")
+    assert done is True and payload is None
+    done_bad, bad = parse_sse_data_line("data: {not-json")
+    assert done_bad is False and bad is None
+
+
+def test_sse_accumulator_reassembles_fragmented_tool_calls() -> None:
+    acc = SSEStreamAccumulator()
+    acc.ingest_choice({"delta": {"tool_calls": [{"index": 0, "id": "call_1", "function": {"name": "add_", "arguments": '{"te'}}]}})
+    acc.ingest_choice({"delta": {"tool_calls": [{"index": 0, "function": {"name": "text", "arguments": 'xt":"hi"}'}}]}, "finish_reason": "tool_calls"})
+    tcs = acc.ordered_tool_calls()
+    assert tcs == [{"id": "call_1", "name": "add_text", "arguments": '{"text":"hi"}'}]
+    assert acc.finish_reason == "tool_calls"
+
+
+def test_delta_flusher_coalesces_tokens() -> None:
+    flusher = DeltaFlusher(interval_seconds=0.1)
+    flusher.push("A")
+    flusher.push("B")
+    assert flusher.should_flush(0.05) is False
+    assert flusher.should_flush(0.11) is True
+    assert flusher.take(0.11) == "AB"
+    flusher.push("C")
+    assert flusher.drain() == "C"
+    assert flusher.drain() == ""
+
+
+def _make_sse_response(chunks: list[dict[str, Any]]) -> httpx.Response:
+    lines = [f"data: {json.dumps(chunk, ensure_ascii=False)}\n\n" for chunk in chunks]
+    lines.append("data: [DONE]\n\n")
+    return httpx.Response(200, text="".join(lines))
+
+
+def test_streaming_inserts_separator_between_tool_rounds_not_within_tokens(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db = WhiteboardDB(tmp_path / "stream_sep.db")
+    sess = db.ensure_default_session()
+    page_id = sess.activePageId
+    events: list[dict[str, Any]] = []
+    round_num = 0
+
+    async def broadcast(ev: dict[str, Any]) -> None:
+        events.append(ev)
+
+    def stream(_request: httpx.Request) -> httpx.Response:
+        nonlocal round_num
+        round_num += 1
+        if round_num == 1:
+            return _make_sse_response([
+                {"choices": [{"delta": {"content": "Bước 1."}}]},
+                {"choices": [{"delta": {"tool_calls": [{"index": 0, "id": "c1", "function": {"name": "add_text", "arguments": '{"text":"x² - 5x + 6 = 0"}'}}]}}]},
+                {"choices": [{"delta": {}, "finish_reason": "tool_calls"}]},
+            ])
+        return _make_sse_response([
+            {"choices": [{"delta": {"content": "Bây "}}]},
+            {"choices": [{"delta": {"content": "giờ bạn "}}]},
+            {"choices": [{"delta": {"content": "giải thử:"}}]},
+            {"choices": [{"delta": {}, "finish_reason": "stop"}]},
+        ])
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(stream))
+    monkeypatch.setattr(openai_agent.httpx, "AsyncClient", lambda **_: client)
+    monkeypatch.setattr(
+        openai_agent,
+        "load_llm_config",
+        lambda: {"apiKey": "mock", "maxSteps": 4, "adaptiveTools": False},
+    )
+    monkeypatch.setattr(openai_agent, "resolve_api_key", lambda _: "mock")
+
+    async def run() -> None:
+        agent = openai_agent.OpenAICompatAgentSession(sess.id, db, broadcast)
+        await agent.enqueue_message("Giải giúp mình", context={"pageId": page_id})
+        assert agent._runner is not None
+        await agent._runner
+
+    asyncio.run(run())
+    final_msg = db.list_chat_messages(sess.id)[-1]["content"]
+    assert final_msg == "Bước 1.\n\nBây giờ bạn giải thử:"
+    deltas = "".join(ev["delta"] for ev in events if ev.get("type") == "chat_delta")
+    assert deltas == "Bước 1.\n\nBây giờ bạn giải thử:"
+
+
+def test_board_aware_context_builder_and_revision_drift(tmp_path: Path) -> None:
+    db = WhiteboardDB(tmp_path / "ctx.db")
+    sess = db.ensure_default_session()
+    page_id = sess.activePageId
+
+    formula = db.add_element(
+        sess.id,
+        page_id,
+        ElementCreate(type="formula", author="agent", x=40, y=50, width=220, height=60, content="x^2 - 5x + 6 = 0", mathSource="x^2 - 5x + 6 = 0"),
+    )
+    student_note = db.add_element(
+        sess.id,
+        page_id,
+        ElementCreate(type="text", author="student", x=40, y=140, width=180, height=40, content="Δ = 25 - 24 = 1"),
+    )
+    for i in range(12):
+        db.add_element(
+            sess.id,
+            page_id,
+            ElementCreate(type="text", author="agent", x=300 + i * 10, y=40 + i * 30, content=f"Ghi chú {i}"),
+        )
+
+    els_before = db.get_elements(page_id)
+    rev_before = compute_board_revision(els_before, page_id=page_id)
+    assert detect_board_revision_change(rev_before, rev_before)["changed"] is False
+
+    summary = summarize_board_state(
+        db,
+        sess.id,
+        {"pageId": page_id, "selectedIds": [student_note.id], "viewport": {"x": 10, "y": 20, "zoom": 1.25}},
+        max_visible=5,
+    )
+    assert summary["boardRevision"] == rev_before
+    assert summary["elementCount"] == 14
+    assert summary["truncated"] is True
+    assert len(summary["visibleElements"]) == 5
+    assert summary["viewport"] == {"x": 10.0, "y": 20.0, "zoom": 1.25}
+    assert any(f["id"] == formula.id for f in summary["formulas"])
+    assert any(o["id"] == student_note.id for o in summary["studentObjects"])
+    assert summary["suggestedFreeSpot"] is not None
+
+    block = build_context_block(
+        db,
+        sess.id,
+        "Mình tính delta đúng chưa?",
+        {"pageId": page_id, "selectedIds": [student_note.id]},
+    )
+    assert f"boardRevision: {rev_before}" in block
+    assert "x^2 - 5x + 6 = 0" in block
+    assert "Δ = 25 - 24 = 1" in block
+    assert "Vùng trống gợi ý" in block
+    assert "[CÂU HỎI]\nMình tính delta đúng chưa?" in block
+
+    # Mutate board and verify revision drift detection
+    db.add_element(sess.id, page_id, ElementCreate(type="stroke", author="student", x=80, y=200, points=[[80, 200], [100, 210]]))
+    rev_after = compute_board_revision(db.get_elements(page_id), page_id=page_id)
+    drift = detect_board_revision_change(rev_before, rev_after)
+    assert drift["changed"] is True
+    assert drift["initialRevision"] == rev_before
+    assert drift["currentRevision"] == rev_after
+
+
+def test_student_resume_payload_keeps_visible_prompt_clean() -> None:
+    resolved = {
+        "id": "prm_123",
+        "pageId": "page_abc",
+        "question": "Nghiệm thứ nhất là bao nhiêu?",
+    }
+    visible, cont_ctx = build_student_resume_payload(resolved, "answer", "x = 2")
+    assert visible == "x = 2"
+    assert cont_ctx["resumedFromPromptId"] == "prm_123"
+    assert cont_ctx["originalQuestion"] == "Nghiệm thứ nhất là bao nhiêu?"
+    assert cont_ctx["promptAction"] == "answer"
+
+    lines = format_resume_context_lines(cont_ctx)
+    joined = "\n".join(lines)
+    assert "[TIẾP TỤC SAU CÂU HỎI TẠM DỪNG]" in joined
+    assert "Nghiệm thứ nhất là bao nhiêu?" in joined
+
+    skip_visible, skip_ctx = build_student_resume_payload(resolved, "skip", "")
+    assert skip_visible == "Mình xin bỏ qua câu hỏi này."
+    assert skip_ctx["promptAction"] == "skip"
+    assert "bỏ qua" in "\n".join(format_resume_context_lines(skip_ctx))

@@ -7,20 +7,23 @@ from collections.abc import Iterable
 from .models import BBox, BoardElement
 
 
-def element_bbox(el: BoardElement) -> BBox:
+def _element_bounds(el: BoardElement) -> tuple[float, float, float, float]:
+    """Return raw (x1, y1, x2, y2) bounds without allocating a Pydantic BBox."""
     if el.points and len(el.points) >= 1 and el.type in ("stroke", "highlight", "arrow"):
         xs = [p[0] for p in el.points]
         ys = [p[1] for p in el.points]
         min_x, max_x = min(xs), max(xs)
         min_y, max_y = min(ys), max(ys)
         pad = max(el.style.strokeWidth / 2.0, 2.0)
-        return BBox(
-            x=min_x - pad,
-            y=min_y - pad,
-            width=max(max_x - min_x + 2 * pad, 8.0),
-            height=max(max_y - min_y + 2 * pad, 8.0),
-        )
-    return BBox(x=el.x, y=el.y, width=max(el.width, 1.0), height=max(el.height, 1.0))
+        x1 = min_x - pad
+        y1 = min_y - pad
+        return (x1, y1, x1 + max(max_x - min_x + 2 * pad, 8.0), y1 + max(max_y - min_y + 2 * pad, 8.0))
+    return (el.x, el.y, el.x + max(el.width, 1.0), el.y + max(el.height, 1.0))
+
+
+def element_bbox(el: BoardElement) -> BBox:
+    x1, y1, x2, y2 = _element_bounds(el)
+    return BBox(x=x1, y=y1, width=x2 - x1, height=y2 - y1)
 
 
 def bboxes_overlap(a: BBox, b: BBox, padding: float = 16.0) -> bool:
@@ -105,48 +108,59 @@ def find_free_spot(
     padding: float = 36.0,
 ) -> tuple[float, float]:
     """Find a non-overlapping (x, y) spot preferably to the right of anchor, else below/above/left."""
-    boxes = [element_bbox(el) for el in existing if not el.hidden and el.type != "pdf_page"]
+    boxes = [_element_bounds(el) for el in existing if not el.hidden and el.type != "pdf_page"]
 
     if anchor is None:
         if not boxes:
             return (120.0, 120.0)
         # Try placing below the rightmost/bottommost compact cluster
-        min_x = min(b.x for b in boxes)
-        max_y = max(b.y + b.height for b in boxes)
+        min_x = min(b[0] for b in boxes)
+        max_y = max(b[3] for b in boxes)
         return (round(min_x, 1), round(max_y + padding, 1))
 
+    ax, ay, aw, ah = anchor.x, anchor.y, anchor.width, anchor.height
     candidates: list[tuple[float, float]] = [
         # Right of selection (preferred teacher explanation zone)
-        (anchor.x + anchor.width + 56.0, anchor.y),
-        (anchor.x + anchor.width + 56.0, anchor.y - 40.0),
-        (anchor.x + anchor.width + 56.0, anchor.y + 80.0),
+        (ax + aw + 56.0, ay),
+        (ax + aw + 56.0, ay - 40.0),
+        (ax + aw + 56.0, ay + 80.0),
         # Below selection
-        (anchor.x, anchor.y + anchor.height + 48.0),
+        (ax, ay + ah + 48.0),
         # Above selection
-        (anchor.x, anchor.y - target_height - 48.0),
+        (ax, ay - target_height - 48.0),
         # Left of selection
-        (anchor.x - target_width - 56.0, anchor.y),
+        (ax - target_width - 56.0, ay),
     ]
 
     for step in range(1, 14):
         offset_y = step * (target_height + padding)
         offset_x = step * (target_width + padding)
-        candidates.append((anchor.x + anchor.width + 56.0, anchor.y + offset_y))
-        candidates.append((anchor.x, anchor.y + anchor.height + 48.0 + offset_y))
-        candidates.append((anchor.x + anchor.width + 56.0 + offset_x, anchor.y))
-        if anchor.y - target_height - 48.0 - offset_y >= 24.0:
-            candidates.append((anchor.x, anchor.y - target_height - 48.0 - offset_y))
-        if anchor.x - target_width - 56.0 - offset_x >= 24.0:
-            candidates.append((anchor.x - target_width - 56.0 - offset_x, anchor.y))
+        candidates.append((ax + aw + 56.0, ay + offset_y))
+        candidates.append((ax, ay + ah + 48.0 + offset_y))
+        candidates.append((ax + aw + 56.0 + offset_x, ay))
+        if ay - target_height - 48.0 - offset_y >= 24.0:
+            candidates.append((ax, ay - target_height - 48.0 - offset_y))
+        if ax - target_width - 56.0 - offset_x >= 24.0:
+            candidates.append((ax - target_width - 56.0 - offset_x, ay))
+
+    padded_boxes = [(x1, y1, x2 + padding, y2 + padding) for x1, y1, x2, y2 in boxes]
+    w_pad = target_width + padding
+    h_pad = target_height + padding
 
     for cx, cy in candidates:
-        trial = BBox(x=cx, y=cy, width=target_width, height=target_height)
-        if not any(bboxes_overlap(trial, b, padding=padding) for b in boxes):
+        tx2 = cx + w_pad
+        ty2 = cy + h_pad
+        overlaps = False
+        for bx1, by1, bx2p, by2p in padded_boxes:
+            if tx2 > bx1 and bx2p > cx and ty2 > by1 and by2p > cy:
+                overlaps = True
+                break
+        if not overlaps:
             return (round(cx, 1), round(cy, 1))
 
     # Fallback: safely below everything on the page
-    max_y = max((b.y + b.height for b in boxes), default=anchor.y + anchor.height)
-    return (round(anchor.x, 1), round(max_y + 64.0, 1))
+    max_y = max((b[3] for b in boxes), default=ay + ah)
+    return (round(ax, 1), round(max_y + 64.0, 1))
 
 
 def estimate_text_box(

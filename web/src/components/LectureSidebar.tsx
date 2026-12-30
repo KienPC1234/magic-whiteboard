@@ -1,3 +1,4 @@
+import { Select } from "./ui";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import katex from "katex";
@@ -236,7 +237,7 @@ export const LectureSidebar: React.FC<LectureSidebarProps> = ({
             {fullscreen ? (
               <button
                 onClick={() => setFullscreen(false)}
-                className="px-2.5 py-1 rounded-md bg-blue-600 text-white text-xs font-medium hover:bg-blue-700 inline-flex items-center gap-1 shadow-sm"
+                className="studio-button studio-primary"
                 title="Thu nhỏ về sidebar (Esc)"
               >
                 <Minimize2 size={13} />
@@ -277,23 +278,19 @@ export const LectureSidebar: React.FC<LectureSidebarProps> = ({
             >
               <ChevronLeft size={13} />
             </button>
-            <select
+            <Select
+              label="Chuyển nhanh tới bước"
+              size="sm"
+              className="studio-step-select"
               value={steps[activeIdx]?.stepId || ""}
-              onChange={(e) => {
-                const target = steps.find((s) => s.stepId === e.target.value);
+              onValueChange={(value) => {
+                const target = steps.find((step) => step.stepId === value);
                 if (target) onSelectStep(target);
               }}
-              className={`text-[11px] rounded border px-1.5 py-0.5 max-w-[130px] truncate ${
-                dark ? "bg-slate-800 border-slate-700" : "bg-slate-50 border-slate-200"
-              }`}
-              title="Chuyển nhanh tới bước"
-            >
-              {steps.map((s, i) => (
-                <option key={s.stepId} value={s.stepId}>
-                  {i + 1}. {s.title.replace(/^\d+\.\s*/, "")}
-                </option>
-              ))}
-            </select>
+              options={steps.map((step, index) => ({
+                value: step.stepId, label: `${index + 1}. ${step.title.replace(/^\d+\.\s*/, "")}`,
+              }))}
+            />
             <button
               disabled={activeIdx < 0 || activeIdx >= steps.length - 1}
               onClick={() => activeIdx < steps.length - 1 && onSelectStep(steps[activeIdx + 1])}
@@ -309,21 +306,13 @@ export const LectureSidebar: React.FC<LectureSidebarProps> = ({
           <div className="flex items-center gap-1">
             <button
               onClick={() => onChangeMode(lecture.readingMode === "all" ? "step" : "all")}
-              className={`px-2 py-0.5 text-[11px] rounded border ${
-                lecture.readingMode === "step"
-                  ? "bg-blue-600 text-white border-blue-600"
-                  : dark
-                  ? "border-slate-700 hover:bg-slate-800"
-                  : "border-slate-200 hover:bg-slate-100"
-              }`}
+              className="studio-button studio-button-sm"
             >
               {lecture.readingMode === "all" ? "Từng bước" : "Hiện tất cả"}
             </button>
             <button
               onClick={() => setShowExplanations((v) => !v)}
-              className={`px-2 py-0.5 text-[11px] rounded border ${
-                dark ? "border-slate-700 hover:bg-slate-800" : "border-slate-200 hover:bg-slate-100"
-              }`}
+              className="studio-button studio-button-sm"
               title="Ẩn/hiện phần giải thích mở rộng"
             >
               {showExplanations ? "Ẩn giải thích" : "Hiện giải thích"}
@@ -340,7 +329,7 @@ export const LectureSidebar: React.FC<LectureSidebarProps> = ({
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
                 placeholder="Tìm kiếm trong bài giảng..."
-                className={`flex-1 px-2 py-1 rounded border outline-none ${dark ? "bg-slate-900 border-slate-700" : "bg-white border-slate-300"}`}
+                className="studio-field studio-field-sm flex-1"
               />
               <button
                 onClick={() => setOnlyBookmarked((v) => !v)}
@@ -353,19 +342,19 @@ export const LectureSidebar: React.FC<LectureSidebarProps> = ({
             <div className="grid grid-cols-2 gap-2">
               <label className="flex flex-col gap-0.5">
                 <span>Cỡ chữ: {fontSize.toFixed(1)}px</span>
-                <input type="range" min={12} max={21} step={0.5} value={fontSize} onChange={(e) => setFontSize(parseFloat(e.target.value))} className="accent-blue-600" />
+                <input type="range" min={12} max={21} step={0.5} value={fontSize} onChange={(e) => setFontSize(parseFloat(e.target.value))} className="studio-range" />
               </label>
               <label className="flex flex-col gap-0.5">
                 <span>Giãn dòng: {lineHeight.toFixed(2)}</span>
-                <input type="range" min={1.35} max={2.15} step={0.05} value={lineHeight} onChange={(e) => setLineHeight(parseFloat(e.target.value))} className="accent-blue-600" />
+                <input type="range" min={1.35} max={2.15} step={0.05} value={lineHeight} onChange={(e) => setLineHeight(parseFloat(e.target.value))} className="studio-range" />
               </label>
             </div>
             <div className="flex items-center gap-1.5 pt-1">
               <Download size={12} className="opacity-60" />
               <span className="opacity-70">Xuất bài giảng:</span>
-              <button onClick={() => onExportLecture("pdf")} className="px-2 py-0.5 rounded border border-slate-400/40 hover:bg-blue-500/15">PDF</button>
-              <button onClick={() => onExportLecture("html")} className="px-2 py-0.5 rounded border border-slate-400/40 hover:bg-blue-500/15">HTML</button>
-              <button onClick={() => onExportLecture("markdown")} className="px-2 py-0.5 rounded border border-slate-400/40 hover:bg-blue-500/15">MD</button>
+              <button onClick={() => onExportLecture("pdf")} className="studio-button studio-button-sm">PDF</button>
+              <button onClick={() => onExportLecture("html")} className="studio-button studio-button-sm">HTML</button>
+              <button onClick={() => onExportLecture("markdown")} className="studio-button studio-button-sm">MD</button>
             </div>
           </div>
         )}
@@ -375,7 +364,7 @@ export const LectureSidebar: React.FC<LectureSidebarProps> = ({
       {newStepBadge > 0 && (
         <button
           onClick={jumpToLatest}
-          className="mx-3 mt-2 px-3 py-1.5 rounded-lg bg-blue-600 text-white text-xs font-medium shadow hover:bg-blue-700 transition shrink-0"
+          className="studio-button studio-primary mx-3 mt-2 shrink-0"
         >
           Có {newStepBadge} bước giảng mới từ AI — bấm để chuyển đến
         </button>
@@ -538,16 +527,16 @@ export const LectureSidebar: React.FC<LectureSidebarProps> = ({
                         value={noteDraft}
                         onChange={(e) => setNoteDraft(e.target.value)}
                         placeholder="Ghi chú cá nhân của bạn..."
-                        className={`w-full text-xs p-2 rounded border outline-none ${dark ? "bg-slate-900 border-slate-700" : "bg-white border-slate-300"}`}
+                        className="studio-field studio-textarea"
                       />
                       <div className="flex gap-1.5 justify-end">
-                        <button onClick={() => setEditingNoteStepId(null)} className="px-2 py-0.5 text-xs rounded border border-slate-400/40">Hủy</button>
+                        <button onClick={() => setEditingNoteStepId(null)} className="studio-button studio-button-sm">Hủy</button>
                         <button
                           onClick={() => {
                             onUpdateStep(s.stepId, { personalNotes: noteDraft });
                             setEditingNoteStepId(null);
                           }}
-                          className="px-2.5 py-0.5 text-xs rounded bg-blue-600 text-white"
+                          className="studio-button studio-primary"
                         >
                           Lưu ghi chú
                         </button>

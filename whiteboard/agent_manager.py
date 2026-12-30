@@ -41,6 +41,8 @@ STATUS_LABELS_VI = {
     "CHECKING_RESULT": "Đang kiểm tra kết quả…",
     "EXPORTING_DOCUMENT": "Đang xuất tài liệu PDF…",
     "WAITING_APPROVAL": "Đang chờ cấp quyền thao tác…",
+    "WAITING_FOR_STUDENT": "Đang chờ câu trả lời của học sinh…",
+    "EVALUATING_RESPONSE": "Đang đánh giá câu trả lời…",
     "COMPLETED": "Đã hoàn thành.",
     "CANCELLED": "Đã hủy tác vụ.",
     "ERROR": "Đã xảy ra lỗi.",
@@ -488,6 +490,17 @@ class PersistentAgentSession:
             self.last_error = err_msg
             await self.set_status("ERROR", err_msg)
 
+    async def respond_to_prompt(
+        self,
+        prompt_id: str,
+        *,
+        action: str = "answer",
+        response: str = "",
+        context: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        del prompt_id, action, response, context
+        return {"ok": False, "ignored": True, "reason": "unsupported_backend"}
+
     async def cancel_active(self) -> dict[str, Any]:
         if not self.active_request and not self.queue:
             return {"ok": False, "message": "Không có tác vụ đang chạy."}
@@ -535,9 +548,10 @@ class PersistentAgentSession:
 class AgentSessionManager:
     """Global registry supporting both persistent `agy` CLI and OpenAI-compatible agent loops."""
 
-    def __init__(self, db: WhiteboardDB, broadcast: BroadcastFn) -> None:
+    def __init__(self, db: WhiteboardDB, broadcast: BroadcastFn, hub: Any | None = None) -> None:
         self.db = db
         self.broadcast = broadcast
+        self.hub = hub
         self._sessions: dict[str, AgentSessionProtocol] = {}
         self.lifecycle_lock = asyncio.Lock()
 
@@ -552,7 +566,7 @@ class AgentSessionManager:
         cfg = load_llm_config()
         inst: AgentSessionProtocol
         if cfg.get("provider") == "openai_compat":
-            inst = OpenAICompatAgentSession(session_id, self.db, self.broadcast)
+            inst = OpenAICompatAgentSession(session_id, self.db, self.broadcast, hub=self.hub)
         else:
             loop = asyncio.get_running_loop()
             inst = PersistentAgentSession(session_id, self.db, self.broadcast, loop)

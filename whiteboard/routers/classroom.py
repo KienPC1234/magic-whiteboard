@@ -21,6 +21,21 @@ class ChatRequest(BaseModel):
     attachments: list[dict[str, Any]] = Field(default_factory=list)
 
 
+class PromptRespondRequest(BaseModel):
+    sessionId: str | None = None
+    action: str
+    response: str = ""
+
+
+_PROMPT_ACTION_STATUS: dict[str, str] = {
+    "answer": "answered",
+    "board_submit": "answered",
+    "hint": "answered",
+    "skip": "skipped",
+    "cancel": "cancelled",
+}
+
+
 def build_classroom_router(ctx: AppContext) -> APIRouter:
     router = APIRouter()
     db = ctx.db
@@ -165,6 +180,57 @@ def build_classroom_router(ctx: AppContext) -> APIRouter:
         status = str(payload.get("status") or "PROCESSING").upper()
         await agent.set_status(status, message=payload.get("message"), task=payload.get("task"))
         return {"ok": True, "agent": agent.snapshot()}
+
+    @router.get("/api/classroom/prompts")
+    async def list_classroom_prompts(session_id: str | None = None) -> dict[str, Any]:
+        sess = get_session(session_id)
+        return {
+            "ok": True,
+            "sessionId": sess.id,
+            "activePrompt": db.get_active_pending_prompt(sess.id),
+            "prompts": db.list_pending_prompts(sess.id),
+        }
+
+    @router.post("/api/classroom/prompts/{prompt_id}/respond")
+    async def respond_classroom_prompt(prompt_id: str, payload: PromptRespondRequest) -> dict[str, Any]:
+        action = payload.action.strip()
+        if action not in _PROMPT_ACTION_STATUS:
+            raise HTTPException(
+                400,
+                f"Invalid action '{action}'. Allowed: {', '.join(sorted(_PROMPT_ACTION_STATUS))}",
+            )
+        sess = get_session(payload.sessionId)
+        agent = agent_mgr.get(sess.id)
+        respond_fn = getattr(agent, "respond_to_prompt", None)
+        if callable(respond_fn):
+            res = await respond_fn(prompt_id, action=action, response=payload.response)
+            if not (isinstance(res, dict) and res.get("ignored") and res.get("reason") == "unsupported_backend"):
+                if isinstance(res, dict) and res.get("reason") == "prompt_not_active":
+                    raise HTTPException(404, "Không tìm thấy câu hỏi đang chờ hoặc câu hỏi đã được xử lý.")
+                return res
+
+        resolved = db.resolve_pending_prompt(
+            prompt_id,
+            _PROMPT_ACTION_STATUS[action],
+            payload.response,
+            session_id=sess.id,
+        )
+        if resolved is None:
+            raise HTTPException(404, "Không tìm thấy câu hỏi đang chờ hoặc câu hỏi đã được xử lý.")
+        await hub.broadcast(
+            {
+                "type": "student_prompt_resolved",
+                "promptId": prompt_id,
+                "sessionId": sess.id,
+                "pageId": resolved["pageId"],
+                "requestId": resolved["requestId"],
+                "runId": resolved["runId"],
+                "status": resolved["status"],
+                "action": action,
+                "studentResponse": payload.response,
+            }
+        )
+        return {"ok": True, "sessionId": sess.id, "prompt": resolved, "action": action}
 
     @router.post("/api/classroom/visual-placeholder")
     async def classroom_visual_placeholder(payload: dict[str, Any]) -> dict[str, Any]:

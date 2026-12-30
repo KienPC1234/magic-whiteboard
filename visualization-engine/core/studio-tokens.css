@@ -9,6 +9,9 @@
   --studio-accent: #145f54;
   --studio-on-accent: #fffef9;
   --studio-accent-soft: #ddede3;
+  --studio-danger-ink: #962f2d;
+  --studio-danger-soft: #fff0eb;
+  --studio-danger-line: #efc5bb;
   --studio-grid: #dce2d6;
   --studio-grid-major: #c7d3c6;
   --studio-font: "Segoe UI", system-ui, sans-serif;
@@ -27,6 +30,9 @@
   --studio-accent: #93dbc6;
   --studio-on-accent: #193b32;
   --studio-accent-soft: #2e493e;
+  --studio-danger-ink: #ffb8ab;
+  --studio-danger-soft: #402b28;
+  --studio-danger-line: #68423a;
   --studio-grid: #2a3932;
   --studio-grid-major: #3a4e44;
 }

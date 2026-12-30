@@ -1,0 +1,237 @@
+"""Board-aware context builder for the Magic Whiteboard agent runtime."""
+
+from __future__ import annotations
+
+import hashlib
+from typing import Any
+
+from whiteboard.agent.student_interaction import format_resume_context_lines
+from whiteboard.db import WhiteboardDB
+from whiteboard.layout import element_bbox, find_free_spot
+from whiteboard.models import BoardElement
+from whiteboard.registry import simulation_context_lines
+
+
+def compute_board_revision(elements: list[BoardElement], *, page_id: str = "") -> str:
+    """Compute a deterministic compact revision fingerprint for a board page."""
+    visible = [el for el in elements if not el.hidden]
+    rev_sum = sum(int(el.revision or 1) for el in visible)
+    hasher = hashlib.sha256()
+    hasher.update(page_id.encode("utf-8"))
+    for el in sorted(visible, key=lambda item: item.id):
+        snippet = (
+            f"|{el.id}:{el.type}:{el.author}:{el.revision}:"
+            f"{round(el.x, 1)}:{round(el.y, 1)}:{el.updatedAt}"
+        )
+        hasher.update(snippet.encode("utf-8"))
+    digest = hasher.hexdigest()[:12]
+    return f"r{len(visible)}.{rev_sum}.{digest}"
+
+
+def detect_board_revision_change(
+    initial_revision: str | int | None,
+    current_revision: str | int | None,
+) -> dict[str, Any]:
+    """Detect whether the board changed between request start and current check."""
+    if initial_revision is None or current_revision is None:
+        return {
+            "changed": False,
+            "initialRevision": initial_revision,
+            "currentRevision": current_revision,
+        }
+    return {
+        "changed": str(initial_revision) != str(current_revision),
+        "initialRevision": initial_revision,
+        "currentRevision": current_revision,
+    }
+
+
+def _compact_element_summary(el: BoardElement, *, max_chars: int = 120) -> dict[str, Any]:
+    raw = str(el.mathSource or el.meta.get("title") or el.content or "").strip()
+    if len(raw) > max_chars:
+        raw = raw[: max_chars - 1].rstrip() + "…"
+    return {
+        "id": el.id,
+        "type": el.type,
+        "author": el.author,
+        "x": round(el.x),
+        "y": round(el.y),
+        "content": raw,
+    }
+
+
+def _extract_viewport(context: dict[str, Any], db: WhiteboardDB, session_id: str) -> dict[str, float] | None:
+    raw_vp = context.get("viewport")
+    if isinstance(raw_vp, dict) and {"x", "y"}.issubset(raw_vp):
+        return {
+            "x": round(float(raw_vp.get("x") or 0.0), 1),
+            "y": round(float(raw_vp.get("y") or 0.0), 1),
+            "zoom": round(float(raw_vp.get("zoom") or 1.0), 2),
+        }
+    try:
+        sess = db.get_session(session_id)
+    except KeyError:
+        return None
+    vp = sess.viewport
+    return {"x": round(float(vp.x), 1), "y": round(float(vp.y), 1), "zoom": round(float(vp.zoom), 2)}
+
+
+def summarize_board_state(
+    db: WhiteboardDB,
+    session_id: str,
+    context: dict[str, Any],
+    *,
+    max_visible: int = 8,
+    max_formulas: int = 6,
+    max_student: int = 6,
+) -> dict[str, Any]:
+    """Return a compact structured summary of the active board page."""
+    try:
+        sess = db.get_session(session_id)
+    except KeyError:
+        return {"pageId": str(context.get("pageId") or ""), "boardRevision": None, "elementCount": 0}
+
+    page_id = str(context.get("pageId") or sess.activePageId or "")
+    if not page_id:
+        return {"pageId": "", "boardRevision": None, "elementCount": 0}
+
+    pages = db.list_pages(session_id)
+    page_info = next((p for p in pages if p.id == page_id), None)
+    elements = [el for el in db.get_elements(page_id) if not el.hidden]
+    revision = compute_board_revision(elements, page_id=page_id)
+    viewport = _extract_viewport(context, db, session_id)
+    selected_ids = [str(x) for x in (context.get("selectedIds") or sess.selectionIds or []) if x]
+    selected_set = set(selected_ids)
+
+    ordered = sorted(elements, key=lambda el: (el.id in selected_set, el.updatedAt), reverse=True)
+    visible_items = [_compact_element_summary(el) for el in ordered[:max_visible]]
+    formula_items = [
+        _compact_element_summary(el, max_chars=140)
+        for el in ordered
+        if el.type == "formula" or el.mathSource
+    ][:max_formulas]
+    student_items = [
+        _compact_element_summary(el, max_chars=120)
+        for el in ordered
+        if el.author == "student" and el.type not in ("stroke", "highlight")
+    ][:max_student]
+    student_stroke_count = sum(1 for el in elements if el.author == "student" and el.type in ("stroke", "highlight"))
+
+    free_spot: dict[str, float] | None = None
+    occupied_bounds: dict[str, float] | None = None
+    if elements:
+        bboxes = [element_bbox(el) for el in elements if el.type != "pdf_page"]
+        if bboxes:
+            min_x = min(b.x for b in bboxes)
+            min_y = min(b.y for b in bboxes)
+            max_x = max(b.x + b.width for b in bboxes)
+            max_y = max(b.y + b.height for b in bboxes)
+            occupied_bounds = {
+                "x": round(min_x),
+                "y": round(min_y),
+                "width": round(max_x - min_x),
+                "height": round(max_y - min_y),
+            }
+            fx, fy = find_free_spot(elements, 360.0, 140.0, padding=34.0)
+            free_spot = {"x": round(fx), "y": round(fy)}
+
+    return {
+        "pageId": page_id,
+        "pageTitle": page_info.title if page_info else "",
+        "boardRevision": revision,
+        "viewport": viewport,
+        "elementCount": len(elements),
+        "truncated": len(elements) > max_visible,
+        "selectedIds": selected_ids[:12],
+        "visibleElements": visible_items,
+        "formulas": formula_items,
+        "studentObjects": student_items,
+        "studentStrokeCount": student_stroke_count,
+        "occupiedBounds": occupied_bounds,
+        "suggestedFreeSpot": free_spot,
+    }
+
+
+def build_context_block(
+    db: WhiteboardDB,
+    session_id: str,
+    user_prompt: str,
+    context: dict[str, Any],
+) -> str:
+    """Build the compact, board-aware context header prepended to the LLM user turn."""
+    summary = summarize_board_state(db, session_id, context)
+    lines = [
+        "[NGỮ CẢNH LỚP HỌC HIỆN TẠI]",
+        f"- sessionId: {session_id}",
+    ]
+    page_id = context.get("pageId") or summary.get("pageId")
+    if page_id:
+        page_label = f"{page_id} ({summary['pageTitle']})" if summary.get("pageTitle") else str(page_id)
+        lines.append(f"- pageId: {page_label}")
+    if summary.get("boardRevision"):
+        lines.append(f"- boardRevision: {summary['boardRevision']}")
+    vp = summary.get("viewport")
+    if isinstance(vp, dict):
+        lines.append(f"- viewport: x={vp['x']}, y={vp['y']}, zoom={vp['zoom']}")
+    if context.get("lectureTitle"):
+        lines.append(f"- Bài giảng đang mở: {context['lectureTitle']}")
+    if context.get("currentStepId"):
+        lines.append(f"- Bước hiện tại: {context['currentStepId']}")
+    if context.get("selectedIds"):
+        lines.append(f"- Element IDs đang chọn: {', '.join(context['selectedIds'][:12])}")
+    if context.get("inlineBoard"):
+        lines.append("- Phản hồi hiện ngay cạnh vùng chọn. Trả lời gọn, dùng nội dung bên dưới trước khi đọc lại bảng.")
+        if context.get("selectedVisual") or (context.get("selectionBox") and not context.get("selectedIds")):
+            lines.append("- Dùng inspect_board_visual nếu cần đọc nét viết tay, ảnh hoặc phần tài liệu được khoanh.")
+        if context.get("actionType") == "solve_next":
+            lines.append("- Ghi bước giải tiếp bằng annotate_selection cạnh vùng chọn.")
+    for item in (context.get("selectedContent") or [])[:6]:
+        if isinstance(item, dict) and isinstance(item.get("text"), str):
+            lines.append(f"- Chữ trên bảng ({item.get('id', '')}): {item['text'][:240]}")
+    if context.get("mathSources"):
+        lines.append(f"- Công thức đang chọn: {' ; '.join(str(m)[:160] for m in context['mathSources'][:6])}")
+    if context.get("highlightedText"):
+        lines.append(f"- Đoạn Lecture Script đang bôi đen: \"{str(context['highlightedText'])[:350]}\"")
+    if context.get("questionId"):
+        lines.append(f"- questionId: {context['questionId']}")
+
+    if summary.get("elementCount"):
+        trunc_note = " (đã rút gọn)" if summary.get("truncated") else ""
+        lines.append(f"- Phần tử đang hiển thị trên trang: {summary['elementCount']}{trunc_note}")
+        if summary.get("formulas"):
+            formula_preview = " ; ".join(
+                f"{f['id']}: {f['content']}" for f in summary["formulas"][:4] if f.get("content")
+            )
+            if formula_preview:
+                lines.append(f"- Công thức trên bảng: {formula_preview}")
+        student_objs = summary.get("studentObjects") or []
+        stroke_count = int(summary.get("studentStrokeCount") or 0)
+        if student_objs or stroke_count:
+            parts = [f"{o['id']}({o['type']}): {o['content']}" for o in student_objs[:4] if o.get("content")]
+            if stroke_count:
+                parts.append(f"{stroke_count} nét vẽ tay")
+            if parts:
+                lines.append(f"- Bài làm/nét của học sinh: {' ; '.join(parts)}")
+        free_spot = summary.get("suggestedFreeSpot")
+        if isinstance(free_spot, dict):
+            lines.append(f"- Vùng trống gợi ý để viết thêm: x={free_spot['x']}, y={free_spot['y']}")
+
+    lines.extend(format_resume_context_lines(context))
+
+    if context.get("attachments"):
+        att_labels = [
+            str(a.get("path") or a.get("url") or a.get("filename") or "")
+            for a in context["attachments"]
+            if isinstance(a, dict)
+        ]
+        att_labels = [x for x in att_labels if x]
+        if att_labels:
+            lines.append(f"- Tệp đính kèm: {', '.join(att_labels[:6])}")
+    docs = db.list_documents(session_id)
+    if docs:
+        doc_desc = ", ".join(f"{d['filename']} ({d['pageCount']} trang)" for d in docs[:5])
+        lines.append(f"- Tài liệu PDF trong bài học (dùng `search_documents` để tra cứu): {doc_desc}")
+    lines.extend(simulation_context_lines(context))
+    lines.append("")
+    lines.append(f"[CÂU HỎI]\n{user_prompt}")
+    return "\n".join(lines)

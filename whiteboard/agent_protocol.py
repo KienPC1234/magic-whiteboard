@@ -30,3 +30,12 @@ class AgentSessionProtocol(Protocol):
         context: dict[str, Any] | None = None,
         attachments: list[dict[str, Any]] | None = None,
     ) -> dict[str, Any]: ...
+
+    async def respond_to_prompt(
+        self,
+        prompt_id: str,
+        *,
+        action: str = "answer",
+        response: str = "",
+        context: dict[str, Any] | None = None,
+    ) -> dict[str, Any]: ...

@@ -4,6 +4,7 @@ import {
   GraduationCap, Moon, PanelRightClose, PanelRightOpen, PlayCircle, Plus, Redo2, Settings2, Sun, Undo2,
 } from "lucide-react";
 import type { BackgroundType, PageInfo, SessionInfo } from "../types";
+import { Select } from "./ui";
 
 interface TopBarProps {
   session: SessionInfo | null;
@@ -53,7 +54,7 @@ export function TopBar({
     if (!menu) return;
     const region = menu === "pages" ? pagesRef.current : actionsRef.current;
     const closeOutside = (event: PointerEvent) => {
-      if (!region?.contains(event.target as Node)) setMenu(null);
+      if (!(event.target as Element).closest(".studio-select-menu") && !region?.contains(event.target as Node)) setMenu(null);
     };
     const closeOnEscape = (event: KeyboardEvent) => {
       if (event.key !== "Escape") return;
@@ -157,12 +158,19 @@ export function TopBar({
             <div className="studio-popover studio-more-menu">
               <label className="studio-background-setting">
                 <span>Nền bảng</span>
-                <select value={activePage?.background || "grid"} onChange={(event) => onChangeBg(event.target.value as BackgroundType)}>
-                  <option value="grid">Ô vuông</option>
-                  <option value="dotted">Chấm</option>
-                  <option value="ruled">Kẻ ngang</option>
-                  <option value="blank">Trơn</option>
-                </select>
+                <Select<BackgroundType>
+                  label="Nền bảng"
+                  size="sm"
+                  className="studio-background-select"
+                  value={activePage?.background || "grid"}
+                  onValueChange={onChangeBg}
+                  options={[
+                    { value: "grid", label: "Ô vuông" },
+                    { value: "dotted", label: "Chấm" },
+                    { value: "ruled", label: "Kẻ ngang" },
+                    { value: "blank", label: "Trơn" },
+                  ]}
+                />
               </label>
               <button type="button" className="studio-menu-row" onClick={onToggleFollowTeacher} aria-pressed={followTeacher}>
                 {followTeacher ? <Eye size={16} /> : <EyeOff size={16} />} Theo dõi giáo viên

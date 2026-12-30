@@ -1,3 +1,4 @@
+import { Button, Input, Modal } from "./ui";
 import React, { useMemo, useState } from "react";
 import {
   ChevronDown,
@@ -10,7 +11,6 @@ import {
   MessageSquareOff,
   Pencil,
   Trash2,
-  X,
 } from "lucide-react";
 import type { FolderInfo, SessionInfo } from "../types";
 
@@ -261,7 +261,7 @@ export const FolderTreeModal: React.FC<FolderTreeModalProps> = ({
               <Folder size={15} style={{ color: f.color }} className="shrink-0" />
             )}
             {renamingId === f.id ? (
-              <input
+              <Input
                 autoFocus
                 value={renameDraft}
                 onChange={(e) => setRenameDraft(e.target.value)}
@@ -335,7 +335,7 @@ export const FolderTreeModal: React.FC<FolderTreeModalProps> = ({
           <div className="space-y-1">
             {creatingIn === f.id && (
               <div style={{ paddingLeft: 28 + depth * 18 }} className="flex items-center gap-1.5 py-1">
-                <input
+                <Input
                   autoFocus
                   value={newFolderName}
                   onChange={(e) => setNewFolderName(e.target.value)}
@@ -350,7 +350,7 @@ export const FolderTreeModal: React.FC<FolderTreeModalProps> = ({
                 />
                 <button
                   onClick={submitNewFolder}
-                  className="px-2 py-1 rounded bg-blue-600 text-white text-xs font-medium"
+                  className="studio-button studio-primary"
                 >
                   Tạo
                 </button>
@@ -379,70 +379,41 @@ export const FolderTreeModal: React.FC<FolderTreeModalProps> = ({
     : [];
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/45 flex items-center justify-center p-4" onMouseDown={onClose}>
-      <div
-        className={`w-full max-w-2xl max-h-[85vh] flex flex-col rounded-2xl border shadow-2xl p-4 ${
-          dark ? "bg-slate-900 border-slate-700 text-slate-100" : "bg-white border-slate-200 text-slate-900"
-        }`}
-        onMouseDown={(e) => e.stopPropagation()}
-      >
-        <div className="flex items-center justify-between gap-2 mb-3">
-          <div>
-            <h3 className="font-semibold text-sm">Cây thư mục môn học & bài học</h3>
-            <p className="text-[11px] opacity-65">
-              Kéo thả bài học hoặc thư mục vào nhau để phân cấp tùy ý (Môn học → Chương → Bài).
-            </p>
-          </div>
-          <div className="flex items-center gap-1.5 shrink-0">
-            <button
-              onClick={() => {
-                setCreatingIn("__root__");
-                setNewFolderName("");
-              }}
-              className={`px-2.5 py-1.5 rounded-lg border text-xs font-medium inline-flex items-center gap-1 ${
-                dark ? "border-slate-700 hover:bg-slate-800" : "border-slate-300 hover:bg-slate-100"
-              }`}
-            >
-              <FolderPlus size={13} /> Thư mục
-            </button>
-            <button
-              onClick={() => {
-                onClose();
-                onCreateSession(null);
-              }}
-              className="px-2.5 py-1.5 rounded-lg bg-blue-600 text-white text-xs font-medium inline-flex items-center gap-1 hover:bg-blue-700"
-            >
-              <FilePlus2 size={13} /> Bài mới
-            </button>
-            <button onClick={onClose} className="p-1 rounded hover:bg-slate-500/15">
-              <X size={16} />
-            </button>
-          </div>
-        </div>
-
-        <input
+    <Modal open={open} onClose={onClose} title="Bài học" maxWidthClass="max-w-2xl" footer={
+      <>
+        <Button onClick={() => { setCreatingIn("__root__"); setNewFolderName(""); }}>
+          <FolderPlus size={15} /> Thư mục
+        </Button>
+        <Button variant="primary" onClick={() => { onClose(); onCreateSession(null); }}>
+          <FilePlus2 size={15} /> Bài mới
+        </Button>
+      </>
+    }>
+        <Input
+          aria-label="Tìm bài học"
+          type="search"
           value={query}
           onChange={(e) => setQuery(e.target.value)}
           placeholder="Tìm nhanh bài học theo tên hoặc môn..."
-          className={`w-full px-3 py-1.5 rounded-lg border text-xs mb-3 outline-none ${
-            dark ? "bg-slate-800 border-slate-700" : "bg-slate-50 border-slate-300"
-          }`}
+          className="mb-3"
         />
 
         {creatingIn === "__root__" && (
-          <div className="flex items-center gap-2 mb-2.5 p-2 rounded-lg border border-blue-500/50 bg-blue-500/5">
-            <input
+          <div className="studio-preview-surface flex flex-wrap items-center gap-2 mb-2.5 p-2">
+            <Input
               autoFocus
               value={newFolderName}
               onChange={(e) => setNewFolderName(e.target.value)}
               onKeyDown={(e) => {
                 if (e.key === "Enter") submitNewFolder();
-                if (e.key === "Escape") setCreatingIn(null);
+                if (e.key === "Escape") {
+                  e.preventDefault();
+                  setCreatingIn(null);
+                }
               }}
               placeholder="Ví dụ: Vật lý 12, Giải tích 1, Chương 1..."
-              className={`flex-1 px-2.5 py-1 rounded border text-xs outline-none ${
-                dark ? "bg-slate-900 border-slate-600" : "bg-white border-slate-300"
-              }`}
+              aria-label="Tên thư mục"
+              className="basis-full sm:basis-0 sm:flex-1"
             />
             <div className="flex items-center gap-1">
               {FOLDER_COLORS.map((c) => (
@@ -454,10 +425,10 @@ export const FolderTreeModal: React.FC<FolderTreeModalProps> = ({
                 />
               ))}
             </div>
-            <button onClick={submitNewFolder} className="px-2.5 py-1 rounded bg-blue-600 text-white text-xs font-medium">
+            <button onClick={submitNewFolder} className="studio-button studio-primary studio-button-sm">
               Tạo
             </button>
-            <button onClick={() => setCreatingIn(null)} className="px-2 py-1 rounded border text-xs">
+            <button onClick={() => setCreatingIn(null)} className="studio-button studio-button-sm">
               Hủy
             </button>
           </div>
@@ -505,7 +476,6 @@ export const FolderTreeModal: React.FC<FolderTreeModalProps> = ({
             </>
           )}
         </div>
-      </div>
-    </div>
+    </Modal>
   );
 };

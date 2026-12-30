@@ -24,6 +24,15 @@ import {
 
 const PlotWidget = lazy(() => import("./widgets/PlotWidget").then((module) => ({ default: module.PlotWidget })));
 
+export interface ElementRenderStatusInfo {
+  elementId: string;
+  revision?: number;
+  sessionId?: string;
+  pageId?: string;
+  status: "rendering" | "rendered" | "visible" | "failed";
+  error?: string | null;
+}
+
 interface WhiteboardCanvasProps {
   elements: BoardElement[];
   viewport: Viewport;
@@ -58,6 +67,7 @@ interface WhiteboardCanvasProps {
   simCommands?: Record<string, Record<string, any>>;
   simStates?: Record<string, Record<string, any>>;
   onSimStateChange?: (simId: string, state: Record<string, any>) => void;
+  onElementRenderStatus?: (info: ElementRenderStatusInfo) => void;
 }
 
 interface DragItem {
@@ -88,12 +98,46 @@ interface ResizeState {
   minH: number;
 }
 
-const KatexBlock = React.memo<{ source: string }>(({ source }) => {
-  const html = useMemo(
-    () => katex.renderToString(source, { displayMode: true, throwOnError: false }),
-    [source]
-  );
-  return <div dangerouslySetInnerHTML={{ __html: html }} />;
+const MAX_EMITTED_ACK_KEYS = 1024;
+
+const KatexBlock = React.memo<{
+  source: string;
+  onRenderStatus?: (status: "rendered" | "failed", error?: string) => void;
+}>(({ source, onRenderStatus }) => {
+  const containerRef = useRef<HTMLDivElement>(null);
+  const rendered = useMemo(() => {
+    try {
+      return {
+        html: katex.renderToString(source, { displayMode: true, throwOnError: false }),
+        error: null as string | null,
+      };
+    } catch (err) {
+      return {
+        html: "",
+        error: err instanceof Error ? err.message : String(err),
+      };
+    }
+  }, [source]);
+
+  useEffect(() => {
+    if (!onRenderStatus) return;
+    if (rendered.error) {
+      onRenderStatus("failed", rendered.error);
+      return;
+    }
+    const errNode = containerRef.current?.querySelector(".katex-error");
+    if (errNode) {
+      const msg =
+        errNode.getAttribute("title")?.trim() ||
+        errNode.textContent?.trim() ||
+        "KaTeX render error";
+      onRenderStatus("failed", msg);
+      return;
+    }
+    onRenderStatus("rendered");
+  }, [rendered, onRenderStatus]);
+
+  return <div ref={containerRef} dangerouslySetInnerHTML={{ __html: rendered.html }} />;
 });
 
 interface InlineDraft {
@@ -137,6 +181,7 @@ export const WhiteboardCanvas: React.FC<WhiteboardCanvasProps> = ({
   simCommands,
   simStates,
   onSimStateChange,
+  onElementRenderStatus,
 }) => {
   const [draftPoints, setDraftPoints] = useState<number[][] | null>(null);
   const [draftShape, setDraftShape] = useState<{ x1: number; y1: number; x2: number; y2: number } | null>(null);
@@ -165,6 +210,73 @@ export const WhiteboardCanvas: React.FC<WhiteboardCanvasProps> = ({
   const dragItemsRef = useRef<DragState["items"]>([]);
   const onChangeViewportRef = useRef(onChangeViewport);
   onChangeViewportRef.current = onChangeViewport;
+  const onElementRenderStatusRef = useRef(onElementRenderStatus);
+  onElementRenderStatusRef.current = onElementRenderStatus;
+  const emittedRenderStatusRef = useRef<Set<string>>(new Set());
+
+  const reportRenderStatus = (
+    el: BoardElement,
+    status: "rendering" | "rendered" | "visible" | "failed",
+    error?: string | null
+  ) => {
+    const cb = onElementRenderStatusRef.current;
+    if (!cb || !el.id) return;
+    const rev = el.revision ?? 0;
+    const dedupKey = `${el.id}:${rev}:${status}`;
+    const seen = emittedRenderStatusRef.current;
+    if (seen.has(dedupKey)) return;
+    if (seen.size >= MAX_EMITTED_ACK_KEYS) {
+      const oldest = seen.values().next().value;
+      if (oldest !== undefined) seen.delete(oldest);
+    }
+    seen.add(dedupKey);
+    cb({
+      elementId: el.id,
+      revision: rev,
+      sessionId: el.sessionId,
+      pageId: el.pageId,
+      status,
+      error: error ?? null,
+    });
+  };
+
+  useEffect(() => {
+    const seen = emittedRenderStatusRef.current;
+    return () => {
+      seen.clear();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!onElementRenderStatusRef.current || elements.length === 0) return;
+    const raf = window.requestAnimationFrame(() => {
+      for (const el of elements) {
+        if (el.hidden || !el.id) continue;
+        if (
+          el.type === "stroke" ||
+          el.type === "highlight" ||
+          el.type === "arrow" ||
+          el.type === "shape" ||
+          el.type === "question_marker" ||
+          el.type === "step_group"
+        ) {
+          reportRenderStatus(el, "rendered");
+        } else if (el.type === "graph") {
+          reportRenderStatus(el, "rendering");
+          reportRenderStatus(el, "rendered");
+        } else if (el.type === "simulation") {
+          const nativeKey = hasNativeWidget(el.meta?.simKey, el.content);
+          if (nativeKey) {
+            reportRenderStatus(el, "rendering");
+            reportRenderStatus(el, "rendered");
+          } else {
+            reportRenderStatus(el, "rendering");
+          }
+        }
+      }
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, [elements]);
 
   // Native non-passive wheel listener with GPU-direct rAF zoom (zero React re-renders during scroll)
   useEffect(() => {
@@ -893,6 +1005,10 @@ export const WhiteboardCanvas: React.FC<WhiteboardCanvasProps> = ({
             alt={el.meta?.filename || "Tài liệu"}
             className="w-full h-full object-contain rounded shadow-sm bg-white pointer-events-none select-none"
             draggable={false}
+            onLoad={() => reportRenderStatus(el, "rendered")}
+            onError={() =>
+              reportRenderStatus(el, "failed", `Failed to load ${el.type}: ${el.meta?.filename || el.id}`)
+            }
           />
           {el.type === "image" && !el.locked && isSelected && (
             <div
@@ -918,7 +1034,10 @@ export const WhiteboardCanvas: React.FC<WhiteboardCanvasProps> = ({
           onDoubleClick={(e) => { e.stopPropagation(); onEditFormula(el); }}
           title={el.author === "agent" ? "Công thức của AI (nhấp đúp để sửa)" : "Nhấp đúp để sửa công thức"}
         >
-          <KatexBlock source={src} />
+          <KatexBlock
+            source={src}
+            onRenderStatus={(status, error) => reportRenderStatus(el, status, error)}
+          />
         </div>
       );
     }
@@ -965,7 +1084,11 @@ export const WhiteboardCanvas: React.FC<WhiteboardCanvasProps> = ({
               className="w-full min-w-[200px] p-1.5 rounded border border-blue-500 bg-white text-slate-900 text-sm outline-none shadow"
             />
           ) : (
-            <RichText text={el.content} compact />
+            <RichText
+              text={el.content}
+              compact
+              onRenderStatus={(status, error) => reportRenderStatus(el, status, error)}
+            />
           )}
           {!el.locked && isSelected && !isEditing && (
             <div
@@ -1025,7 +1148,11 @@ export const WhiteboardCanvas: React.FC<WhiteboardCanvasProps> = ({
               className="w-full h-20 bg-transparent outline-none resize-none text-slate-900"
             />
           ) : (
-            <RichText text={el.content} compact />
+            <RichText
+              text={el.content}
+              compact
+              onRenderStatus={(status, error) => reportRenderStatus(el, status, error)}
+            />
           )}
           {!el.locked && isSelected && (
             <div
@@ -1130,7 +1257,11 @@ export const WhiteboardCanvas: React.FC<WhiteboardCanvasProps> = ({
                       { type: "wb_sim_action", target: _target || el.meta?.simKey, params }, location.origin
                     );
                   }
+                  reportRenderStatus(el, "rendered");
                 }}
+                onError={() =>
+                  reportRenderStatus(el, "failed", `Failed to load simulation: ${el.meta?.title || el.id}`)
+                }
                 className={`w-full h-full border-0 ${dark ? "bg-slate-950" : "bg-white"}`}
                 sandbox="allow-scripts allow-same-origin"
               />
@@ -1153,7 +1284,7 @@ export const WhiteboardCanvas: React.FC<WhiteboardCanvasProps> = ({
       if (isExpanded) {
         return createPortal(
           <div
-            className="fixed inset-0 z-[100] bg-black/45 backdrop-blur-[2px] flex items-center justify-center p-5"
+            className={`studio-widget-overlay fixed inset-0 z-[100] bg-black/45 flex items-center justify-center p-3 ${dark ? "dark" : ""}`}
             onClick={() => setExpandedSimId(null)}
           >
             {card}

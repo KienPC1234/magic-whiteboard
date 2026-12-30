@@ -46,7 +46,7 @@ def create_app() -> FastAPI:
     db = WhiteboardDB()
     db.ensure_default_session()
     hub = ConnectionHub()
-    agent_mgr = AgentSessionManager(db, hub.broadcast)
+    agent_mgr = AgentSessionManager(db, hub.broadcast, hub=hub)
     ctx = AppContext(db=db, hub=hub, agent_mgr=agent_mgr)
 
     @asynccontextmanager

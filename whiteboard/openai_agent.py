@@ -21,10 +21,31 @@ from typing import Any
 
 import httpx
 
+from .agent import AgentState, AgentStateMachine
+from .agent.context_builder import (
+    build_context_block,
+    compute_board_revision,
+    detect_board_revision_change,
+)
+from .agent.render_wait import (
+    register_and_wait_for_render,
+    should_wait_for_render,
+)
+from .agent.streaming import (
+    DeltaFlusher,
+    SSEStreamAccumulator,
+    parse_sse_data_line,
+    turn_separator,
+)
+from .agent.student_interaction import (
+    VALID_RESUME_ACTIONS,
+    build_student_resume_payload,
+    format_pending_prompt_event,
+    format_prompt_resolved_event,
+    normalize_prompt_action,
+)
 from .agent_policy import (
     MUTATION_TOOLS,
-    READ_TOOLS,
-    STABLE_READ_TOOLS,
     TOOL_GROUPS,
     available_tools,
     history_messages,
@@ -63,12 +84,13 @@ from .models import (
     new_id,
     utc_now_iso,
 )
+from .pedagogy import TeachingContext, TeachingController, detect_teaching_mode
 from .registry import (
     find_simulation_entry,
     load_simulation_registry,
-    simulation_context_lines,
 )
 from .screenshot import render_elements_fallback_png
+from .tools import call_dedup_key, get_tool_spec, validate_tool_args
 
 BroadcastFn = Callable[[dict[str, Any]], Awaitable[None]]
 
@@ -108,11 +130,19 @@ class OpenAIPendingRequest:
 class OpenAICompatAgentSession:
     """Async streaming OpenAI-compatible agent loop with direct Whiteboard tool execution."""
 
-    def __init__(self, session_id: str, db: WhiteboardDB, broadcast: BroadcastFn) -> None:
+    def __init__(
+        self,
+        session_id: str,
+        db: WhiteboardDB,
+        broadcast: BroadcastFn,
+        hub: Any | None = None,
+    ) -> None:
         self.session_id = session_id
         self.db = db
         self.broadcast = broadcast
-        self.status: str = "IDLE"
+        self.hub = hub
+        self.state_machine = AgentStateMachine()
+        self.status: str = AgentState.IDLE.value
         self.status_message: str = "Sẵn sàng."
         self.active_request: OpenAIPendingRequest | None = None
         self.active_assistant_msg_id: str | None = None
@@ -126,6 +156,7 @@ class OpenAICompatAgentSession:
 
     def snapshot(self) -> dict[str, Any]:
         cfg = load_llm_config()
+        active_prompt = self.db.get_active_pending_prompt(self.session_id)
         return {
             "sessionId": self.session_id,
             "provider": "openai_compat",
@@ -137,8 +168,11 @@ class OpenAICompatAgentSession:
             "pid": None,
             "running": bool(resolve_api_key(cfg)),
             "status": self.status,
+            "state": self.state_machine.current_state.value,
             "statusMessage": self.status_message,
             "activeRequestId": self.active_request.request_id if self.active_request else None,
+            "activeRunId": self.state_machine.active_run_id,
+            "activePrompt": active_prompt,
             "queueLength": len(self.queue),
             "queuedRequests": [{"requestId": q.request_id, "prompt": q.raw_prompt[:120]} for q in list(self.queue)],
             "lastActivity": self.last_activity,
@@ -146,7 +180,24 @@ class OpenAICompatAgentSession:
             "currentTask": self.current_task,
         }
 
-    async def set_status(self, status: str, message: str | None = None, task: dict[str, Any] | None = None) -> None:
+    async def set_status(
+        self,
+        status: str,
+        message: str | None = None,
+        task: dict[str, Any] | None = None,
+        *,
+        run_id: str | None = None,
+        request_id: str | None = None,
+        force: bool = False,
+    ) -> bool:
+        applied = self.state_machine.transition(
+            status,
+            run_id=run_id,
+            request_id=request_id,
+            force=force,
+        )
+        if not applied:
+            return False
         self.status = status
         self.status_message = message or status
         self.last_activity = utc_now_iso()
@@ -155,6 +206,7 @@ class OpenAICompatAgentSession:
         elif status in ("IDLE", "READY", "COMPLETED", "CANCELLED"):
             self.current_task = None
         await self.broadcast({"type": "classroom_status", "agent": self.snapshot()})
+        return True
 
     async def ensure_started(self, resume: bool = True) -> bool:
         del resume
@@ -168,50 +220,7 @@ class OpenAICompatAgentSession:
         return True
 
     def _build_context_block(self, user_prompt: str, context: dict[str, Any]) -> str:
-        lines = [
-            "[NGỮ CẢNH LỚP HỌC HIỆN TẠI]",
-            f"- sessionId: {self.session_id}",
-        ]
-        if context.get("pageId"):
-            lines.append(f"- pageId: {context['pageId']}")
-        if context.get("lectureTitle"):
-            lines.append(f"- Bài giảng đang mở: {context['lectureTitle']}")
-        if context.get("currentStepId"):
-            lines.append(f"- Bước hiện tại: {context['currentStepId']}")
-        if context.get("selectedIds"):
-            lines.append(f"- Element IDs đang chọn: {', '.join(context['selectedIds'][:12])}")
-        if context.get("inlineBoard"):
-            lines.append("- Phản hồi hiện ngay cạnh vùng chọn. Trả lời gọn, dùng nội dung bên dưới trước khi đọc lại bảng.")
-            if context.get("selectedVisual") or (context.get("selectionBox") and not context.get("selectedIds")):
-                lines.append("- Dùng inspect_board_visual nếu cần đọc nét viết tay, ảnh hoặc phần tài liệu được khoanh.")
-            if context.get("actionType") == "solve_next":
-                lines.append("- Ghi bước giải tiếp bằng annotate_selection cạnh vùng chọn.")
-        for item in (context.get("selectedContent") or [])[:6]:
-            if isinstance(item, dict) and isinstance(item.get("text"), str):
-                lines.append(f"- Chữ trên bảng ({item.get('id', '')}): {item['text'][:240]}")
-        if context.get("mathSources"):
-            lines.append(f"- Công thức đang chọn: {' ; '.join(str(m)[:160] for m in context['mathSources'][:6])}")
-        if context.get("highlightedText"):
-            lines.append(f"- Đoạn Lecture Script đang bôi đen: \"{str(context['highlightedText'])[:350]}\"")
-        if context.get("questionId"):
-            lines.append(f"- questionId: {context['questionId']}")
-        if context.get("attachments"):
-            att_labels = [
-                str(a.get("path") or a.get("url") or a.get("filename") or "")
-                for a in context["attachments"]
-                if isinstance(a, dict)
-            ]
-            att_labels = [x for x in att_labels if x]
-            if att_labels:
-                lines.append(f"- Tệp đính kèm: {', '.join(att_labels[:6])}")
-        docs = self.db.list_documents(self.session_id)
-        if docs:
-            doc_desc = ", ".join(f"{d['filename']} ({d['pageCount']} trang)" for d in docs[:5])
-            lines.append(f"- Tài liệu PDF trong bài học (dùng `search_documents` để tra cứu): {doc_desc}")
-        lines.extend(simulation_context_lines(context))
-        lines.append("")
-        lines.append(f"[CÂU HỎI]\n{user_prompt}")
-        return "\n".join(lines)
+        return build_context_block(self.db, self.session_id, user_prompt, context)
 
     async def enqueue_message(
         self,
@@ -252,7 +261,9 @@ class OpenAICompatAgentSession:
             attachments=attachments or [],
         )
         self.queue.append(req)
-        if not self._runner or self._runner.done():
+        if self.status == "WAITING_FOR_STUDENT" or self.state_machine.current_state == AgentState.WAITING_FOR_STUDENT:
+            await self.broadcast({"type": "classroom_status", "agent": self.snapshot()})
+        elif not self._runner or self._runner.done():
             self._runner = asyncio.create_task(self._pump_queue())
         else:
             await self.set_status(self.status, f"Đã xếp hàng ({len(self.queue)} chờ)…")
@@ -260,14 +271,23 @@ class OpenAICompatAgentSession:
 
     async def _pump_queue(self) -> None:
         while self.queue:
+            if self.status == "WAITING_FOR_STUDENT" or self.state_machine.current_state == AgentState.WAITING_FOR_STUDENT:
+                break
             req = self.queue.popleft()
             await self._run_request(req)
+            if self.status == "WAITING_FOR_STUDENT" or self.state_machine.current_state == AgentState.WAITING_FOR_STUDENT:
+                break
 
     async def _run_request(self, req: OpenAIPendingRequest) -> None:
         cfg = load_llm_config()
         api_key = resolve_api_key(cfg)
         base_url = str(cfg.get("baseUrl") or "https://api.deepseek.com").rstrip("/")
         model = str(cfg.get("model") or "deepseek-flash")
+        run_id = new_id("run")
+
+        if self.status == "WAITING_FOR_STUDENT" or self.state_machine.current_state == AgentState.WAITING_FOR_STUDENT:
+            self.queue.appendleft(req)
+            return
 
         self.active_request = req
         self.active_text_buf = ""
@@ -280,6 +300,8 @@ class OpenAICompatAgentSession:
             context=req.context,
         )
         self.active_assistant_msg_id = assistant_msg["id"]
+        paused_for_student = False
+        paused_question = ""
         try:
             await self.broadcast({"type": "chat_message", "sessionId": self.session_id, "message": assistant_msg})
 
@@ -298,19 +320,35 @@ class OpenAICompatAgentSession:
                 self.last_error = err
                 self.active_request = None
                 self.active_assistant_msg_id = None
-                await self.set_status("ERROR", err)
+                await self.set_status("ERROR", err, run_id=run_id, request_id=req.request_id)
                 return
 
             max_steps = max(1, min(int(cfg.get("maxSteps") or 10), 20))
             started_at = time.monotonic()
-            await self.set_status("PROCESSING", f"Đang gọi {model}…")
+            await self.set_status("PROCESSING", f"Đang gọi {model}…", run_id=run_id, request_id=req.request_id)
 
             adaptive_tools = cfg.get("adaptiveTools", True) is not False
             tool_context = {**req.context, "_agentSupportsVision": bool(cfg.get("supportsVision"))}
             tool_groups = initial_tool_groups(req.raw_prompt, req.context)
             turns = self.db.get_chat_history_before(self.session_id, req.user_msg_id)
+            teaching_mode = detect_teaching_mode(
+                req.raw_prompt,
+                has_pending_prompt=bool(req.context.get("pendingPromptId")),
+                has_selection=bool(req.context.get("selectionBox") or req.context.get("selectedIds")),
+            )
+            teaching_ctrl = TeachingController()
+            teaching_ctx = TeachingContext(
+                mode=teaching_mode,
+                current_step=str(req.context.get("currentStepId") or ""),
+                relevant_element_ids=[str(x) for x in (req.context.get("selectedIds") or []) if x][:12],
+                pending_question=str(req.context.get("originalQuestion") or ""),
+                hint_level=int(req.context.get("hintLevel") or 0),
+                allow_full_solution=teaching_ctrl.is_explicit_full_solution_request(req.raw_prompt),
+            )
+            pedagogy_directive = teaching_ctrl.build_pedagogy_directive(teaching_ctx)
+            system_content = f"{SYSTEM_PROMPT}\n\n{pedagogy_directive}" if pedagogy_directive else SYSTEM_PROMPT
             messages: list[dict[str, Any]] = [
-                {"role": "system", "content": SYSTEM_PROMPT},
+                {"role": "system", "content": system_content},
                 *history_messages(turns),
                 {"role": "user", "content": req.full_prompt},
             ]
@@ -328,13 +366,34 @@ class OpenAICompatAgentSession:
             tool_budget = min(24, max_steps * 4)
             finish_next = False
             reason_for_final = ""
-            last_delta_at = 0.0
-            pending_delta = ""
+            flusher = DeltaFlusher(interval_seconds=0.075)
+            init_page_id = str(req.context.get("pageId") or "")
+            initial_board_rev = (
+                compute_board_revision(self.db.get_elements(init_page_id), page_id=init_page_id)
+                if init_page_id
+                else None
+            )
             transient_statuses = {429, 502, 503, 504}
             hit_step_limit = False
 
             async with httpx.AsyncClient(timeout=120.0) as client:
                 for step_idx in range(max_steps + 1):
+                    if step_idx > 0 and init_page_id and initial_board_rev is not None:
+                        current_board_rev = compute_board_revision(
+                            self.db.get_elements(init_page_id), page_id=init_page_id
+                        )
+                        drift = detect_board_revision_change(initial_board_rev, current_board_rev)
+                        if drift["changed"]:
+                            initial_board_rev = current_board_rev
+                            messages.append(
+                                {
+                                    "role": "system",
+                                    "content": (
+                                        f"Bảng trắng vừa được cập nhật (boardRevision: {current_board_rev}). "
+                                        "Hãy cân nhắc gọi get_board_state nếu cần xem thay đổi mới của học sinh."
+                                    ),
+                                }
+                            )
                     force_final = finish_next or step_idx == max_steps
                     round_tools = available_tools(TOOL_SCHEMAS, tool_groups, adaptive_tools)
                     offered = {tool["function"]["name"] for tool in round_tools}
@@ -360,18 +419,12 @@ class OpenAICompatAgentSession:
                         if effort in ("low", "medium", "high"):
                             payload["reasoning_effort"] = effort
 
-                    content_parts: list[str] = []
-                    reasoning_parts: list[str] = []
-                    tool_calls_map: dict[int, dict[str, str]] = {}
-                    finish_reason: str | None = None
+                    acc = SSEStreamAccumulator()
+                    round_has_content = False
 
                     for attempt in range(3):
-                        content_parts.clear()
-                        reasoning_parts.clear()
-                        tool_calls_map.clear()
-                        finish_reason = None
-                        stream_done = False
-                        emitted_before_error = False
+                        acc.reset()
+                        round_has_content = False
                         try:
                             async with client.stream("POST", endpoint, headers=headers, json=payload) as resp:
                                 if resp.status_code in transient_statuses and attempt < 2:
@@ -384,64 +437,44 @@ class OpenAICompatAgentSession:
                                     raise RuntimeError(f"API trả về HTTP {resp.status_code}: {body}")
 
                                 async for line in resp.aiter_lines():
-                                    if not line or not line.startswith("data:"):
-                                        continue
-                                    data_str = line[5:].strip()
-                                    if data_str == "[DONE]":
-                                        stream_done = True
+                                    is_done, chunk = parse_sse_data_line(line)
+                                    if is_done:
+                                        acc.stream_done = True
                                         break
-                                    try:
-                                        chunk = json.loads(data_str)
-                                    except json.JSONDecodeError:
+                                    if not chunk:
                                         continue
                                     choices = chunk.get("choices") or []
                                     if not choices:
                                         continue
-                                    choice0 = choices[0]
-                                    if choice0.get("finish_reason"):
-                                        finish_reason = str(choice0["finish_reason"])
-                                    delta = choice0.get("delta") or {}
+                                    c_tok, _r_tok, first_reasoning = acc.ingest_choice(choices[0])
+                                    if first_reasoning:
+                                        await self.set_status("PROCESSING", f"Đang suy luận ({model})…")
 
-                                    r_tok = delta.get("reasoning_content")
-                                    if r_tok:
-                                        reasoning_parts.append(r_tok)
-                                        if len(reasoning_parts) == 1:
-                                            await self.set_status("PROCESSING", f"Đang suy luận ({model})…")
-
-                                    c_tok = delta.get("content")
                                     if c_tok:
-                                        emitted_before_error = True
-                                        content_parts.append(c_tok)
+                                        if not round_has_content:
+                                            sep = turn_separator(self.active_text_buf, c_tok)
+                                            if sep:
+                                                self.active_text_buf += sep
+                                                flusher.push(sep)
+                                            if c_tok.strip():
+                                                round_has_content = True
                                         self.active_text_buf += c_tok
-                                        pending_delta += c_tok
+                                        flusher.push(c_tok)
                                         now = time.monotonic()
-                                        if now - last_delta_at >= 0.075:
+                                        if flusher.should_flush(now):
                                             await self.broadcast({
                                                 "type": "chat_delta",
                                                 "sessionId": self.session_id,
                                                 "messageId": assistant_msg["id"],
                                                 "requestId": req.request_id,
-                                                "delta": pending_delta,
+                                                "delta": flusher.take(now),
                                                 "content": self.active_text_buf,
                                             })
-                                            last_delta_at = now
-                                            pending_delta = ""
-
-                                    for tc in delta.get("tool_calls") or []:
-                                        idx = int(tc.get("index", 0))
-                                        entry = tool_calls_map.setdefault(idx, {"id": "", "name": "", "arguments": ""})
-                                        if tc.get("id"):
-                                            entry["id"] = tc["id"]
-                                        fn = tc.get("function") or {}
-                                        if fn.get("name"):
-                                            entry["name"] += fn["name"]
-                                        if fn.get("arguments"):
-                                            entry["arguments"] += fn["arguments"]
-                            if not stream_done and finish_reason is None:
+                            if not acc.stream_done and acc.finish_reason is None:
                                 raise httpx.RemoteProtocolError("Luồng phản hồi kết thúc trước khi hoàn tất.")
                             break
                         except httpx.TransportError:
-                            if emitted_before_error or attempt >= 2:
+                            if acc.emitted_before_error or attempt >= 2:
                                 raise
                             await self.set_status("PROCESSING", "Mất kết nối tạm thời, đang thử lại…")
                             await asyncio.sleep(0.8 * (2**attempt))
@@ -449,20 +482,21 @@ class OpenAICompatAgentSession:
                     if messages[-1]["role"] == "user" and isinstance(messages[-1]["content"], list):
                         messages[-1]["content"] = "[Ảnh bảng đã cung cấp ở lượt công cụ trước.]"
 
-                    if pending_delta:
+                    trailing_delta = flusher.drain()
+                    if trailing_delta:
                         await self.broadcast({
                             "type": "chat_delta",
                             "sessionId": self.session_id,
                             "messageId": assistant_msg["id"],
                             "requestId": req.request_id,
-                            "delta": pending_delta,
+                            "delta": trailing_delta,
                             "content": self.active_text_buf,
                         })
-                        pending_delta = ""
 
-                    if finish_reason == "length" and (force_final or not tool_calls_map):
+                    finish_reason = acc.finish_reason
+                    if finish_reason == "length" and (force_final or not acc.tool_calls_map):
                         raise RuntimeError("Model đã chạm giới hạn độ dài phản hồi.")
-                    if force_final or not tool_calls_map:
+                    if force_final or not acc.tool_calls_map:
                         if force_final:
                             hit_step_limit = True
                         break
@@ -470,13 +504,13 @@ class OpenAICompatAgentSession:
                     # Execute requested tool calls and continue agent loop
                     assistant_tool_msg: dict[str, Any] = {
                         "role": "assistant",
-                        "content": "".join(content_parts) or "",
+                        "content": acc.content_text or "",
                         "tool_calls": [],
                     }
-                    if reasoning_parts:
-                        assistant_tool_msg["reasoning_content"] = "".join(reasoning_parts)
+                    if acc.reasoning_parts:
+                        assistant_tool_msg["reasoning_content"] = acc.reasoning_text
 
-                    ordered_tcs = [tool_calls_map[k] for k in sorted(tool_calls_map)]
+                    ordered_tcs = acc.ordered_tool_calls()
                     for tc in ordered_tcs:
                         tc["id"] = tc["id"] or new_id("call")
                         tc_id = tc["id"]
@@ -491,10 +525,15 @@ class OpenAICompatAgentSession:
 
                     pending_vision_images: list[str] = []
                     actionable = False
-                    for tc in ordered_tcs:
+                    for tc_idx, tc in enumerate(ordered_tcs):
                         tc_name = tc["name"]
                         status_code = "RUNNING_PYTHON" if tc_name == "verify_math_python" else "WRITING"
-                        await self.set_status(status_code, f"Đang thực thi {tc_name} (bước {step_idx + 1}/{max_steps})…")
+                        await self.set_status(
+                            status_code,
+                            f"Đang thực thi {tc_name} (bước {step_idx + 1}/{max_steps})…",
+                            run_id=run_id,
+                            request_id=req.request_id,
+                        )
                         try:
                             if finish_reason == "length":
                                 raise ValueError("Lượt sinh lệnh bị cắt. Hãy thử từng lệnh ngắn hơn.")
@@ -505,11 +544,8 @@ class OpenAICompatAgentSession:
                             actionable = True
                             result = {"ok": False, "error": f"Chưa thực thi {tc_name}: {exc}"}
                         else:
-                            signature = (
-                                tc_name,
-                                json.dumps(args, sort_keys=True, ensure_ascii=False, separators=(",", ":")),
-                                state_revision if tc_name in READ_TOOLS and tc_name not in STABLE_READ_TOOLS else 0,
-                            )
+                            spec = get_tool_spec(tc_name)
+                            dedup_key = call_dedup_key(tc_name, args, state_revision)
                             if tc_name not in offered:
                                 result = {"ok": False, "error": "Công cụ chưa được mở trong lượt này. Gọi load_tools nếu cần."}
                                 actionable = True
@@ -524,30 +560,74 @@ class OpenAICompatAgentSession:
                                     tool_groups.add(group)
                                     result = {"ok": True, "tools": TOOL_GROUPS[group]}
                                     actionable = True
-                            elif signature in completed_calls:
-                                result = {"ok": True, "note": "Lệnh đã thành công, dùng kết quả trước đó.",
-                                          "previousToolCallId": completed_calls[signature]}
+                            elif dedup_key is not None and dedup_key in completed_calls:
+                                result = {
+                                    "ok": True,
+                                    "note": "Lệnh đã thành công, dùng kết quả trước đó.",
+                                    "previousToolCallId": completed_calls[dedup_key],
+                                }
                             elif executed_tools >= tool_budget:
                                 result = {"ok": False, "error": "Đã đạt giới hạn số lệnh công cụ cho câu hỏi này."}
                             else:
-                                executed_tools += 1
-                                actionable = True
-                                result = await self._execute_tool(tc_name, args, tool_context)
-                                if result.get("ok", "error" not in result):
-                                    completed_calls[signature] = tc["id"]
-                                    if tc_name in MUTATION_TOOLS:
-                                        state_revision += 1
-                                if tc_name == "answer_question" and result.get("ok") and args.get("questionId"):
-                                    answered_qids.add(str(args["questionId"]))
-                                if result.get("_visionImageDataUrl"):
-                                    img_url = result.pop("_visionImageDataUrl")
-                                    if cfg.get("supportsVision"):
-                                        pending_vision_images.append(img_url)
+                                valid, validation_err = validate_tool_args(tc_name, args)
+                                if not valid:
+                                    result = {"ok": False, "error": validation_err}
+                                    actionable = True
+                                else:
+                                    executed_tools += 1
+                                    actionable = True
+                                    exec_context = dict(tool_context)
+                                    exec_context["_run_id"] = run_id
+                                    if spec is not None and spec.pauses_execution:
+                                        skipped_tools = [
+                                            {"id": s["id"], "name": s["name"]}
+                                            for s in ordered_tcs[tc_idx + 1 :]
+                                        ]
+                                        exec_context["_request_id"] = req.request_id
+                                        exec_context["_tool_call_id"] = tc["id"]
+                                        exec_context["_skipped_tools"] = skipped_tools
+                                        exec_context["_messages_tail"] = messages[-6:]
+                                    result = await self._execute_tool(tc_name, args, exec_context)
+                                    if result.get("ok", "error" not in result):
+                                        if dedup_key is not None:
+                                            completed_calls[dedup_key] = tc["id"]
+                                        if tc_name in MUTATION_TOOLS:
+                                            state_revision += 1
+                                            if init_page_id:
+                                                initial_board_rev = compute_board_revision(
+                                                    self.db.get_elements(init_page_id), page_id=init_page_id
+                                                )
+                                    if tc_name == "answer_question" and result.get("ok") and args.get("questionId"):
+                                        answered_qids.add(str(args["questionId"]))
+                                    if result.get("_visionImageDataUrl"):
+                                        img_url = result.pop("_visionImageDataUrl")
+                                        if cfg.get("supportsVision"):
+                                            pending_vision_images.append(img_url)
                         messages.append({
                             "role": "tool",
                             "tool_call_id": tc["id"],
                             "content": json.dumps(result, ensure_ascii=False, separators=(",", ":")),
                         })
+                        if (
+                            result.get("ok")
+                            and get_tool_spec(tc_name) is not None
+                            and get_tool_spec(tc_name).pauses_execution
+                        ):
+                            paused_for_student = True
+                            paused_question = str(result.get("question") or args.get("question") or "").strip()
+                            for skipped_tc in ordered_tcs[tc_idx + 1 :]:
+                                messages.append({
+                                    "role": "tool",
+                                    "tool_call_id": skipped_tc["id"],
+                                    "content": json.dumps(
+                                        {"ok": False, "skipped": True, "reason": "paused_for_student"},
+                                        ensure_ascii=False,
+                                        separators=(",", ":"),
+                                    ),
+                                })
+                            break
+                    if paused_for_student:
+                        break
                     if not actionable or executed_tools >= tool_budget:
                         finish_next = True
                         reason_for_final = "Đã tới giới hạn lệnh hoặc chỉ còn thao tác lặp lại."
@@ -561,6 +641,27 @@ class OpenAICompatAgentSession:
                     await self._glide_pointer(0, 0, "", page_id="", visible=False, pause=0.0)
 
             dur = round(time.monotonic() - started_at, 2)
+            if paused_for_student:
+                final_text = self.active_text_buf.strip() or paused_question or "Đang chờ câu trả lời của bạn."
+                row = self.db.update_chat_message(
+                    assistant_msg["id"],
+                    content=final_text,
+                    status="completed",
+                    duration_seconds=dur,
+                )
+                await self.broadcast(
+                    {
+                        "type": "chat_done",
+                        "sessionId": self.session_id,
+                        "message": row,
+                        "requestId": req.request_id,
+                        "status": "WAITING_FOR_STUDENT",
+                        "durationSeconds": dur,
+                    }
+                )
+                self.last_error = None
+                return
+
             final_text = self.active_text_buf.strip()
             if not final_text and hit_step_limit:
                 final_text = "Đã đạt giới hạn bước gọi công cụ. Bạn hãy kiểm tra kết quả đã cập nhật trên bảng."
@@ -584,7 +685,7 @@ class OpenAICompatAgentSession:
             if req_qid and req_qid not in answered_qids and final_text:
                 await self._answer_question(req_qid, final_text)
             self.last_error = None
-            await self.set_status("IDLE", "Sẵn sàng.")
+            await self.set_status("IDLE", "Sẵn sàng.", run_id=run_id, request_id=req.request_id)
         except asyncio.CancelledError:
             self.db.update_chat_message(assistant_msg["id"], status="cancelled", content=self.active_text_buf)
             await self.broadcast(
@@ -595,7 +696,7 @@ class OpenAICompatAgentSession:
                     "requestId": req.request_id,
                 }
             )
-            await self.set_status("CANCELLED", "Đã hủy tác vụ.")
+            await self.set_status("CANCELLED", "Đã hủy tác vụ.", run_id=run_id, request_id=req.request_id, force=True)
             raise
         except Exception as exc:  # noqa: BLE001 - Top-level request boundary surfaces failure to chat UI
             err_msg = str(exc)
@@ -615,7 +716,7 @@ class OpenAICompatAgentSession:
                     "error": err_msg,
                 }
             )
-            await self.set_status("ERROR", err_msg[:180])
+            await self.set_status("ERROR", err_msg[:180], run_id=run_id, request_id=req.request_id)
         finally:
             self.active_request = None
             self.active_assistant_msg_id = None
@@ -731,8 +832,13 @@ class OpenAICompatAgentSession:
                     style=ElementStyle(strokeColor=stroke, fillColor=fill, strokeWidth=2.0, fontSize=fsize),
                 )
                 saved = self.db.add_element(self.session_id, pid, el)
-                await self.broadcast({"type": "element_added", "element": saved.model_dump()})
-                return {"ok": True, "elementId": saved.id, "x": px, "y": py}
+                ack = await self._broadcast_element_and_wait(
+                    "element_added",
+                    saved,
+                    tool_name=name,
+                    context=context,
+                )
+                return {"ok": True, "elementId": saved.id, "x": px, "y": py, **ack}
 
             if name == "annotate_selection":
                 existing = self.db.get_elements(pid)
@@ -1013,8 +1119,14 @@ class OpenAICompatAgentSession:
                     style=ElementStyle(strokeColor="#2563eb", fillColor="#ffffff", strokeWidth=1.5),
                 )
                 saved = self.db.add_element(self.session_id, pid, el)
-                await self.broadcast({"type": "element_added", "element": saved.model_dump()})
-                return {"ok": True, "elementId": saved.id, "simKey": entry.get("id"), "renderer": renderer}
+                ack = await self._broadcast_element_and_wait(
+                    "element_added",
+                    saved,
+                    tool_name=name,
+                    context=context,
+                    timeout=2.5,
+                )
+                return {"ok": True, "elementId": saved.id, "simKey": entry.get("id"), "renderer": renderer, **ack}
 
             if name == "set_simulation_params":
                 element_id = str(args.get("elementId") or "")
@@ -1199,8 +1311,13 @@ class OpenAICompatAgentSession:
                     ),
                 )
                 saved = self.db.add_element(self.session_id, pid, el)
-                await self.broadcast({"type": "element_added", "element": saved.model_dump()})
-                return {"ok": True, "elementId": saved.id, "x": px, "y": py}
+                ack = await self._broadcast_element_and_wait(
+                    "element_added",
+                    saved,
+                    tool_name=name,
+                    context=context,
+                )
+                return {"ok": True, "elementId": saved.id, "x": px, "y": py, **ack}
 
             if name == "highlight_region":
                 hx, hy = float(args["x"]), float(args["y"])
@@ -1371,17 +1488,45 @@ class OpenAICompatAgentSession:
                     return {"ok": False, "error": "question must not be empty."}
                 hint = str(args.get("hint") or "").strip()
                 focus_ids = [str(x) for x in (args.get("focusElementIds") or []) if x]
-                await self.set_status("WAITING_FOR_STUDENT", question)
-                await self.broadcast({
-                    "type": "student_prompt",
-                    "sessionId": self.session_id,
-                    "pageId": pid,
-                    "question": question,
-                    "hint": hint,
-                    "focusElementIds": focus_ids,
-                })
+                run_id = str(context.get("_run_id") or new_id("run"))
+                req_id = str(
+                    context.get("_request_id")
+                    or (self.active_request.request_id if self.active_request else new_id("req"))
+                )
+                prompt_id = new_id("prm")
+                prompt_ctx = {
+                    "messages_tail": context.get("_messages_tail") or [],
+                    "tool_call_id": context.get("_tool_call_id") or "",
+                    "skipped_tools": context.get("_skipped_tools") or [],
+                }
+                self.db.create_pending_prompt(
+                    session_id=self.session_id,
+                    page_id=pid,
+                    request_id=req_id,
+                    run_id=run_id,
+                    question=question,
+                    hint=hint,
+                    focus_element_ids=focus_ids,
+                    context=prompt_ctx,
+                    prompt_id=prompt_id,
+                )
+                await self.set_status("WAITING_FOR_STUDENT", question, run_id=run_id, request_id=req_id)
+                await self.broadcast(
+                    format_pending_prompt_event(
+                        prompt_id=prompt_id,
+                        session_id=self.session_id,
+                        page_id=pid,
+                        request_id=req_id,
+                        run_id=run_id,
+                        question=question,
+                        hint=hint,
+                        focus_element_ids=focus_ids,
+                    )
+                )
                 return {
                     "ok": True,
+                    "promptId": prompt_id,
+                    "question": question,
                     "status": "WAITING_FOR_STUDENT",
                     "instruction": "Pause here and wait for the student's reply or board edit before solving further.",
                 }
@@ -1409,7 +1554,144 @@ class OpenAICompatAgentSession:
         await self.broadcast({"type": "question_updated", "question": question.model_dump()})
         return {"ok": True, "questionId": question.id}
 
+    async def respond_to_prompt(
+        self,
+        prompt_id: str,
+        *,
+        action: str = "answer",
+        response: str = "",
+        context: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        norm_action = normalize_prompt_action(action)
+        clean_response = str(response or "").strip()
+
+        if norm_action == "hint":
+            prompt = self.db.get_pending_prompt(prompt_id)
+            if not prompt or prompt["sessionId"] != self.session_id or prompt["status"] != "waiting":
+                return {"ok": False, "ignored": True, "reason": "prompt_not_active"}
+            return {"ok": True, "action": "hint", "hint": prompt.get("hint", ""), "prompt": prompt}
+
+        if norm_action == "cancel":
+            resolved = self.db.resolve_pending_prompt(
+                prompt_id,
+                "cancelled",
+                clean_response or None,
+                session_id=self.session_id,
+            )
+            if resolved is None:
+                return {"ok": False, "ignored": True, "reason": "prompt_not_active"}
+            await self.broadcast(
+                format_prompt_resolved_event(
+                    prompt_id=prompt_id,
+                    session_id=self.session_id,
+                    resolved=resolved,
+                    status="cancelled",
+                    action="cancel",
+                )
+            )
+            await self.set_status("CANCELLED", "Đã hủy câu hỏi đang chờ.", force=True)
+            await self.set_status("IDLE", "Sẵn sàng.", force=True)
+            return {"ok": True, "action": "cancel", "prompt": resolved, "agent": self.snapshot()}
+
+        if norm_action not in VALID_RESUME_ACTIONS:
+            return {"ok": False, "error": f"Unknown prompt action: {norm_action}"}
+
+        new_status = "skipped" if norm_action == "skip" else "answered"
+        resolved = self.db.resolve_pending_prompt(
+            prompt_id,
+            new_status,
+            clean_response or None,
+            session_id=self.session_id,
+        )
+        if resolved is None:
+            return {"ok": False, "ignored": True, "reason": "prompt_not_active"}
+
+        await self.broadcast(
+            format_prompt_resolved_event(
+                prompt_id=prompt_id,
+                session_id=self.session_id,
+                resolved=resolved,
+                status=new_status,
+                action=norm_action,
+                student_response=clean_response,
+            )
+        )
+
+        cont_req_id = new_id("req")
+        await self.set_status("EVALUATING_RESPONSE", "Đang đánh giá câu trả lời của học sinh…", force=True)
+        # Bind continuation request id so the upcoming _run_request passes stale-request checks cleanly.
+        self.state_machine.bind_run(run_id=None, request_id=cont_req_id)
+
+        cont_prompt, cont_ctx = build_student_resume_payload(resolved, norm_action, clean_response, context)
+        enqueued = await self.enqueue_message(cont_prompt, request_id=cont_req_id, context=cont_ctx)
+        return {
+            "ok": True,
+            "action": norm_action,
+            "prompt": resolved,
+            "continuationRequestId": enqueued["requestId"],
+            "agent": self.snapshot(),
+        }
+
+    async def _broadcast_element_and_wait(
+        self,
+        event_type: str,
+        saved: Any,
+        *,
+        tool_name: str,
+        context: dict[str, Any],
+        timeout: float = 1.5,
+    ) -> dict[str, Any]:
+        message = {"type": event_type, "element": saved.model_dump()}
+        if self.hub is None or not should_wait_for_render(tool_name, getattr(saved, "type", None)):
+            await self.broadcast(message)
+            return {}
+        if getattr(self.hub, "client_count", 0) <= 0:
+            await self.broadcast(message)
+            return {"persisted": True, "rendered": False, "renderStatus": "skipped", "renderReason": "no_clients"}
+        ack = await register_and_wait_for_render(
+            self.hub,
+            saved.id,
+            broadcast_fn=lambda: self.broadcast(message),
+            expected_revision=getattr(saved, "revision", None),
+            session_id=getattr(saved, "sessionId", self.session_id),
+            page_id=getattr(saved, "pageId", None),
+            run_id=context.get("_run_id"),
+            timeout=timeout,
+            persisted=True,
+        )
+        out: dict[str, Any] = {
+            "persisted": True,
+            "rendered": bool(ack.get("rendered")),
+            "renderStatus": ack.get("renderStatus") or ack.get("status"),
+        }
+        if ack.get("renderError"):
+            out["renderError"] = ack["renderError"]
+        if ack.get("reason"):
+            out["renderReason"] = ack["reason"]
+        return out
+
     async def cancel_active(self) -> dict[str, Any]:
+        active_run_id = self.state_machine.active_run_id
+        if self.hub is not None and active_run_id and hasattr(self.hub, "cancel_waiters_for_run"):
+            self.hub.cancel_waiters_for_run(active_run_id, reason="run_cancelled")
+        active_prompt = self.db.get_active_pending_prompt(self.session_id)
+        cancelled_prompt: dict[str, Any] | None = None
+        if active_prompt:
+            cancelled_prompt = self.db.resolve_pending_prompt(
+                active_prompt["id"],
+                "cancelled",
+                session_id=self.session_id,
+            )
+            if cancelled_prompt:
+                await self.broadcast(
+                    format_prompt_resolved_event(
+                        prompt_id=cancelled_prompt["id"],
+                        session_id=self.session_id,
+                        resolved=cancelled_prompt,
+                        status="cancelled",
+                        action="cancel",
+                    )
+                )
         pending = list(self.queue)
         self.queue.clear()
         running = self._runner and not self._runner.done()
@@ -1424,8 +1706,8 @@ class OpenAICompatAgentSession:
             await self.broadcast({
                 "type": "chat_cancelled", "sessionId": self.session_id, "messageId": request.user_msg_id
             })
-        if running or pending:
-            await self.set_status("CANCELLED", "Đã hủy tác vụ.")
+        if running or pending or cancelled_prompt is not None:
+            await self.set_status("CANCELLED", "Đã hủy tác vụ.", force=True)
             return {"ok": True, "agent": self.snapshot()}
         return {"ok": False, "message": "Không có tác vụ đang chạy."}
 

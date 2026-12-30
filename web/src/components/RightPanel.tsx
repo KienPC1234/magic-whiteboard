@@ -212,9 +212,9 @@ export const RightPanel: React.FC<RightPanelProps> = ({
               <button
                 type="button"
                 onClick={onOpenImport}
-                className="w-full py-2 rounded-lg border border-dashed border-blue-500 text-blue-600 font-medium hover:bg-blue-500/10"
+                className="studio-button w-full"
               >
-                + Nhập PDF hoặc Ảnh (PNG/JPG/WEBP)
+                Nhập PDF hoặc ảnh
               </button>
 
               {documents.length > 0 && (

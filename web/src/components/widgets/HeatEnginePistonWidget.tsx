@@ -213,9 +213,6 @@ export const HeatEnginePistonWidget: React.FC<HeatEnginePistonWidgetProps> = ({
   };
 
   const cardCls = dark ? "bg-slate-900 border-slate-700 text-slate-100" : "bg-slate-50 border-slate-200 text-slate-900";
-  const btnCls = dark
-    ? "bg-slate-800 border-slate-700 text-slate-200 hover:bg-slate-700"
-    : "bg-white border-slate-300 text-slate-700 hover:bg-slate-100";
 
   return (
     <div className={`w-full h-full overflow-auto p-3 grid grid-cols-1 md:grid-cols-12 gap-3 text-xs ${dark ? "bg-slate-950 text-slate-100" : "bg-white text-slate-900"}`}>
@@ -227,19 +224,19 @@ export const HeatEnginePistonWidget: React.FC<HeatEnginePistonWidgetProps> = ({
         <div className="flex flex-wrap gap-1.5">
           <button
             onClick={() => { setMode("heat"); simRef.current.mode = "heat"; emit(simRef.current.T, "heat"); }}
-            className="px-2.5 py-1.5 rounded-lg border border-red-500/60 bg-red-500/15 text-red-600 dark:text-red-300 font-semibold hover:bg-red-500/25"
+            className="studio-button studio-button-sm" aria-pressed={mode === "heat"}
           >
             Cấp nhiệt (+Q)
           </button>
           <button
             onClick={() => { setMode("hold"); simRef.current.mode = "hold"; emit(simRef.current.T, "hold"); }}
-            className={`px-2.5 py-1.5 rounded-lg border font-medium ${btnCls}`}
+            className="studio-button studio-button-sm" aria-pressed={mode === "hold"}
           >
             Giữ nhiệt
           </button>
           <button
             onClick={() => { setMode("cool"); simRef.current.mode = "cool"; emit(simRef.current.T, "cool"); }}
-            className="px-2.5 py-1.5 rounded-lg border border-blue-500/60 bg-blue-500/15 text-blue-600 dark:text-blue-300 font-semibold hover:bg-blue-500/25"
+            className="studio-button studio-button-sm" aria-pressed={mode === "cool"}
           >
             Làm lạnh (−Q)
           </button>
@@ -270,7 +267,7 @@ export const HeatEnginePistonWidget: React.FC<HeatEnginePistonWidgetProps> = ({
             <label className="inline-flex items-center gap-1"><input type="checkbox" checked={showForce} onChange={(e) => setShowForce(e.target.checked)} /> Vector lực</label>
           </div>
           <div className="flex gap-1.5 pt-1">
-            <button onClick={() => { setPlaying((v) => !v); emit(simRef.current.T, mode, speed, !playing); }} className="px-3 py-1 rounded-md bg-blue-600 text-white font-medium hover:bg-blue-700">
+            <button onClick={() => { setPlaying((v) => !v); emit(simRef.current.T, mode, speed, !playing); }} className="studio-button studio-button-sm studio-primary">
               {playing ? "Tạm dừng" : "Chạy tiếp"}
             </button>
             <button
@@ -279,7 +276,7 @@ export const HeatEnginePistonWidget: React.FC<HeatEnginePistonWidgetProps> = ({
                 simRef.current.T = 350; simRef.current.mode = "hold"; simRef.current.particles = makeParticles();
                 emit(350, "hold", 1.0, playing);
               }}
-              className={`px-3 py-1 rounded-md border font-medium ${btnCls}`}
+              className="studio-button studio-button-sm"
             >
               Đặt lại
             </button>
