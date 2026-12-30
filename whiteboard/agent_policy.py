@@ -9,6 +9,7 @@ from typing import Any
 TOOL_GROUPS = {
     "board": (
         "get_board_state", "get_selection", "get_pending_questions", "inspect_board_visual",
+        "list_documents", "search_documents",
         "annotate_selection", "add_formula", "add_text", "add_sticky", "add_arrow", "add_shape",
         "update_element", "delete_element", "undo_agent_action", "highlight_region", "focus_region",
         "move_pointer", "list_pages", "create_page", "answer_question",
@@ -16,7 +17,7 @@ TOOL_GROUPS = {
     "lecture": ("get_lecture_state", "create_lecture", "add_lecture_step", "add_lecture_explanation", "link_lecture_elements"),
     "simulation": ("get_simulation_catalog", "add_simulation", "set_simulation_params", "add_plot"),
     "compute": ("verify_math_python",),
-    "study": ("create_exercise", "record_mastery"),
+    "study": ("create_exercise", "record_mastery", "ask_student"),
     "memory": ("memory_get", "memory_update"),
     "skills": ("list_skills", "read_skill"),
 }
@@ -35,7 +36,7 @@ LOAD_TOOLS = {
 }
 
 INTENTS = {
-    "board": r"\b(bang|board|khoanh|vung chon|chon doi tuong|anh|pdf|giu nguyen net|viet len|ghi chu|so do|highlight|annotate)\b",
+    "board": r"\b(bang|board|khoanh|vung chon|chon doi tuong|anh|pdf|sgk|sach|tai lieu|giu nguyen net|viet len|ghi chu|so do|highlight|annotate)\b",
     "lecture": r"\b(bai giang|bai moi|giang bai|giang ve|lecture|buoi hoc|tiep tuc buoc)\b",
     "simulation": r"\b(mo phong|thi nghiem ao|do thi|truc quan|simulation|matter|mafs|plot|graph|visualize)\b",
     "compute": r"\b(tinh|giai|kiem chung|kiem tra|chung minh|dao ham|tich phan|xac suat|don vi|thuat toan|sympy|compute|verify|solve)\b",
@@ -46,6 +47,7 @@ INTENTS = {
 
 READ_TOOLS = frozenset({
     "get_board_state", "get_selection", "get_pending_questions", "inspect_board_visual",
+    "list_documents", "search_documents",
     "get_lecture_state", "get_simulation_catalog", "list_pages", "list_skills", "read_skill", "memory_get",
 })
 STABLE_READ_TOOLS = frozenset({"get_simulation_catalog", "list_skills", "read_skill", "verify_math_python"})

@@ -39,11 +39,76 @@ def parse_color_rgba(color: str) -> tuple[tuple[float, float, float], float]:
         return ((0.06, 0.09, 0.16), 1.0)
 
 
+def pick_unicode_font_path() -> str | None:
+    candidates = [
+        Path("C:/Windows/Fonts/segoeui.ttf"),
+        Path("C:/Windows/Fonts/arial.ttf"),
+        Path("C:/Windows/Fonts/tahoma.ttf"),
+        Path("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"),
+        Path("/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf"),
+        Path("/System/Library/Fonts/Supplemental/Arial Unicode.ttf"),
+    ]
+    for path in candidates:
+        if path.is_file():
+            return str(path)
+    return None
+
+
 def hex_to_rgb01(color: str) -> tuple[float, float, float]:
     return parse_color_rgba(color)[0]
 
 
-def import_pdf_to_images(pdf_bytes: bytes, filename: str, dpi: int = 150) -> dict[str, Any]:
+def parse_page_range(spec: str | None, total_pages: int, max_pages: int = 20) -> tuple[list[int], bool]:
+    """Parse a 1-indexed page range string (e.g. '1-5,8,10-12') into 0-indexed page indices.
+
+    Returns (indices, truncated). Caps the number of rasterized pages to `max_pages`.
+    """
+    if total_pages <= 0:
+        return [], False
+    cap = max(1, min(max_pages, 50))
+    if not spec or not spec.strip():
+        indices = list(range(min(total_pages, cap)))
+        return indices, total_pages > cap
+
+    chosen: set[int] = set()
+    for part in spec.split(","):
+        token = part.strip()
+        if not token:
+            continue
+        if "-" in token:
+            left, right = token.split("-", 1)
+            try:
+                start = max(1, int(left.strip()))
+                end = min(total_pages, int(right.strip()))
+            except ValueError:
+                continue
+            if start <= end:
+                chosen.update(range(start - 1, end))
+        else:
+            try:
+                num = int(token)
+            except ValueError:
+                continue
+            if 1 <= num <= total_pages:
+                chosen.add(num - 1)
+
+    if not chosen:
+        indices = list(range(min(total_pages, cap)))
+        return indices, total_pages > cap
+
+    ordered = sorted(chosen)
+    truncated = len(ordered) > cap
+    return ordered[:cap], truncated
+
+
+def import_pdf_to_images(
+    pdf_bytes: bytes,
+    filename: str,
+    dpi: int = 150,
+    *,
+    page_range: str | None = None,
+    max_pages: int = 20,
+) -> dict[str, Any]:
     doc_id = new_id("doc")
     doc_dir = UPLOADS_DIR / doc_id
     doc_dir.mkdir(parents=True, exist_ok=True)
@@ -52,17 +117,23 @@ def import_pdf_to_images(pdf_bytes: bytes, filename: str, dpi: int = 150) -> dic
     pdf_path.write_bytes(pdf_bytes)
 
     pdf = pymupdf.open(str(pdf_path))
+    total_pages = len(pdf)
+    selected_indices, truncated = parse_page_range(page_range, total_pages, max_pages=max_pages)
+    selected_set = set(selected_indices)
     pages_meta: list[dict[str, Any]] = []
     texts: list[str] = []
     scale = dpi / 72.0
 
-    for idx in range(len(pdf)):
+    for idx in range(total_pages):
         page = pdf[idx]
+        # Extract text from all pages so textbook search works across the entire PDF.
+        texts.append(page.get_text("text"))
+        if idx not in selected_set:
+            continue
         pix = page.get_pixmap(matrix=pymupdf.Matrix(scale, scale), alpha=False)
         img_name = f"page_{idx + 1}.png"
         img_path = doc_dir / img_name
         pix.save(str(img_path))
-        texts.append(page.get_text("text"))
         pages_meta.append(
             {
                 "pageNumber": idx + 1,
@@ -79,7 +150,9 @@ def import_pdf_to_images(pdf_bytes: bytes, filename: str, dpi: int = 150) -> dic
         "docId": doc_id,
         "filename": safe_name,
         "storedPath": str(pdf_path),
-        "pageCount": len(pages_meta),
+        "pageCount": total_pages,
+        "importedPages": len(pages_meta),
+        "truncated": truncated,
         "pages": pages_meta,
         "extractedText": texts,
     }
@@ -96,6 +169,10 @@ def export_page_annotations_to_pdf(
 
     out_doc = pymupdf.open()
     src_doc = pymupdf.open(source_pdf_path) if (source_pdf_path and Path(source_pdf_path).exists()) else None
+    unicode_font_path = pick_unicode_font_path()
+    text_font_kwargs: dict[str, object] = {}
+    if unicode_font_path:
+        text_font_kwargs = {"fontname": "vi_unicode", "fontfile": unicode_font_path}
 
     for doc_page_idx, elements in page_elements_list:
         pdf_bg = next((e for e in elements if e.type == "pdf_page"), None)
@@ -170,12 +247,12 @@ def export_page_annotations_to_pdf(
                 )
                 shape.commit()
                 if el.content:
-                    page.insert_textbox(rect, el.content, fontsize=max(8, el.style.fontSize * sx), color=(0.06, 0.09, 0.16))
+                    page.insert_textbox(rect, el.content, fontsize=max(8, el.style.fontSize * sx), color=(0.06, 0.09, 0.16), **text_font_kwargs)
             elif el.type in ("text", "formula", "question_marker"):
                 txt = el.mathSource or el.content
                 if txt:
                     rect = pymupdf.Rect(tx(el.x), ty(el.y), tx(el.x + max(el.width, 160)), ty(el.y + max(el.height, 40)))
-                    page.insert_textbox(rect, txt, fontsize=max(8, el.style.fontSize * sx), color=color)
+                    page.insert_textbox(rect, txt, fontsize=max(8, el.style.fontSize * sx), color=color, **text_font_kwargs)
 
     out_doc.save(str(out_path))
     out_doc.close()

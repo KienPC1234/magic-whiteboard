@@ -8,8 +8,8 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
 from ..context import AppContext
+from ..llm_config import load_llm_config, mask_llm_config, save_llm_config
 from ..models import BBox
-from ..openai_agent import load_llm_config, mask_llm_config, save_llm_config
 
 
 class ChatRequest(BaseModel):

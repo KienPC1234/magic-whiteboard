@@ -68,6 +68,8 @@ interface NewSessionOptions {
   autoTeach: boolean;
   level: string;
   goal: string;
+  attachmentFile?: File | null;
+  pageRange?: string;
 }
 
 interface NewSessionModalProps {
@@ -83,15 +85,26 @@ export const NewSessionModal: React.FC<NewSessionModalProps> = ({ open, dark, on
   const [level, setLevel] = useState("Tiêu chuẩn (trực giác + ví dụ + bài tập)");
   const [goal, setGoal] = useState("");
   const [autoTeach, setAutoTeach] = useState(true);
+  const [attachmentFile, setAttachmentFile] = useState<File | null>(null);
+  const [pageRange, setPageRange] = useState("");
   if (!open) return null;
   const inputCls = `w-full px-2.5 py-1.5 rounded-lg border outline-none ${
     dark ? "bg-slate-800 border-slate-700 text-slate-100 focus:border-blue-500" : "bg-white border-slate-300 text-slate-900 focus:border-blue-500"
   }`;
+  const isPdf = Boolean(attachmentFile?.name.toLowerCase().endsWith(".pdf"));
   const submit = () => {
-    const cleanTitle = title.trim() || "Buổi học mới";
-    onCreate(cleanTitle, subject, { autoTeach, level, goal: goal.trim() });
+    const cleanTitle = title.trim() || (attachmentFile ? attachmentFile.name.replace(/\.[^.]+$/, "") : "Buổi học mới");
+    onCreate(cleanTitle, subject, {
+      autoTeach,
+      level,
+      goal: goal.trim(),
+      attachmentFile,
+      pageRange: isPdf ? pageRange.trim() : undefined,
+    });
     setTitle("");
     setGoal("");
+    setAttachmentFile(null);
+    setPageRange("");
     onClose();
   };
   return (
@@ -150,6 +163,39 @@ export const NewSessionModal: React.FC<NewSessionModalProps> = ({ open, dark, on
               placeholder="Vd: Tập trung vào ví dụ thực tế, có mô phỏng và 2 bài tập tự chấm"
               className={inputCls}
             />
+          </div>
+          <div>
+            <label className="block mb-1 font-medium">Đính kèm ảnh đề bài hoặc PDF SGK (tùy chọn)</label>
+            <input
+              type="file"
+              accept=".pdf,.png,.jpg,.jpeg,.webp"
+              onChange={(e) => setAttachmentFile(e.target.files?.[0] ?? null)}
+              className={`w-full text-[11px] file:mr-2 file:py-1 file:px-2.5 file:rounded file:border-0 file:text-[11px] file:font-medium ${
+                dark
+                  ? "file:bg-slate-700 file:text-slate-100 text-slate-300"
+                  : "file:bg-slate-200 file:text-slate-800 text-slate-600"
+              }`}
+            />
+            {attachmentFile && (
+              <div className="mt-1.5 flex items-center justify-between gap-2 text-[11px] opacity-85">
+                <span className="truncate">{attachmentFile.name}</span>
+                <button
+                  type="button"
+                  onClick={() => { setAttachmentFile(null); setPageRange(""); }}
+                  className="text-red-500 hover:underline shrink-0"
+                >
+                  Bỏ chọn
+                </button>
+              </div>
+            )}
+            {isPdf && (
+              <input
+                value={pageRange}
+                onChange={(e) => setPageRange(e.target.value)}
+                placeholder="Khoảng trang hiển thị trên bảng (vd: 1-5, mặc định tối đa 20 trang)"
+                className={`${inputCls} mt-1.5`}
+              />
+            )}
           </div>
           <label className={`flex items-start gap-2 p-2.5 rounded-lg border cursor-pointer ${
             autoTeach

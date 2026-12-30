@@ -9,9 +9,9 @@ const tools = [
   { id: "select", name: "Chọn", key: "V", icon: MousePointer2 },
   { id: "pan", name: "Kéo bảng", key: "H", icon: Hand },
   { id: "pen", name: "Bút", key: "P", icon: Pen },
-  { id: "highlighter", name: "Tô sáng", key: "G", icon: Highlighter },
   { id: "eraser", name: "Tẩy", key: "E", icon: Eraser },
   { id: "question_pen", name: "Bút hỏi AI", key: "Q", icon: CircleHelp },
+  { id: "highlighter", name: "Tô sáng", key: "G", icon: Highlighter },
   { id: "lasso", name: "Khoanh vùng", key: "L", icon: Lasso },
   { id: "rect", name: "Chữ nhật", key: "R", icon: Square },
   { id: "circle", name: "Hình tròn", key: "O", icon: Circle },
@@ -66,12 +66,18 @@ export function ToolbarLeft({
     return () => document.removeEventListener("pointerdown", closeOutside);
   }, [expanded]);
 
-  const primary = tools.slice(0, 7);
-  const additional = tools.slice(7);
+  const primary = tools.slice(0, 5);
+  const additional = tools.slice(5);
   const activeExtra = additional.some((item) => item.id === tool);
   const renderTool = ({ id, name, icon: Icon, key }: (typeof tools)[number]) => (
     <button type="button" className="studio-icon" key={id} title={`${name} (${key})`}
-      aria-label={name} aria-pressed={tool === id} onClick={() => onSelectTool(id)}>
+      aria-label={name} aria-pressed={tool === id} onClick={() => {
+        onSelectTool(id);
+        if (additional.some((item) => item.id === id)) {
+          setExpanded(false);
+          ref.current?.querySelector<HTMLButtonElement>(".studio-style-trigger")?.focus();
+        }
+      }}>
       <Icon size={19} strokeWidth={1.7} />
     </button>
   );

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import {
-  Award, BookOpen, ChevronDown, Download, Ellipsis, Eye, EyeOff, FileUp, FolderOpen,
+  Award, ChevronDown, Download, Ellipsis, Eye, EyeOff, FileUp, FolderOpen,
   GraduationCap, Moon, PanelRightClose, PanelRightOpen, PlayCircle, Plus, Redo2, Settings2, Sun, Undo2,
 } from "lucide-react";
 import type { BackgroundType, PageInfo, SessionInfo } from "../types";
@@ -73,7 +73,10 @@ export function TopBar({
     : pendingCount > 0 ? `${pendingCount} câu hỏi đang chờ` : agentBridgeSeenAt ? "AI đã kết nối" : "Đã kết nối";
 
   const actions = [
+    { label: "Tổng quan học tập", icon: GraduationCap, run: onOpenDashboard, compact: true },
     { label: "Tạo bài học", icon: Plus, run: onNewSession },
+    { label: "Hoàn tác nét vẽ", icon: Undo2, run: onUndoStudent, compact: true },
+    { label: "Làm lại nét vẽ", icon: Redo2, run: onRedoStudent, compact: true },
     { label: "Tổng kết buổi học", icon: Award, run: onOpenWrapup },
     { label: "Hoàn tác của AI", icon: Undo2, run: onUndoAgent },
     { label: "Xem lại bài giảng", icon: PlayCircle, run: onToggleReplay },
@@ -86,10 +89,12 @@ export function TopBar({
   return (
     <header className="studio-topbar" ref={headerRef}>
       <div className="studio-session">
-        <div className="studio-brand" aria-label="AI Classroom" title="AI Classroom">
-          <span className="studio-brand-icon"><BookOpen size={19} strokeWidth={1.7} /></span>
-          <span>AI Classroom</span>
-        </div>
+        <button type="button" onClick={onOpenSessions} className="studio-button studio-session-title"
+          aria-label={`Chọn bài học. ${session?.title || "Chưa chọn bài học"}`} title={session?.title || "Chọn bài học"}>
+          <FolderOpen size={17} />
+          <span>{session?.title || "Chọn bài học"}</span>
+          <ChevronDown size={13} />
+        </button>
         {onOpenDashboard && (
           <button
             type="button"
@@ -107,26 +112,11 @@ export function TopBar({
             )}
           </button>
         )}
-        <button type="button" onClick={onOpenSessions} className="studio-button studio-session-title"
-          aria-label="Quản lý danh sách các bài học" title={session?.title || "Chọn bài học"}>
-          <FolderOpen size={16} />
-          <span>{session?.title || "Chọn bài học"}</span>
-          <ChevronDown size={13} />
-        </button>
-        <button
-          type="button"
-          onClick={onNewSession}
-          className="studio-button studio-primary"
-          title="Tạo bài học mới (có thể nhờ AI tự soạn bài & vẽ bảng)"
-        >
-          <Plus size={15} />
-          <span>Bài mới</span>
-        </button>
         <div ref={pagesRef} className="studio-pages">
           <button type="button" onClick={() => setMenu(menu === "pages" ? null : "pages")}
             className="studio-button studio-page-button" aria-expanded={menu === "pages"}
             aria-label="Chuyển trang trong bài học" title={activePage?.title}>
-            <span className="studio-page-index">{pageIndex + 1}/{pages.length}</span>
+            <span className="studio-page-index">{pageIndex < 0 ? "—" : `${pageIndex + 1}/${pages.length}`}</span>
             <span className="studio-page-name">{activePage?.title || "Trang"}</span>
             <ChevronDown size={13} />
           </button>
@@ -177,8 +167,8 @@ export function TopBar({
               <button type="button" className="studio-menu-row" onClick={onToggleFollowTeacher} aria-pressed={followTeacher}>
                 {followTeacher ? <Eye size={16} /> : <EyeOff size={16} />} Theo dõi giáo viên
               </button>
-              {actions.map(({ label, icon: Icon, run }) => run && (
-                <button type="button" key={label} className="studio-menu-row" onClick={() => {
+              {actions.map(({ label, icon: Icon, run, compact }) => run && (
+                <button type="button" key={label} className={`studio-menu-row${compact ? " studio-compact-action" : ""}`} onClick={() => {
                   setMenu(null);
                   actionsRef.current?.querySelector("button")?.focus();
                   run();
@@ -189,11 +179,11 @@ export function TopBar({
             </div>
           )}
         </div>
-        <button type="button" onClick={onToggleRight} className="studio-button studio-sidebar-toggle"
+        <button type="button" onClick={onToggleRight} className="studio-button studio-sidebar-toggle" id="classroom-sidebar-toggle"
           aria-controls="classroom-sidebar" aria-expanded={rightOpen}
           aria-label={rightOpen ? "Đóng thanh bên" : "Mở thanh bên"} title={rightOpen ? "Đóng thanh bên" : "Mở thanh bên"}>
           {rightOpen ? <PanelRightClose size={17} /> : <PanelRightOpen size={17} />}
-          <span>Học cùng AI</span>
+          <span>Bài học</span>
         </button>
       </div>
     </header>

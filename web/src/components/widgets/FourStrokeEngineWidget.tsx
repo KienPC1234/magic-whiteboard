@@ -9,6 +9,7 @@ export interface FourStrokeState {
 
 interface FourStrokeEngineWidgetProps {
   dark: boolean;
+  initialState?: Partial<FourStrokeState>;
   externalState?: Partial<FourStrokeState>;
   onStateChange?: (state: { theta: number; speed: number; playing: boolean; stroke: number }) => void;
 }
@@ -40,12 +41,14 @@ function getCyclePoint(deg: number) {
 
 export const FourStrokeEngineWidget: React.FC<FourStrokeEngineWidgetProps> = ({
   dark,
+  initialState,
   externalState,
   onStateChange,
 }) => {
-  const [thetaDeg, setThetaDeg] = React.useState(externalState?.theta ?? 40);
-  const [speed, setSpeed] = React.useState(externalState?.speed ?? 1.0);
-  const [playing, setPlaying] = React.useState(externalState?.playing ?? true);
+  const seed = externalState || initialState;
+  const [thetaDeg, setThetaDeg] = React.useState(seed?.theta ?? 40);
+  const [speed, setSpeed] = React.useState(seed?.speed ?? 1.0);
+  const [playing, setPlaying] = React.useState(seed?.playing ?? true);
   const [showLabels, setShowLabels] = React.useState(true);
 
   const engineRef = React.useRef<HTMLCanvasElement>(null);

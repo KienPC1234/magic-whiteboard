@@ -7,9 +7,10 @@ from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlparse
 
-from fastapi import WebSocket
+from fastapi import WebSocket, WebSocketDisconnect
 
 from .agent_manager import AgentSessionManager
+from .config import ALLOWED_HOSTS
 from .db import WORKSPACE_ROOT, WhiteboardDB
 from .models import utc_now_iso
 
@@ -18,8 +19,6 @@ LESSONS_DIR = WORKSPACE_ROOT / "lessons"
 ENGINE_DIR = WORKSPACE_ROOT / "visualization-engine"
 MEMORY_DIR = WORKSPACE_ROOT / "memory"
 WEB_DIST_DIR = WORKSPACE_ROOT / "web" / "dist"
-
-ALLOWED_HOSTS = {"127.0.0.1", "localhost", "::1"}
 
 MEMORY_FILES: tuple[tuple[str, str], ...] = (
     ("learner-profile.md", "Hồ sơ người học"),
@@ -54,6 +53,15 @@ class ConnectionHub:
         self._connections: set[WebSocket] = set()
         self.agent_bridge_seen_at: str | None = None
         self.agent_status: str = "idle"  # idle | processing | waiting
+        self.element_acks: dict[str, str] = {}
+
+    def record_element_ack(self, element_id: str, status: str = "rendered") -> None:
+        if not element_id:
+            return
+        self.element_acks[element_id] = status
+        if len(self.element_acks) > 500:
+            oldest = next(iter(self.element_acks))
+            self.element_acks.pop(oldest, None)
 
     async def connect(self, ws: WebSocket) -> None:
         await ws.accept()
@@ -77,7 +85,7 @@ class ConnectionHub:
         for ws in list(self._connections):
             try:
                 await ws.send_text(raw)
-            except Exception:
+            except (WebSocketDisconnect, RuntimeError, OSError):
                 dead.append(ws)
         for ws in dead:
             self._connections.discard(ws)

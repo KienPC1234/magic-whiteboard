@@ -37,16 +37,11 @@ export function NativeWidgetRenderer({ simKey, dark, externalState, initialState
   const key = hasNativeWidget(simKey);
   if (!key) return null;
   const Widget = widgets[key];
-  const supportsInitialState =
-    key === "matter-physics" ||
-    key === "mafs-wave" ||
-    key === "code-trace" ||
-    key === "flashcard-audio";
   return (
     <Suspense fallback={<p className="p-4 text-sm" role="status">Đang tải mô phỏng…</p>}>
       <Widget
         dark={dark}
-        externalState={supportsInitialState ? externalState : externalState || initialState}
+        externalState={externalState}
         initialState={initialState}
         onStateChange={onStateChange}
       />

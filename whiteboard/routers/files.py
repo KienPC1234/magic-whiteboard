@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+from io import BytesIO
 from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, File, HTTPException, UploadFile
+from fastapi import APIRouter, File, HTTPException, Query, UploadFile
+from PIL import Image, UnidentifiedImageError
 
 from ..context import MEMORY_DIR, MEMORY_FILES, AppContext
 from ..db import UPLOADS_DIR
@@ -18,8 +20,30 @@ def build_files_router(ctx: AppContext) -> APIRouter:
     db = ctx.db
     hub = ctx.hub
 
+    def _fit_image_size(raw: bytes, max_side: float = 640.0, min_side: float = 180.0) -> tuple[float, float, int, int]:
+        try:
+            with Image.open(BytesIO(raw)) as img:
+                orig_w, orig_h = img.size
+        except (UnidentifiedImageError, OSError):
+            return 420.0, 300.0, 0, 0
+        if orig_w <= 0 or orig_h <= 0:
+            return 420.0, 300.0, orig_w, orig_h
+        scale = min(max_side / max(orig_w, orig_h), 1.0)
+        fit_w = orig_w * scale
+        fit_h = orig_h * scale
+        if max(fit_w, fit_h) < min_side:
+            upscale = min_side / max(fit_w, fit_h)
+            fit_w *= upscale
+            fit_h *= upscale
+        return round(fit_w, 1), round(fit_h, 1), orig_w, orig_h
+
     @router.post("/api/documents/import")
-    async def import_document(file: UploadFile = File(...), session_id: str | None = None) -> dict[str, Any]:
+    async def import_document(
+        file: UploadFile = File(...),  # noqa: B008
+        session_id: str | None = None,
+        page_range: str | None = Query(default=None),
+        max_pages: int = Query(default=20, ge=1, le=50),
+    ) -> dict[str, Any]:
         sess = db.get_session(session_id)
         filename = Path(file.filename or "upload.bin").name
         ext = filename.lower().rsplit(".", 1)[-1] if "." in filename else ""
@@ -28,19 +52,19 @@ def build_files_router(ctx: AppContext) -> APIRouter:
             raise HTTPException(413, "File too large (max 50MB)")
 
         if ext == "pdf":
-            info = import_pdf_to_images(content, filename)
+            info = import_pdf_to_images(content, filename, page_range=page_range, max_pages=max_pages)
             db.save_document_meta(
                 info["docId"], sess.id, filename, info["storedPath"], "application/pdf", info["pageCount"], info["extractedText"]
             )
             created_pages: list[dict[str, Any]] = []
-            for p_meta in info["pages"]:
+            for idx, p_meta in enumerate(info["pages"]):
                 pg = db.create_page(
                     sess.id,
                     title=f"{filename} - Tr.{p_meta['pageNumber']}",
                     background="blank",
                     document_id=info["docId"],
                     document_page=p_meta["pageNumber"],
-                    activate=(p_meta["pageNumber"] == 1),
+                    activate=(idx == 0),
                 )
                 bg_el = ElementCreate(
                     pageId=pg.id,
@@ -58,7 +82,15 @@ def build_files_router(ctx: AppContext) -> APIRouter:
                 db.add_element(sess.id, pg.id, bg_el, record_transaction=False)
                 created_pages.append(pg.model_dump())
             await hub.broadcast({"type": "document_imported", "sessionId": sess.id, "documentId": info["docId"], "pages": created_pages})
-            return {"ok": True, "documentId": info["docId"], "filename": filename, "pageCount": info["pageCount"], "pages": created_pages}
+            return {
+                "ok": True,
+                "documentId": info["docId"],
+                "filename": filename,
+                "pageCount": info["pageCount"],
+                "importedPages": info["importedPages"],
+                "truncated": info["truncated"],
+                "pages": created_pages,
+            }
 
         if ext in ("png", "jpg", "jpeg", "webp"):
             doc_id = new_id("img")
@@ -66,6 +98,7 @@ def build_files_router(ctx: AppContext) -> APIRouter:
             img_dir.mkdir(parents=True, exist_ok=True)
             img_path = img_dir / filename
             img_path.write_bytes(content)
+            fit_w, fit_h, orig_w, orig_h = _fit_image_size(content)
             url = f"/files/uploads/{doc_id}/{filename}"
             pid = sess.activePageId or db.create_page(sess.id).id
             el = ElementCreate(
@@ -74,10 +107,10 @@ def build_files_router(ctx: AppContext) -> APIRouter:
                 author="student",
                 x=140.0,
                 y=120.0,
-                width=420.0,
-                height=300.0,
+                width=fit_w,
+                height=fit_h,
                 content=url,
-                meta={"filename": filename},
+                meta={"filename": filename, "naturalWidth": orig_w, "naturalHeight": orig_h},
             )
             created = db.add_element(sess.id, pid, el)
             await hub.broadcast({"type": "element_added", "element": created.model_dump()})

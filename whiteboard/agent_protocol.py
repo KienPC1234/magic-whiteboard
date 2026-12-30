@@ -1,0 +1,32 @@
+"""Shared interface contract for classroom agent session backends."""
+
+from __future__ import annotations
+
+from typing import Any, Protocol
+
+
+class AgentSessionProtocol(Protocol):
+    session_id: str
+
+    def snapshot(self) -> dict[str, Any]: ...
+
+    async def ensure_started(self, resume: bool = True) -> bool: ...
+
+    async def stop(self) -> None: ...
+
+    async def cancel_active(self) -> dict[str, Any]: ...
+
+    async def set_status(
+        self,
+        status: str,
+        message: str | None = None,
+        task: dict[str, Any] | None = None,
+    ) -> None: ...
+
+    async def enqueue_message(
+        self,
+        prompt: str,
+        request_id: str | None = None,
+        context: dict[str, Any] | None = None,
+        attachments: list[dict[str, Any]] | None = None,
+    ) -> dict[str, Any]: ...

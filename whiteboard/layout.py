@@ -71,13 +71,11 @@ def segment_intersects_bbox(
             if p < 0:
                 if t > t1:
                     return False
-                if t > t0:
-                    t0 = t
+                t0 = max(t0, t)
             else:
                 if t < t0:
                     return False
-                if t < t1:
-                    t1 = t
+                t1 = min(t1, t)
     return t0 <= t1
 
 

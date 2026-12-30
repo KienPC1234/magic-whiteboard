@@ -69,6 +69,13 @@ export function useBoardSocket(
         try {
           const parsed = JSON.parse(ev.data) as BoardWSMessage;
           if (parsed.type === "pong") return;
+          if (
+            (parsed.type === "element_added" || parsed.type === "element_updated") &&
+            parsed.element?.id &&
+            ws?.readyState === WebSocket.OPEN
+          ) {
+            ws.send(JSON.stringify({ type: "element_ack", elementId: parsed.element.id, status: "rendered" }));
+          }
           onMessageRef.current(parsed);
         } catch {
           // ignore malformed frames

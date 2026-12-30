@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import os
 import sys
 import threading
 import time
@@ -16,9 +15,11 @@ if str(ROOT) not in sys.path:
 import httpx
 import uvicorn
 
-HOST = os.environ.get("WHITEBOARD_HOST", "127.0.0.1")
-PORT = int(os.environ.get("WHITEBOARD_PORT", "8765"))
-URL = f"http://{HOST}:{PORT}"
+from whiteboard.config import DEFAULT_BASE_URL, DEFAULT_HOST, DEFAULT_PORT
+
+HOST = DEFAULT_HOST
+PORT = DEFAULT_PORT
+URL = DEFAULT_BASE_URL
 ICON_PATH = ROOT / "assets" / "app_icon.ico"
 
 
@@ -26,7 +27,7 @@ def is_server_ready(timeout: float = 0.8) -> bool:
     try:
         r = httpx.get(f"{URL}/api/health", timeout=timeout)
         return r.status_code == 200 and bool(r.json().get("ok"))
-    except Exception:
+    except (httpx.HTTPError, ValueError):
         return False
 
 

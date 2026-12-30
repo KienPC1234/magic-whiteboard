@@ -144,5 +144,5 @@ async def capture_live_screenshot(
             finally:
                 await browser.close()
         return out
-    except Exception:
+    except Exception:  # noqa: BLE001 - Optional Playwright screenshot falls back cleanly to Pillow renderer
         return None

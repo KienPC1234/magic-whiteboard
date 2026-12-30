@@ -19,8 +19,13 @@ from typing import Any
 
 import httpx
 
-DEFAULT_URL = os.environ.get("WHITEBOARD_URL", "http://127.0.0.1:8765")
 WORKSPACE_ROOT = Path(__file__).resolve().parent.parent
+if str(WORKSPACE_ROOT) not in sys.path:
+    sys.path.insert(0, str(WORKSPACE_ROOT))
+
+from whiteboard.config import DEFAULT_BASE_URL, DEFAULT_HOST, DEFAULT_PORT
+
+DEFAULT_URL = DEFAULT_BASE_URL
 PID_FILE = WORKSPACE_ROOT / "data" / "server.pid"
 
 
@@ -42,7 +47,7 @@ def cmd_start(args: argparse.Namespace) -> int:
                 if args.open:
                     webbrowser.open(DEFAULT_URL)
                 return 0
-    except Exception:
+    except httpx.HTTPError:
         pass
 
     PID_FILE.parent.mkdir(parents=True, exist_ok=True)
@@ -77,7 +82,7 @@ def cmd_start(args: argparse.Namespace) -> int:
                     if args.open:
                         webbrowser.open(url)
                     return 0
-        except Exception:
+        except httpx.HTTPError:
             continue
     print(f"Server started (PID {proc.pid}) but health check timed out. Check {log_path}", file=sys.stderr)
     return 1
@@ -223,8 +228,8 @@ def main() -> int:
     sub = parser.add_subparsers(dest="command", required=True)
 
     p_start = sub.add_parser("start", help="Start the whiteboard server in background")
-    p_start.add_argument("--host", default="127.0.0.1")
-    p_start.add_argument("--port", type=int, default=8765)
+    p_start.add_argument("--host", default=DEFAULT_HOST)
+    p_start.add_argument("--port", type=int, default=DEFAULT_PORT)
     p_start.add_argument("--open", action="store_true", help="Open browser after start")
     p_start.set_defaults(func=cmd_start)
 

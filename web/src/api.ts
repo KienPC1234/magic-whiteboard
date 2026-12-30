@@ -132,10 +132,17 @@ export const api = {
     req<{ sessionId: string; events: BoardEvent[] }>(
       `/api/changes?session_id=${encodeURIComponent(sessionId)}&limit=${limit}`
     ),
-  importDocument: async (sessionId: string, file: File) => {
+  importDocument: async (
+    sessionId: string,
+    file: File,
+    options?: { pageRange?: string; maxPages?: number }
+  ) => {
     const form = new FormData();
     form.append("file", file);
-    const res = await fetch(`/api/documents/import?session_id=${encodeURIComponent(sessionId)}`, {
+    const params = new URLSearchParams({ session_id: sessionId });
+    if (options?.pageRange?.trim()) params.set("page_range", options.pageRange.trim());
+    if (typeof options?.maxPages === "number") params.set("max_pages", String(options.maxPages));
+    const res = await fetch(`/api/documents/import?${params.toString()}`, {
       method: "POST",
       body: form,
     });

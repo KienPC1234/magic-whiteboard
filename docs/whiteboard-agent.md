@@ -1,49 +1,69 @@
-# Agent trong Whiteboard
+# Whiteboard Agent Guide
 
-## Luồng mặc định
+## Default Loop
 
-1. Dùng `sessionId` và `pageId` của lượt chat. Ưu tiên công thức, chữ, vùng chọn, bước bài giảng và tham số mô phỏng đã có trong ngữ cảnh.
-2. Câu hỏi giải thích thông thường trả lời ngay. Khi người học muốn ghi lên bảng, dùng `annotate_selection` hoặc thao tác tương ứng. Chỉ gọi `get_board_state`, `get_selection` hoặc xem ảnh nếu thiếu dữ liệu để làm tiếp.
-3. Khi cần kiểm chứng phép tính, gọi `verify_math_python` một lần với biểu thức, giả thiết và giá trị cần kiểm tra. Kết quả ngắn giúp giữ ngữ cảnh cho bước tiếp theo.
-4. Sau khi thao tác, cho biết người học nên nhìn vào đâu hoặc thử thay đổi gì. Khi `inlineBoard` được bật, phản hồi xuất hiện cạnh vùng chọn và trong lịch sử chat. Với MCP hoặc CLI xử lý một câu hỏi trong hàng đợi, cập nhật nó bằng `whiteboard_answer_question` hoặc thao tác tương đương.
+1. Use the `sessionId` and `pageId` provided in the current chat turn. Prefer formulas, text, selection boxes, lecture steps, document summaries, and simulation parameters already present in context.
+2. Answer simple conceptual questions directly. When the learner asks to write on the board, use `annotate_selection` or the targeted board mutation tool. Call `get_board_state`, `get_selection`, or `inspect_board_visual` only when required data is missing.
+3. For calculations, call `verify_math_python` once with the exact expression, assumptions, and values to verify. Keep the verified output concise for the next step.
+4. When a lesson includes uploaded textbook PDFs, use `list_documents` and `search_documents(query)` to retrieve exact passages instead of guessing.
+5. After editing the board, state clearly where the learner should look or what parameter to adjust next. When a pause for student input is appropriate, call `ask_student` so the agent enters `WAITING_FOR_STUDENT` and waits for a reply or board update before continuing.
+6. When MCP or CLI handles a queued question, resolve it via `whiteboard_answer_question`.
 
-Trong app, chọn một đối tượng hoặc dùng **Bút hỏi AI (Q)** để khoanh một vùng. Chọn **Giải thích**, **Gợi ý**, **Tìm lỗi** hoặc nhập câu hỏi ngay trên bảng. **Giải tiếp trên bảng** yêu cầu agent đặt bước giải cạnh vùng chọn. Lượt chat mang theo trang, ID phần tử và tọa độ vùng chọn tại thời điểm gửi. Agent chỉ gọi `inspect_board_visual` khi cần đọc hình, PDF hoặc nét viết tay.
+In the app, select an object or use the **Question Pen (Q)** to circle a region, then choose **Explain**, **Hint**, **Find Error**, or type a prompt inline. Each turn carries the active page, selected element IDs, and selection bounding box. Call `inspect_board_visual` only when reading images, PDF pages, or handwritten strokes.
 
-| Tình huống | Agent trong app | MCP hoặc CLI |
+| Task | In-App Agent | MCP / CLI |
 | --- | --- | --- |
-| Giải thích vùng khoanh | `annotate_selection` đặt ghi chú cạnh vùng nếu cần | `whiteboard_get_selection`, rồi `whiteboard_apply_batch` nếu cần ghi |
-| Cập nhật bài giảng | `get_lecture_state` nếu chưa biết bước, rồi `add_lecture_step` hoặc `add_lecture_explanation` | Các tool `lecture_*` |
-| Chèn mô phỏng | `add_simulation` với preset đã biết. Gọi `get_simulation_catalog` khi cần tra | `whiteboard_get_registry`, rồi `whiteboard_add_simulation` hoặc một batch |
-| Đổi tham số mô phỏng hiện có | `set_simulation_params` với ID đối tượng và các giá trị cần đổi | Thêm nút `simulationActions` vào bước bài giảng để áp dụng trong app |
-| Kiểm tra bài viết tay | `inspect_board_visual` đúng vùng cần xem | `whiteboard_get_screenshot` đúng vùng |
+| Explain a circled region | `annotate_selection` near the selection | `whiteboard_get_selection`, then `whiteboard_apply_batch` |
+| Update Lecture Script | `get_lecture_state` if unknown, then `add_lecture_step` or `add_lecture_explanation` | `lecture_*` tools |
+| Read textbook PDFs | `list_documents`, `search_documents` | `GET /api/documents/search` |
+| Insert a simulation | `add_simulation` with a known preset (`get_simulation_catalog` when discovering) | `whiteboard_get_registry`, then `whiteboard_add_simulation` or batch |
+| Update an active simulation | `set_simulation_params` with the target element ID and params | Attach `simulationActions` buttons to lecture steps |
+| Inspect handwriting or images | `inspect_board_visual` scoped to the target region | `whiteboard_get_screenshot` scoped to the region |
+| Pause for the student | `ask_student(question, hint, focusElementIds)` | Post a question or wait for the next turn |
 
-Dùng LaTeX thuần cho `add_formula`, còn văn bản Markdown dùng `$…$` hoặc `$$…$$`. Đặt lời giải cạnh nội dung học sinh. Gom các thao tác MCP cùng mục tiêu trong một batch để có thể hoàn tác cùng nhau.
+Use raw LaTeX in `add_formula` and `$...$` / `$$...$$` in Markdown text. Place annotations beside student work without overlapping existing elements. Group related MCP edits inside one batch so they can be undone atomically.
 
-## Tạo mô phỏng với ít bước
+## Low-Step Simulations
 
-Bắt đầu từ điều người học cần quan sát. Chọn một ví dụ chạy được ngay, một tham số chính và một so sánh có ý nghĩa. Dùng `add_simulation` với cấu hình JSON thay cho việc sinh lại mã của cả mô phỏng.
+Start from what the learner needs to observe: pick one working preset, one primary parameter, and one meaningful comparison. Use `add_simulation` with JSON parameters rather than generating full HTML/JS from scratch.
 
-- Matter.js cho cơ học 2D. Các preset thường dùng là `matter-physics-pendulum`, `matter-physics-projectile` và `matter-physics-collision`.
-- Mafs cho hàm số, vector, dao động và sóng. `mafs-function-transform` biểu diễn y = a·f(x − h) + k và cho thấy đồ thị gốc bên cạnh đồ thị biến đổi.
-- Dùng preset đo lường riêng nếu bài cần so sánh định lượng, chẳng hạn `projectile-motion`, `simple-pendulum`, `derivative-tangent` hoặc `riemann-sum`.
-- Nếu cần một hiện tượng mới mà các preset không thể biểu diễn, agent có quyền sửa workspace dùng mẫu [SimSDK](../visualization-engine/templates/sim-template.html) và hướng dẫn [Visual Engine](../visualization-engine/README.md). Agent trong app có thể chèn hoặc chỉnh preset từ danh mục.
+- **Matter.js** for 2D mechanics: `matter-physics-pendulum`, `matter-physics-projectile`, `matter-physics-collision`.
+- **Mafs** for functions, vectors, oscillations, and waves: `mafs-function-transform` plots `y = a*f(x - h) + k` alongside the reference curve.
+- Dedicated quantitative presets when measurement matters: `projectile-motion`, `simple-pendulum`, `derivative-tangent`, `riemann-sum`.
+- When a phenomenon cannot be represented by an existing preset, use [SimSDK](../visualization-engine/templates/sim-template.html) and the [Visualization Engine guide](../visualization-engine/README.md).
 
-Ví dụ lệnh app để mở bài tập phản xạ và dịch parabol.
+Example app tool call for reflecting and shifting a parabola:
 
 ```json
 {
   "simKey": "mafs-function-transform",
-  "title": "Phản xạ và dịch parabol",
+  "title": "Reflection and shift of a parabola",
   "params": {"family": "quadratic", "a": -1, "h": 2, "k": 1}
 }
 ```
 
-Một nút trong `add_lecture_step.simulationActions` có thể dùng `{"label":"So sánh khi h = 0","target":"<elementId>","params":{"h":0}}`. Lấy `elementId` từ kết quả chèn. Nhắm theo ID nếu có nhiều bản sao. Với cùng mô phỏng, giữ các tham số khác ổn định để người học thấy tác động của một thay đổi.
+A button inside `add_lecture_step.simulationActions` can target the inserted instance by ID:
 
-Khi kiểm tra mô phỏng mới, mở trên bảng và trực tiếp trong trình duyệt, thử thay đổi điều khiển bằng chuột và bàn phím, kiểm tra đơn vị, trạng thái ban đầu, chế độ tối và kích thước iframe hẹp. Đồng bộ giá trị điều khiển qua `SimSDK.bindBridge`, `controls.sync()` và `emitState(snapshot())` khi người dùng thao tác. Gửi thông số hữu ích cho câu hỏi, tránh gửi từng điểm vẽ hay trạng thái mỗi khung hình.
+```json
+{"label": "Compare with h = 0", "target": "<elementId>", "params": {"h": 0}}
+```
 
-## Chi phí và vòng lặp trong app
+For new custom simulations, verify in the board and directly in a browser: check mouse/keyboard controls, units, initial state, dark mode, and narrow iframe widths. Sync controls through `SimSDK.bindBridge`, `controls.sync()`, and `emitState(snapshot())` on user interaction. Send only compact parameters relevant to tutoring questions.
 
-Tùy chọn **Chỉ nạp công cụ có liên quan** nằm trong Cài đặt AI khi dùng OpenAI-compatible. Agent nhận nhóm công cụ theo câu hỏi và có thể gọi `load_tools` để mở thêm. Tắt tùy chọn sẽ gửi toàn bộ danh sách công cụ nếu model thường chọn thiếu nhóm. Lịch sử gửi cho model ưu tiên các cặp hỏi–đáp hoàn tất gần nhất. Lịch sử hiển thị trong app vẫn lấy từ cơ sở dữ liệu. Khi model hỗ trợ ảnh, ảnh vùng bảng được tạo tạm và chỉ gửi ở vòng cần xem ảnh.
+## WebSocket Render Acknowledgment
 
-Lượt chạy có giới hạn vòng gọi model và giới hạn số lệnh thực thi. Lệnh đã thành công có thể được tham chiếu bằng kết quả trước đó. Lệnh đọc trạng thái được phép chạy lại sau khi bảng đổi. Kết quả chưa hoàn chỉnh do mất kết nối cần được kiểm tra trước khi chạy lại thao tác ghi. Với mọi thay đổi của agent, có thể xem ngay trên bảng rồi dùng **Hoàn tác của AI** nếu cần.
+When the backend broadcasts `element_added` or `element_updated`, the browser automatically sends back:
+
+```json
+{"type": "element_ack", "elementId": "<id>", "status": "rendered"}
+```
+
+The server records recent acknowledgments in `ConnectionHub.element_acks` so the runtime can verify frontend delivery.
+
+## Cost Control and Loop Limits
+
+When using an OpenAI-compatible provider, the **Adaptive tools** option in AI Settings sends only the tool groups matching the user intent, plus `load_tools` to unlock additional groups on demand. Turn it off if a model frequently omits needed groups.
+
+Conversation history sent to the model prioritizes the most recent completed user/assistant pairs within a character budget, while the full transcript remains stored in SQLite. When vision is enabled, region screenshots are created temporarily and attached only on turns that inspect visual content.
+
+Each turn enforces step and tool execution limits. Successful read-only calls are cached within the turn and invalidated when the board mutates. All agent mutations remain undoable via **Undo AI action**.

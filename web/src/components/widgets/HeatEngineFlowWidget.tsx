@@ -9,6 +9,7 @@ export interface HeatEngineFlowState {
 
 interface HeatEngineFlowWidgetProps {
   dark: boolean;
+  initialState?: Partial<HeatEngineFlowState>;
   externalState?: Partial<HeatEngineFlowState>;
   onStateChange?: (state: HeatEngineFlowState & { A: number; H: number; Hmax: number; valid: boolean }) => void;
 }
@@ -17,11 +18,13 @@ const DEFAULTS: HeatEngineFlowState = { Q1: 1000, Q2: 600, T1: 600, T2: 300 };
 
 export const HeatEngineFlowWidget: React.FC<HeatEngineFlowWidgetProps> = ({
   dark,
+  initialState,
   externalState,
   onStateChange,
 }) => {
   const [state, setState] = React.useState<HeatEngineFlowState>(() => ({
     ...DEFAULTS,
+    ...(initialState || {}),
     ...(externalState || {}),
   }));
 

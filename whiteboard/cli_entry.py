@@ -3,15 +3,13 @@
 from __future__ import annotations
 
 import argparse
-import os
 import threading
 import time
 import webbrowser
 
 import uvicorn
 
-DEFAULT_HOST = "127.0.0.1"
-DEFAULT_PORT = int(os.environ.get("WHITEBOARD_PORT", "8765"))
+from .config import DEFAULT_HOST, DEFAULT_PORT
 
 
 def main() -> None:

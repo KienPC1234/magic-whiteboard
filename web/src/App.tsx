@@ -1,4 +1,4 @@
-import { Activity, ChartNoAxesCombined, MessageSquare } from "lucide-react";
+import { Activity, ChartNoAxesCombined, MessageSquare, Pen } from "lucide-react";
 import React, { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import { api } from "./api";
@@ -89,11 +89,27 @@ export default function App() {
   const [contextOpen, setContextOpen] = useState(false);
   const [contextTurn, setContextTurn] = useState<{ requestId: string; prompt: string; actionType: string; error?: string } | null>(null);
   const [followTeacher, setFollowTeacher] = useState(true);
-  const [rightOpen, setRightOpen] = useState(() => !captureMode && window.innerWidth >= 900);
+  const [rightOpen, setRightOpen] = useState(false);
+  const paperRef = useRef<HTMLElement>(null);
   const [sidebarTab, setSidebarTab] = useState<SidebarTab>("lecture");
   const [teacherPointer, setTeacherPointer] = useState<TeacherPointer | null>(null);
   const [recentAgentIds, setRecentAgentIds] = useState<string[]>([]);
   const [laserPoint, setLaserPoint] = useState<{ x: number; y: number } | null>(null);
+
+  useEffect(() => {
+    if (!rightOpen) return;
+    const paper = paperRef.current;
+    const narrow = window.matchMedia("(max-width: 899px)");
+    const syncBoard = () => {
+      if (paper) paper.inert = narrow.matches;
+    };
+    syncBoard();
+    narrow.addEventListener("change", syncBoard);
+    return () => {
+      narrow.removeEventListener("change", syncBoard);
+      if (paper) paper.inert = false;
+    };
+  }, [rightOpen]);
 
   const [formulaModal, setFormulaModal] = useState<{ open: boolean; x: number; y: number; editEl?: BoardElement }>({
     open: false,
@@ -955,15 +971,21 @@ export default function App() {
     }
   };
 
-  const handleImportFiles = async (files: FileList | null) => {
-    if (!files?.length || !session) return;
+  const handleImportFiles = useCallback(async (files: FileList | File[] | null, options?: { pageRange?: string }) => {
+    const list = files ? Array.from(files) : [];
+    if (!list.length || !session) return;
     const pageAtImport = activePageId;
     let importedPage: string | undefined;
-    for (const file of Array.from(files)) {
+    for (const file of list) {
+      showToast(`Đang nhập ${file.name}…`);
       try {
-        const result = await api.importDocument(session.id, file);
+        const result = await api.importDocument(session.id, file, options);
         importedPage = result.pages?.[0]?.id ?? importedPage;
-        showToast(`Đã nhập ${file.name}`);
+        if (result.truncated) {
+          showToast(`Đã nhập ${result.importedPages}/${result.pageCount} trang từ ${file.name} (toàn bộ văn bản vẫn tìm được).`);
+        } else {
+          showToast(`Đã nhập ${file.name}`);
+        }
       } catch (err: any) {
         showToast(`Lỗi nhập file: ${err.message}`);
       }
@@ -972,7 +994,34 @@ export default function App() {
       const page = activePageRef.current === pageAtImport ? importedPage || pageAtImport : activePageRef.current;
       await loadState(session.id, page).catch((error: Error) => showToast(error.message));
     }
-  };
+  }, [activePageId, loadState, session, showToast]);
+
+  useEffect(() => {
+    const onPaste = (event: ClipboardEvent) => {
+      const target = event.target as HTMLElement | null;
+      if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable)) {
+        return;
+      }
+      const items = event.clipboardData?.items;
+      if (!items?.length) return;
+      const imageFiles: File[] = [];
+      for (const item of Array.from(items)) {
+        if (item.kind === "file" && item.type.startsWith("image/")) {
+          const blob = item.getAsFile();
+          if (blob) {
+            const ext = blob.type.split("/")[1] || "png";
+            imageFiles.push(new File([blob], `clipboard_${Date.now()}.${ext}`, { type: blob.type }));
+          }
+        }
+      }
+      if (imageFiles.length > 0) {
+        event.preventDefault();
+        void handleImportFiles(imageFiles);
+      }
+    };
+    window.addEventListener("paste", onPaste);
+    return () => window.removeEventListener("paste", onPaste);
+  }, [handleImportFiles]);
 
   const downloadFile = (url: string, filename: string) => {
     const link = document.createElement("a");
@@ -1151,7 +1200,7 @@ export default function App() {
       />}
 
       <div className="studio-workspace" aria-busy={loadingBoard} data-board-ready={session && !loadingBoard ? activePageId : undefined}>
-        <main className="studio-paper-area">
+        <main className="studio-paper-area" ref={paperRef}>
           {!captureMode && (
             <ToolbarLeft
               tool={tool}
@@ -1176,7 +1225,7 @@ export default function App() {
               <header className="studio-board-bar">
                 <div className="studio-board-page">
                   <h1>{activePage?.title || "Bảng trắng"}</h1>
-                  <p>{selectedIds.length ? `Đã chọn ${selectedIds.length} đối tượng` : boardToolName(tool)}</p>
+                  <p>{tool === "question_pen" ? "Khoanh vùng bạn muốn hỏi" : selectedIds.length ? `Đã chọn ${selectedIds.length} đối tượng` : boardToolName(tool)}</p>
                 </div>
                 <div className="studio-board-actions">
                   <button type="button" className="studio-button" onClick={() => setQuickPlotOpen(true)}>
@@ -1185,12 +1234,11 @@ export default function App() {
                   <button type="button" className="studio-button" aria-label="Mở thư viện mô phỏng" onClick={() => { setSidebarTab("sim"); setRightOpen(true); }}>
                     <Activity size={16} /> Mô phỏng
                   </button>
-                  {!rightOpen && (
-                    <button type="button" className="studio-icon" aria-label="Mở Hỏi AI" title="Mở Hỏi AI"
+                  <button type="button" className="studio-icon studio-board-chat" aria-label="Mở Hỏi AI" title="Mở Hỏi AI"
+                      aria-pressed={rightOpen && sidebarTab === "chat"}
                       onClick={() => { setSidebarTab("chat"); setRightOpen(true); }}>
-                      <MessageSquare size={16} />
-                    </button>
-                  )}
+                    <MessageSquare size={16} />
+                  </button>
                 </div>
               </header>
             )}
@@ -1231,6 +1279,23 @@ export default function App() {
             onSimStateChange={(simId, st) => setSimStates((prev) => ({ ...prev, [simId]: st }))}
           />
 
+          {!captureMode && !loadingBoard && !replayOpen && session && activePageId &&
+            elements.length === 0 && !selectionBox && tool === "select" && (
+            <div className="studio-board-start">
+              <div className="studio-board-start-content">
+                <h2>Trang này còn trống</h2>
+                <div className="studio-board-start-actions">
+                  <button type="button" className="studio-button studio-primary" onClick={() => setTool("pen")}>
+                    <Pen size={16} /> Vẽ lên bảng
+                  </button>
+                  <button type="button" className="studio-button" onClick={() => { setSidebarTab("chat"); setRightOpen(true); }}>
+                    <MessageSquare size={16} /> Hỏi AI
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+
           {!captureMode && !loadingBoard && !replayOpen && contextOpen && contextBox && (
             <ContextToolbar
               key={`${activePageId}:${selectedIds.join(",")}:${selectionBox?.x}:${selectionBox?.y}`}
@@ -1262,20 +1327,23 @@ export default function App() {
         </main>
 
         {rightOpen && (
-          <button type="button" aria-label="Đóng thanh bên" onClick={() => setRightOpen(false)}
-            className="absolute inset-0 z-20 bg-slate-950/30 min-[900px]:hidden" />
+          <div aria-hidden="true" onClick={() => setRightOpen(false)} className="studio-panel-scrim" />
         )}
         <RightPanel
             open={rightOpen}
             tab={sidebarTab}
             onTabChange={setSidebarTab}
-            chat={
+            onClose={() => {
+              setRightOpen(false);
+              document.getElementById("classroom-sidebar-toggle")?.focus();
+            }}
+            renderChat={(visible) => (
               <ChatSidebar
                 key={session?.id}
                 messages={chatMessages}
                 agent={agentSnap}
                 ready={Boolean(session && activePageId && !loadingBoard)}
-                visible={rightOpen && sidebarTab === "chat"}
+                visible={visible}
                 selectionSummary={
                   selectedIds.length
                     ? (() => {
@@ -1319,7 +1387,7 @@ export default function App() {
                   }
                 }}
               />
-            }
+            )}
             width={sidebarWidth}
             sessionId={session?.id || null}
             documents={documents}
@@ -1406,7 +1474,9 @@ export default function App() {
             onOpenImport={() => fileInputRef.current?.click()}
             onSelectPage={(pid) => {
               if (!session) return;
-              loadState(session.id, pid, true).catch((error: Error) => showToast(error.message));
+              loadState(session.id, pid, true).then(() => {
+                if (window.innerWidth < 900) setRightOpen(false);
+              }).catch((error: Error) => showToast(error.message));
             }}
             onSubmitExercise={async (exerciseId, answer) => {
               const res = await api.submitExercise(exerciseId, answer);
@@ -1490,28 +1560,52 @@ export default function App() {
         onCreate={async (title, subject, options) => {
           const res = await api.createSession(title, subject, newSessionFolderId);
           setNewSessionFolderId(null);
-          await loadState(res.session.id);
+          let targetPageId: string | undefined = res.pages?.[0]?.id;
+          let attachedInfo = "";
+          if (options?.attachmentFile) {
+            showToast(`Đang nhập ${options.attachmentFile.name}…`);
+            try {
+              const imp = await api.importDocument(res.session.id, options.attachmentFile, {
+                pageRange: options.pageRange,
+              });
+              targetPageId = imp.pages?.[0]?.id ?? targetPageId;
+              attachedInfo = `\nTài liệu đính kèm đã nhập vào bài: "${options.attachmentFile.name}"${
+                imp.pageCount ? ` (${imp.pageCount} trang, dùng search_documents để tra cứu nội dung)` : ""
+              }.`;
+              if (imp.truncated) {
+                showToast(`Đã nhập ${imp.importedPages}/${imp.pageCount} trang từ ${options.attachmentFile.name}.`);
+              }
+            } catch (err: any) {
+              showToast(`Lỗi nhập tệp đính kèm: ${err.message}`);
+            }
+          }
+          await loadState(res.session.id, targetPageId);
           if (options?.autoTeach) {
-            const firstPageId = res.pages?.[0]?.id;
             setRightOpen(true);
             setSidebarTab("chat");
             const goalPart = options.goal ? `\nYêu cầu thêm: ${options.goal}` : "";
             const autoPrompt =
-              `Hãy soạn và giảng bài mới về chủ đề "${title}" (môn ${subject}, mức độ: ${options.level}).${goalPart}\n` +
+              `Hãy soạn và giảng bài mới về chủ đề "${title}" (môn ${subject}, mức độ: ${options.level}).${attachedInfo}${goalPart}\n` +
               `1. Dùng create_lecture + 3-4 bước add_lecture_step (trình bày khoa học, gạch đầu dòng rõ ý, công thức để trong formulas).\n` +
               `2. Vẽ trực quan lên bảng (ghi chú trực giác, công thức/sơ đồ/đồ thị hoặc mô phỏng phù hợp, không chồng chéo) và gắn elementIds.\n` +
               `3. Tạo 2 bài tập thực hành tự chấm trong tab Luyện tập (create_exercise).`;
-            try {
-              await api.sendClassroomChat({
-                sessionId: res.session.id,
-                pageId: firstPageId,
-                prompt: autoPrompt,
-                requestId: `req_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
-                context: { pageId: firstPageId, subject, topic: title },
-              });
-            } catch (err: any) {
-              showToast(`Không tự động gọi AI được: ${err.message}`);
-            }
+            const sendAutoTeach = async () => {
+              try {
+                await api.sendClassroomChat({
+                  sessionId: res.session.id,
+                  pageId: targetPageId,
+                  prompt: autoPrompt,
+                  requestId: `req_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+                  context: { pageId: targetPageId, subject, topic: title },
+                });
+              } catch (err: any) {
+                showToast(`Không tự động gọi AI được: ${err.message}`, {
+                  label: "Thử lại",
+                  onClick: () => { void sendAutoTeach(); },
+                });
+              }
+            };
+            await sendAutoTeach();
           }
         }}
         onClose={() => {

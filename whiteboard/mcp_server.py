@@ -7,13 +7,14 @@ Run via:
 from __future__ import annotations
 
 import json
-import os
 from typing import Any
 
 import httpx
 from mcp.server.mcpserver import MCPServer
 
-BASE_URL = os.environ.get("WHITEBOARD_URL", "http://127.0.0.1:8765")
+from .config import DEFAULT_BASE_URL
+
+BASE_URL = DEFAULT_BASE_URL
 mcp = MCPServer("ai-learning-whiteboard")
 
 

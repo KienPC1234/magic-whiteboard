@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import shutil
 import subprocess
 import sys
@@ -12,9 +11,9 @@ from pathlib import Path
 
 import httpx
 
-DEFAULT_HOST = "127.0.0.1"
-DEFAULT_PORT = int(os.environ.get("WHITEBOARD_PORT", "8765"))
-BASE_URL = f"http://{DEFAULT_HOST}:{DEFAULT_PORT}"
+from .config import DEFAULT_BASE_URL
+
+BASE_URL = DEFAULT_BASE_URL
 ROOT = Path(__file__).resolve().parent.parent
 BOARD_SCRIPT = ROOT / "tools" / "board.py"
 
@@ -40,7 +39,7 @@ def _ensure_server_and_agent(open_browser: bool = False) -> int:
                 f"Conversation={agent.get('conversationId') or 'will initialize on first message'}"
             )
             return 0
-    except Exception as exc:
+    except (httpx.HTTPError, ValueError) as exc:
         print(f"Failed to start classroom agent: {exc}", file=sys.stderr)
         return 1
 
@@ -62,7 +61,7 @@ def cmd_status(_: argparse.Namespace) -> int:
             agent = c.get("/api/classroom/status").json()
             print(json.dumps({"health": health, "classroom": agent}, ensure_ascii=False, indent=2))
             return 0
-    except Exception as exc:
+    except (httpx.HTTPError, ValueError) as exc:
         print(f"Classroom server not reachable at {BASE_URL}: {exc}")
         return 1
 
@@ -71,7 +70,7 @@ def cmd_stop(_: argparse.Namespace) -> int:
     try:
         with httpx.Client(base_url=BASE_URL, timeout=5.0) as c:
             c.post("/api/classroom/stop", json={})
-    except Exception:
+    except httpx.HTTPError:
         pass
     return _run_board("stop")
 
@@ -97,7 +96,7 @@ def cmd_doctor(_: argparse.Namespace) -> int:
     try:
         with httpx.Client(base_url=BASE_URL, timeout=2.0) as c:
             checks["server_running"] = c.get("/api/health").status_code == 200
-    except Exception:
+    except httpx.HTTPError:
         checks["server_running"] = False
 
     if checks["agy_path"]:

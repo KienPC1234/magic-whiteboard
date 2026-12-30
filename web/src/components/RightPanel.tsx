@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
   Activity,
   BookOpen,
@@ -8,6 +8,7 @@ import {
   PanelBottomClose,
   PanelBottomOpen,
   Search,
+  X,
 } from "lucide-react";
 import { api } from "../api";
 import type { LectureInfo, LectureStep, SimulationActionButton } from "../types";
@@ -20,8 +21,9 @@ export type SidebarTab = "lecture" | "chat" | "practice" | "sim" | "docs";
 interface RightPanelProps {
   open: boolean;
   tab: SidebarTab;
-  chat: React.ReactNode;
+  renderChat: (visible: boolean) => React.ReactNode;
   onTabChange: (tab: SidebarTab) => void;
+  onClose: () => void;
   width: number;
   sessionId: string | null;
   documents: Array<{ id: string; filename: string; pageCount: number; createdAt: string }>;
@@ -55,8 +57,9 @@ export const RightPanel: React.FC<RightPanelProps> = ({
   width,
   open,
   tab,
-  chat,
+  renderChat,
   onTabChange,
+  onClose,
   sessionId,
   documents,
   exercises,
@@ -84,6 +87,7 @@ export const RightPanel: React.FC<RightPanelProps> = ({
   onRequestExercises,
   onAskExerciseHelp,
 }) => {
+  const panelRef = useRef<HTMLElement>(null);
   const [splitChat, setSplitChat] = useState(false);
   const [docQuery, setDocQuery] = useState("");
   const [docResults, setDocResults] = useState<
@@ -95,6 +99,10 @@ export const RightPanel: React.FC<RightPanelProps> = ({
     }>
   >([]);
   const [docSearching, setDocSearching] = useState(false);
+
+  useEffect(() => {
+    if (open) panelRef.current?.querySelector<HTMLButtonElement>('.studio-panel-nav [aria-pressed="true"]')?.focus({ preventScroll: true });
+  }, [open]);
 
   useEffect(() => {
     if (tab !== "docs" || !sessionId) return;
@@ -122,7 +130,7 @@ export const RightPanel: React.FC<RightPanelProps> = ({
       {icon}
       <span>{label}</span>
       {badge !== undefined && badge > 0 && (
-        <span className="absolute top-1 right-1 px-1 rounded-full bg-amber-500 text-white text-[9px]">{badge}</span>
+        <span className="studio-panel-count" aria-label={`${badge} mục`}>{badge > 9 ? "9+" : badge}</span>
       )}
     </button>
   );
@@ -133,11 +141,16 @@ export const RightPanel: React.FC<RightPanelProps> = ({
   return (
     <aside
       id="classroom-sidebar"
+      ref={panelRef}
       aria-label="Công cụ học tập"
+      hidden={!open}
+      onKeyDown={(event) => {
+        if (event.key === "Escape" && !event.defaultPrevented && !(event.target as HTMLElement).closest("dialog[open]")) {
+          onClose();
+        }
+      }}
       style={{ "--sidebar-width": `${width}px` } as React.CSSProperties}
-      className={`${
-        open ? "flex" : "hidden"
-      } absolute inset-y-0 right-0 w-full max-w-[min(100%,416px)] min-[900px]:w-[var(--sidebar-width)] min-[900px]:relative min-[900px]:max-w-[60%] border-l flex-col min-h-0 shrink-0 z-30 studio-panel`}
+      className="studio-panel"
     >
       <div
         onMouseDown={onStartResize}
@@ -146,30 +159,18 @@ export const RightPanel: React.FC<RightPanelProps> = ({
       />
 
       <nav className="studio-panel-nav" aria-label="Nội dung bài học">
-        <div className="studio-panel-main">
-          {tabBtn("lecture", "Bài giảng", <BookOpen size={15} />, newStepBadge)}
-          {tabBtn("practice", "Luyện tập", <ClipboardCheck size={15} />, pendingExerciseCount)}
-          {tabBtn("chat", "Hỏi AI", <MessageSquare size={15} />)}
-        </div>
-        <div className="studio-panel-more">
-          {tabBtn("sim", "Mô phỏng", <Activity size={13} />)}
-          {tabBtn("docs", "Tài liệu", <FileText size={13} />)}
-          {tab !== "chat" && (
-            <button
-              type="button"
-              onClick={() => setSplitChat((v) => !v)}
-              aria-pressed={splitChat}
-              title="Ghim khung Hỏi AI song song bên dưới"
-            >
-              {splitChat ? <PanelBottomClose size={13} /> : <PanelBottomOpen size={13} />}
-              <span>{splitChat ? "Ẩn chat" : "Ghim chat"}</span>
-            </button>
-          )}
-        </div>
+        {tabBtn("lecture", "Bài giảng", <BookOpen size={17} />, newStepBadge)}
+        {tabBtn("chat", "Hỏi AI", <MessageSquare size={17} />)}
+        {tabBtn("practice", "Luyện tập", <ClipboardCheck size={17} />, pendingExerciseCount)}
+        {tabBtn("sim", "Mô phỏng", <Activity size={17} />)}
+        {tabBtn("docs", "Tài liệu", <FileText size={17} />)}
+        <button className="studio-panel-close" type="button" aria-label="Về bảng" title="Về bảng" onClick={onClose}>
+          <X size={18} />
+        </button>
       </nav>
 
       <div className="flex-1 min-h-0 flex flex-col">
-        <div className={tab === "chat" ? "flex-1 min-h-0 flex flex-col" : showDockedChat ? "flex-1 min-h-0 flex flex-col overflow-hidden" : "flex-1 min-h-0 flex flex-col"}>
+        <div hidden={tab === "chat"} className="studio-panel-content">
           <SimulationLibrary visible={open && tab === "sim"} dark={dark} onEmbed={onEmbedSimulation} />
 
           {tab === "lecture" && (
@@ -268,18 +269,19 @@ export const RightPanel: React.FC<RightPanelProps> = ({
             </div>
           )}
 
-          {tab === "chat" && <div className="flex-1 min-h-0 flex flex-col">{chat}</div>}
         </div>
 
-        {showDockedChat && (
-          <div
-            className={`h-[44%] min-h-[220px] border-t flex flex-col ${
-              dark ? "border-slate-700" : "border-slate-200"
-            }`}
-          >
-            {chat}
-          </div>
+        {tab !== "chat" && (
+          <button type="button" className="studio-dock-toggle" onClick={() => setSplitChat((value) => !value)}
+            aria-pressed={splitChat}>
+            {splitChat ? <PanelBottomClose size={16} /> : <PanelBottomOpen size={16} />}
+            {splitChat ? "Thu gọn chat" : "Ghim Hỏi AI"}
+          </button>
         )}
+        <div hidden={tab !== "chat" && !showDockedChat}
+          className={`studio-panel-chat${showDockedChat ? " studio-panel-chat-docked" : ""}`}>
+          {renderChat(open && (tab === "chat" || showDockedChat))}
+        </div>
       </div>
     </aside>
   );

@@ -10,7 +10,11 @@ import httpx
 import pint
 
 ROOT = Path(__file__).resolve().parent.parent
-BASE_URL = "http://127.0.0.1:8765"
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+from whiteboard.config import DEFAULT_BASE_URL
+
+BASE_URL = DEFAULT_BASE_URL
 
 
 def verify_physics() -> dict[str, float]:

@@ -19,6 +19,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any
 
+from .agent_protocol import AgentSessionProtocol
 from .db import WORKSPACE_ROOT, WhiteboardDB
 from .models import new_id, utc_now_iso
 
@@ -185,7 +186,7 @@ class PersistentAgentSession:
                     creationflags=creationflags,
                 )
             )
-        except Exception as exc:
+        except (OSError, ValueError) as exc:
             self.last_error = f"Không thể khởi chạy agy: {exc}"
             await self.set_status("ERROR", self.last_error)
             return False
@@ -478,7 +479,7 @@ class PersistentAgentSession:
             with self._write_lock:
                 self._proc.stdin.write(json.dumps(payload, ensure_ascii=False) + "\n")
                 self._proc.stdin.flush()
-        except Exception as exc:
+        except (OSError, ValueError, TypeError) as exc:
             err_msg = f"Không gửi được tin nhắn tới agy: {exc}"
             message = self.db.update_chat_message(assistant_msg["id"], status="error", error=err_msg)
             await self.broadcast({"type": "chat_done", "sessionId": self.session_id, "message": message})
@@ -537,19 +538,21 @@ class AgentSessionManager:
     def __init__(self, db: WhiteboardDB, broadcast: BroadcastFn) -> None:
         self.db = db
         self.broadcast = broadcast
-        self._sessions: dict[str, Any] = {}
+        self._sessions: dict[str, AgentSessionProtocol] = {}
         self.lifecycle_lock = asyncio.Lock()
 
-    def get(self, session_id: str) -> Any:
-        from .openai_agent import OpenAICompatAgentSession, load_llm_config
+    def get(self, session_id: str) -> AgentSessionProtocol:
+        from .llm_config import load_llm_config
+        from .openai_agent import OpenAICompatAgentSession
 
         existing = self._sessions.get(session_id)
         if existing is not None:
             return existing
 
         cfg = load_llm_config()
+        inst: AgentSessionProtocol
         if cfg.get("provider") == "openai_compat":
-            inst: Any = OpenAICompatAgentSession(session_id, self.db, self.broadcast)
+            inst = OpenAICompatAgentSession(session_id, self.db, self.broadcast)
         else:
             loop = asyncio.get_running_loop()
             inst = PersistentAgentSession(session_id, self.db, self.broadcast, loop)

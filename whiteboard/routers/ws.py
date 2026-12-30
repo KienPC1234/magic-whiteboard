@@ -32,6 +32,10 @@ def build_ws_router(ctx: AppContext) -> APIRouter:
                 mtype = msg.get("type")
                 if mtype == "ping":
                     await ws.send_text(json.dumps({"type": "pong"}))
+                elif mtype == "element_ack":
+                    el_id = str(msg.get("elementId") or "").strip()
+                    if el_id:
+                        hub.record_element_ack(el_id, str(msg.get("status") or "rendered"))
                 elif mtype == "laser":
                     await hub.broadcast({"type": "laser", "x": msg.get("x"), "y": msg.get("y"), "pageId": msg.get("pageId")})
                 elif mtype == "viewport":
@@ -41,7 +45,7 @@ def build_ws_router(ctx: AppContext) -> APIRouter:
                         db.update_session(sid, viewport=Viewport(**vp))
         except WebSocketDisconnect:
             hub.disconnect(ws)
-        except Exception:
+        except (RuntimeError, OSError):
             hub.disconnect(ws)
 
     return router

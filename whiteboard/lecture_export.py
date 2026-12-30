@@ -10,6 +10,7 @@ import pymupdf
 
 from .db import EXPORTS_DIR, WORKSPACE_ROOT
 from .models import BoardElement, LectureInfo, LectureStep, new_id
+from .pdf_service import pick_unicode_font_path as _pick_unicode_font_path
 
 logger = logging.getLogger(__name__)
 
@@ -35,20 +36,6 @@ def _katex_asset_tags() -> str:
         '          onload="renderMathInElement(document.body, {delimiters:[{left:\'$$\',right:\'$$\',display:true},{left:\'$\',right:\'$\',display:false}]});"></script>'
     )
 
-
-def _pick_unicode_font_path() -> str | None:
-    candidates = [
-        Path("C:/Windows/Fonts/segoeui.ttf"),
-        Path("C:/Windows/Fonts/arial.ttf"),
-        Path("C:/Windows/Fonts/tahoma.ttf"),
-        Path("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"),
-        Path("/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf"),
-        Path("/System/Library/Fonts/Supplemental/Arial Unicode.ttf"),
-    ]
-    for path in candidates:
-        if path.is_file():
-            return str(path)
-    return None
 
 LEVEL_LABELS = {
     "intuition": "Trực giác",
@@ -211,7 +198,7 @@ async def export_lecture_pdf(lecture: LectureInfo, steps: list[LectureStep], ele
             finally:
                 await browser.close()
         return pdf_out
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - Playwright launch/render errors vary by platform and browser install
         logger.warning("Playwright lecture PDF export failed, falling back to PyMuPDF: %s", exc)
 
     # Clean PyMuPDF fallback with structured side-by-side step layout

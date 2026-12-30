@@ -104,6 +104,15 @@ import json
 import sys
 import traceback
 
+try:
+    import resource
+    # Cap address space (512 MB) and CPU time (10s) on POSIX platforms.
+    _MEM_LIMIT = 512 * 1024 * 1024
+    resource.setrlimit(resource.RLIMIT_AS, (_MEM_LIMIT, _MEM_LIMIT))
+    resource.setrlimit(resource.RLIMIT_CPU, (10, 10))
+except (ImportError, ValueError, OSError):
+    pass
+
 code = sys.stdin.read()
 stdout_buf = io.StringIO()
 ns = {"__name__": "__main__"}

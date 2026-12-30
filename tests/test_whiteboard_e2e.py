@@ -250,7 +250,7 @@ def test_mcp_import() -> None:
 def main() -> int:
     run_cli("start")
     try:
-        sess_id, stroke_id = asyncio.run(test_ws_and_flows())
+        sess_id, _stroke_id = asyncio.run(test_ws_and_flows())
         test_mcp_import()
     finally:
         run_cli("stop")

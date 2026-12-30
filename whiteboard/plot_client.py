@@ -18,13 +18,14 @@ Example:
 from __future__ import annotations
 
 import math
-import os
 from collections.abc import Iterable
 from typing import Any
 
 import httpx
 
-DEFAULT_URL = os.environ.get("WHITEBOARD_URL", "http://127.0.0.1:8765")
+from .config import DEFAULT_BASE_URL
+
+DEFAULT_URL = DEFAULT_BASE_URL
 
 
 def _to_clean_float_list(values: Iterable[Any]) -> list[float | None]:

@@ -6,6 +6,7 @@ from typing import Any
 
 from fastapi import APIRouter, HTTPException, Query
 
+from ..config import DEFAULT_HOST
 from ..context import AppContext
 from ..models import BBox, Viewport
 
@@ -22,7 +23,7 @@ def build_core_router(ctx: AppContext) -> APIRouter:
         return {
             "ok": True,
             "server": "running",
-            "host": "127.0.0.1",
+            "host": DEFAULT_HOST,
             "clients": hub.client_count,
             "agentBridgeSeenAt": hub.agent_bridge_seen_at,
             "agentStatus": "waiting" if pending > 0 and hub.agent_status == "idle" else hub.agent_status,

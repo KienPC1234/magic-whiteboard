@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import os
 import subprocess
 import sys
 import webbrowser
@@ -13,9 +12,11 @@ from playwright.sync_api import sync_playwright
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
+from whiteboard.config import DEFAULT_BASE_URL
+
 OUT_DIR = ROOT / "outputs"
 OUT_DIR.mkdir(parents=True, exist_ok=True)
-BASE_URL = "http://127.0.0.1:8765"
+BASE_URL = DEFAULT_BASE_URL
 
 
 def find_existing_chrome() -> str | None:
@@ -32,7 +33,7 @@ def main() -> int:
     # 2. Seed Heat Engine 10-part lesson (verified physics with Pint)
     from scripts.seed_heat_engine_lesson import seed_lesson, verify_physics
     verify_physics()
-    sess_id, page_id, lec_id = seed_lesson()
+    sess_id, _page_id, lec_id = seed_lesson()
 
     # 3. Start persistent agy agent runtime for this Heat Engine classroom session
     with httpx.Client(base_url=BASE_URL, timeout=20.0) as client:
@@ -68,7 +69,7 @@ def main() -> int:
         # Verify all 3 Heat Engine simulations render with zero JS errors
         for sim in ("heat-engine-flow.html", "heat-engine-piston.html", "four-stroke-engine.html"):
             page = browser.new_page(viewport={"width": 1280, "height": 720})
-            page.on("pageerror", lambda err: page_errors.append(f"{sim}: {err}"))
+            page.on("pageerror", lambda err, sim_name=sim: page_errors.append(f"{sim_name}: {err}"))
             page.goto(f"{BASE_URL}/simulations/{sim}", wait_until="networkidle", timeout=15000)
             page.wait_for_timeout(600)
             page.screenshot(path=str(OUT_DIR / f"sim_{sim.replace('.html', '.png')}"))

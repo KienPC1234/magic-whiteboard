@@ -9,6 +9,7 @@ export interface HeatEnginePistonState {
 
 interface HeatEnginePistonWidgetProps {
   dark: boolean;
+  initialState?: Partial<HeatEnginePistonState>;
   externalState?: Partial<HeatEnginePistonState>;
   onStateChange?: (state: HeatEnginePistonState & { relativeVolume: number }) => void;
 }
@@ -34,13 +35,15 @@ function makeParticles(count = 42): Particle[] {
 
 export const HeatEnginePistonWidget: React.FC<HeatEnginePistonWidgetProps> = ({
   dark,
+  initialState,
   externalState,
   onStateChange,
 }) => {
-  const [T, setT] = React.useState(externalState?.temperature ?? 350);
-  const [mode, setMode] = React.useState<"heat" | "hold" | "cool">(externalState?.mode ?? "hold");
-  const [speed, setSpeed] = React.useState(externalState?.speed ?? 1.0);
-  const [playing, setPlaying] = React.useState(externalState?.playing ?? true);
+  const seed = externalState || initialState;
+  const [T, setT] = React.useState(seed?.temperature ?? 350);
+  const [mode, setMode] = React.useState<"heat" | "hold" | "cool">(seed?.mode ?? "hold");
+  const [speed, setSpeed] = React.useState(seed?.speed ?? 1.0);
+  const [playing, setPlaying] = React.useState(seed?.playing ?? true);
   const [showParticles, setShowParticles] = React.useState(true);
   const [showForce, setShowForce] = React.useState(true);
 
