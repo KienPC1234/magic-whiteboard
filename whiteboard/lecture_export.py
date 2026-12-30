@@ -3,12 +3,52 @@
 from __future__ import annotations
 
 import html
+import logging
 from pathlib import Path
 
 import pymupdf
 
-from .db import EXPORTS_DIR
+from .db import EXPORTS_DIR, WORKSPACE_ROOT
 from .models import BoardElement, LectureInfo, LectureStep, new_id
+
+logger = logging.getLogger(__name__)
+
+_KATEX_DIST = WORKSPACE_ROOT / "web" / "node_modules" / "katex" / "dist"
+
+
+def _katex_asset_tags() -> str:
+    css = _KATEX_DIST / "katex.min.css"
+    js = _KATEX_DIST / "katex.min.js"
+    auto = _KATEX_DIST / "contrib" / "auto-render.min.js"
+    if css.is_file() and js.is_file() and auto.is_file():
+        css_url = css.as_uri()
+        js_url = js.as_uri()
+        auto_url = auto.as_uri()
+    else:
+        css_url = "https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css"
+        js_url = "https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"
+        auto_url = "https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js"
+    return (
+        f'<link rel="stylesheet" href="{css_url}" />\n'
+        f'  <script defer src="{js_url}"></script>\n'
+        f'  <script defer src="{auto_url}"\n'
+        '          onload="renderMathInElement(document.body, {delimiters:[{left:\'$$\',right:\'$$\',display:true},{left:\'$\',right:\'$\',display:false}]});"></script>'
+    )
+
+
+def _pick_unicode_font_path() -> str | None:
+    candidates = [
+        Path("C:/Windows/Fonts/segoeui.ttf"),
+        Path("C:/Windows/Fonts/arial.ttf"),
+        Path("C:/Windows/Fonts/tahoma.ttf"),
+        Path("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"),
+        Path("/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf"),
+        Path("/System/Library/Fonts/Supplemental/Arial Unicode.ttf"),
+    ]
+    for path in candidates:
+        if path.is_file():
+            return str(path)
+    return None
 
 LEVEL_LABELS = {
     "intuition": "Trực giác",
@@ -111,10 +151,7 @@ def export_lecture_html(lecture: LectureInfo, steps: list[LectureStep], elements
 <head>
   <meta charset="UTF-8" />
   <title>{html.escape(lecture.title)}</title>
-  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" />
-  <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
-  <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js"
-          onload="renderMathInElement(document.body, {{delimiters:[{{left:'$$',right:'$$',display:true}},{{left:'$',right:'$',display:false}}]}});"></script>
+  {_katex_asset_tags()}
   <style>
     body {{ font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; background: #f8fafc; color: #0f172a; margin: 0; padding: 28px; line-height: 1.68; }}
     .wrap {{ max-width: 980px; margin: 0 auto; }}
@@ -161,31 +198,59 @@ async def export_lecture_pdf(lecture: LectureInfo, steps: list[LectureStep], ele
 
         async with async_playwright() as p:
             browser = await p.chromium.launch(headless=True)
-            page = await browser.new_page()
-            await page.goto(html_path.as_uri(), wait_until="networkidle", timeout=15000)
-            await page.wait_for_timeout(400)
-            await page.pdf(path=str(pdf_out), format="A4", print_background=True, margin={"top": "14mm", "bottom": "14mm", "left": "12mm", "right": "12mm"})
-            await browser.close()
+            try:
+                page = await browser.new_page()
+                await page.goto(html_path.as_uri(), wait_until="domcontentloaded", timeout=15000)
+                await page.wait_for_timeout(500)
+                await page.pdf(
+                    path=str(pdf_out),
+                    format="A4",
+                    print_background=True,
+                    margin={"top": "14mm", "bottom": "14mm", "left": "12mm", "right": "12mm"},
+                )
+            finally:
+                await browser.close()
         return pdf_out
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.warning("Playwright lecture PDF export failed, falling back to PyMuPDF: %s", exc)
 
     # Clean PyMuPDF fallback with structured side-by-side step layout
     doc = pymupdf.open()
     page = doc.new_page(width=595, height=842)
+    font_path = _pick_unicode_font_path()
+    font_kwargs: dict[str, object] = {}
+    if font_path:
+        page.insert_font(fontname="vi_sans", fontfile=font_path)
+        font_kwargs = {"fontname": "vi_sans"}
     y = 44.0
-    page.insert_textbox(pymupdf.Rect(38, y, 557, y + 36), lecture.title, fontsize=17, color=(0.06, 0.09, 0.16))
+    page.insert_textbox(pymupdf.Rect(38, y, 557, y + 36), lecture.title, fontsize=17, color=(0.06, 0.09, 0.16), **font_kwargs)
     y += 38
-    page.insert_textbox(pymupdf.Rect(38, y, 557, y + 18), f"Mon hoc: {lecture.subject} | {len(steps)} buoc giang", fontsize=10, color=(0.35, 0.42, 0.5))
+    page.insert_textbox(
+        pymupdf.Rect(38, y, 557, y + 18),
+        f"Môn học: {lecture.subject} | {len(steps)} bước giảng",
+        fontsize=10,
+        color=(0.35, 0.42, 0.5),
+        **font_kwargs,
+    )
     y += 26
 
     for idx, s in enumerate(steps, 1):
-        if y > 710:
+        narr_txt = s.narration or ""
+        narr_lines = max(4, (len(narr_txt) // 58) + narr_txt.count("\n") + 2)
+        formula_txt = (
+            "Công thức:\n" + "\n".join(s.formulas)
+            if s.formulas
+            else "Liên kết: " + ", ".join(s.elementIds[:8])
+        )
+        formula_lines = max(4, (len(formula_txt) // 28) + formula_txt.count("\n") + 2)
+        box_h = max(120.0, min(560.0, max(narr_lines, formula_lines) * 13.5))
+        if y + box_h + 36 > 800:
             page = doc.new_page(width=595, height=842)
+            if font_path:
+                page.insert_font(fontname="vi_sans", fontfile=font_path)
             y = 44.0
-        box_h = 128.0
         rect_title = pymupdf.Rect(38, y, 557, y + 22)
-        page.insert_textbox(rect_title, f"{idx}. {s.title}", fontsize=12, color=(0.11, 0.31, 0.85))
+        page.insert_textbox(rect_title, f"{idx}. {s.title}", fontsize=12, color=(0.11, 0.31, 0.85), **font_kwargs)
         y += 22
         left_rect = pymupdf.Rect(38, y, 365, y + box_h)
         right_rect = pymupdf.Rect(378, y, 557, y + box_h)
@@ -194,19 +259,33 @@ async def export_lecture_pdf(lecture: LectureInfo, steps: list[LectureStep], ele
         sh.finish(color=(0.82, 0.86, 0.91), fill=(0.97, 0.98, 0.99), width=0.8)
         sh.commit()
 
-        narr_txt = s.narration[:520]
-        page.insert_textbox(left_rect, narr_txt, fontsize=9.5, color=(0.1, 0.14, 0.2))
-        formula_txt = "Cong thuc:\n" + "\n".join(s.formulas) if s.formulas else "Lien ket: " + ", ".join(s.elementIds[:4])
-        page.insert_textbox(pymupdf.Rect(386, y + 8, 549, y + box_h - 6), formula_txt[:260], fontsize=9, color=(0.2, 0.26, 0.38))
+        page.insert_textbox(left_rect, narr_txt, fontsize=9.5, color=(0.1, 0.14, 0.2), **font_kwargs)
+        page.insert_textbox(
+            pymupdf.Rect(386, y + 8, 549, y + box_h - 6),
+            formula_txt,
+            fontsize=9,
+            color=(0.2, 0.26, 0.38),
+            **font_kwargs,
+        )
         y += box_h + 14
 
-        for exp in s.explanations[:2]:
-            if y > 760:
+        for exp in s.explanations:
+            exp_lines = max(2, (len(exp.content) // 85) + exp.content.count("\n") + 2)
+            exp_h = max(34.0, min(220.0, exp_lines * 12.5))
+            if y + exp_h > 800:
                 page = doc.new_page(width=595, height=842)
+                if font_path:
+                    page.insert_font(fontname="vi_sans", fontfile=font_path)
                 y = 44.0
             lbl = LEVEL_LABELS.get(exp.level, exp.level)
-            page.insert_textbox(pymupdf.Rect(46, y, 548, y + 48), f"[{lbl}] {exp.content[:260]}", fontsize=8.8, color=(0.12, 0.25, 0.55))
-            y += 52
+            page.insert_textbox(
+                pymupdf.Rect(46, y, 548, y + exp_h),
+                f"[{lbl}] {exp.content}",
+                fontsize=8.8,
+                color=(0.12, 0.25, 0.55),
+                **font_kwargs,
+            )
+            y += exp_h + 6
 
     doc.save(str(pdf_out))
     doc.close()

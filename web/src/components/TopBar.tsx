@@ -1,32 +1,24 @@
-import React from "react";
+import { useEffect, useRef, useState } from "react";
 import {
-  Download,
-  FileUp,
-  Moon,
-  PanelRightClose,
-  PanelRightOpen,
-  Plus,
-  Redo2,
-  Sun,
-  Undo2,
-  PlayCircle,
-  Eye,
-  EyeOff,
+  Award, BookOpen, ChevronDown, Download, Ellipsis, Eye, EyeOff, FileUp, FolderOpen,
+  GraduationCap, Moon, PanelRightClose, PanelRightOpen, PlayCircle, Plus, Redo2, Settings2, Sun, Undo2,
 } from "lucide-react";
 import type { BackgroundType, PageInfo, SessionInfo } from "../types";
 
 interface TopBarProps {
   session: SessionInfo | null;
-  sessions: SessionInfo[];
   pages: PageInfo[];
   activePageId: string;
   wsConnected: boolean;
   agentStatus: string;
   agentBridgeSeenAt?: string | null;
   pendingCount: number;
+  dueReviewCount?: number;
   followTeacher: boolean;
   rightOpen: boolean;
-  onSelectSession: (id: string) => void;
+  onOpenDashboard?: () => void;
+  onOpenWrapup?: () => void;
+  onOpenSessions?: () => void;
   onNewSession: () => void;
   onSelectPage: (id: string) => void;
   onAddPage: () => void;
@@ -40,238 +32,170 @@ interface TopBarProps {
   onOpenExport: () => void;
   onToggleReplay: () => void;
   onToggleRight: () => void;
+  onOpenLLMSettings?: () => void;
 }
 
-export const TopBar: React.FC<TopBarProps> = ({
-  session,
-  sessions,
-  pages,
-  activePageId,
-  wsConnected,
-  agentStatus,
-  agentBridgeSeenAt,
-  pendingCount,
-  followTeacher,
-  rightOpen,
-  onSelectSession,
-  onNewSession,
-  onSelectPage,
-  onAddPage,
-  onChangeBg,
-  onUndoStudent,
-  onRedoStudent,
-  onUndoAgent,
-  onToggleTheme,
-  onToggleFollowTeacher,
-  onOpenImport,
-  onOpenExport,
-  onToggleReplay,
-  onToggleRight,
-}) => {
-  const activePage = pages.find((p) => p.id === activePageId);
+export function TopBar({
+  session, pages, activePageId, wsConnected, agentStatus, agentBridgeSeenAt, pendingCount, dueReviewCount = 0,
+  followTeacher, rightOpen, onOpenDashboard, onOpenWrapup, onOpenSessions, onNewSession, onSelectPage, onAddPage, onChangeBg,
+  onUndoStudent, onRedoStudent, onUndoAgent, onToggleTheme, onToggleFollowTeacher,
+  onOpenImport, onOpenExport, onToggleReplay, onToggleRight, onOpenLLMSettings,
+}: TopBarProps) {
+  const [menu, setMenu] = useState<"pages" | "actions" | null>(null);
+  const headerRef = useRef<HTMLElement>(null);
+  const pagesRef = useRef<HTMLDivElement>(null);
+  const actionsRef = useRef<HTMLDivElement>(null);
+  const activePage = pages.find((page) => page.id === activePageId);
+  const pageIndex = pages.findIndex((page) => page.id === activePageId);
   const dark = session?.theme === "dark";
 
-  const statusColor = !wsConnected
-    ? "bg-red-500"
-    : agentStatus === "processing"
-    ? "bg-blue-500 animate-pulse"
-    : pendingCount > 0
-    ? "bg-amber-500"
-    : agentBridgeSeenAt
-    ? "bg-emerald-500"
-    : "bg-slate-400";
+  useEffect(() => {
+    if (!menu) return;
+    const region = menu === "pages" ? pagesRef.current : actionsRef.current;
+    const closeOutside = (event: PointerEvent) => {
+      if (!region?.contains(event.target as Node)) setMenu(null);
+    };
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      setMenu(null);
+      region?.querySelector("button")?.focus();
+    };
+    document.addEventListener("pointerdown", closeOutside);
+    headerRef.current?.addEventListener("keydown", closeOnEscape);
+    const header = headerRef.current;
+    return () => {
+      document.removeEventListener("pointerdown", closeOutside);
+      header?.removeEventListener("keydown", closeOnEscape);
+    };
+  }, [menu]);
 
-  const statusLabel = !wsConnected
-    ? "Offline"
-    : agentStatus === "processing"
-    ? "Agent đang viết..."
-    : pendingCount > 0
-    ? `Waiting for Agent (${pendingCount})`
-    : agentBridgeSeenAt
-    ? "Agent bridge ready"
-    : "Server connected";
+  const status = !wsConnected ? "Mất kết nối" : agentStatus === "processing" ? "AI đang viết"
+    : pendingCount > 0 ? `${pendingCount} câu hỏi đang chờ` : agentBridgeSeenAt ? "AI đã kết nối" : "Đã kết nối";
+
+  const actions = [
+    { label: "Tạo bài học", icon: Plus, run: onNewSession },
+    { label: "Tổng kết buổi học", icon: Award, run: onOpenWrapup },
+    { label: "Hoàn tác của AI", icon: Undo2, run: onUndoAgent },
+    { label: "Xem lại bài giảng", icon: PlayCircle, run: onToggleReplay },
+    { label: "Nhập PDF hoặc ảnh", icon: FileUp, run: onOpenImport },
+    { label: "Xuất PNG, PDF hoặc JSON", icon: Download, run: onOpenExport },
+    { label: "Cài đặt AI", icon: Settings2, run: onOpenLLMSettings },
+    { label: dark ? "Giao diện sáng" : "Giao diện tối", icon: dark ? Sun : Moon, run: onToggleTheme },
+  ];
 
   return (
-    <header
-      className={`h-12 px-3 flex items-center justify-between gap-2 border-b shrink-0 z-30 ${
-        dark ? "bg-slate-900 border-slate-700 text-slate-100" : "bg-white border-slate-200 text-slate-900"
-      }`}
-    >
-      {/* Left: Session & Pages */}
-      <div className="flex items-center gap-2 min-w-0">
-        <div className="flex items-center gap-1.5 font-semibold text-sm shrink-0">
-          <span className="w-2.5 h-2.5 rounded-full bg-blue-600 inline-block" />
-          <span className="hidden sm:inline">AI Whiteboard</span>
+    <header className="studio-topbar" ref={headerRef}>
+      <div className="studio-session">
+        <div className="studio-brand" aria-label="AI Classroom" title="AI Classroom">
+          <span className="studio-brand-icon"><BookOpen size={19} strokeWidth={1.7} /></span>
+          <span>AI Classroom</span>
         </div>
-
-        <select
-          value={session?.id || ""}
-          onChange={(e) => onSelectSession(e.target.value)}
-          className={`text-xs rounded-md px-2 py-1 border max-w-[165px] truncate ${
-            dark ? "bg-slate-800 border-slate-700 text-slate-100" : "bg-slate-50 border-slate-200"
-          }`}
-          title="Chuyển phiên học"
-        >
-          {sessions.map((s) => (
-            <option key={s.id} value={s.id}>
-              {s.title}
-            </option>
-          ))}
-        </select>
-
-        <button
-          onClick={onNewSession}
-          className={`p-1 rounded-md border text-xs ${
-            dark ? "border-slate-700 hover:bg-slate-800" : "border-slate-200 hover:bg-slate-100"
-          }`}
-          title="Tạo phiên học mới"
-        >
-          <Plus size={14} />
-        </button>
-
-        <div className="h-5 w-px bg-slate-300/60 mx-1 hidden md:block" />
-
-        <div className="hidden md:flex items-center gap-1 max-w-[300px] overflow-x-auto">
-          {pages.map((p) => (
-            <button
-              key={p.id}
-              onClick={() => onSelectPage(p.id)}
-              className={`px-2 py-0.5 text-xs rounded whitespace-nowrap border transition ${
-                p.id === activePageId
-                  ? "bg-blue-600 text-white border-blue-600"
-                  : dark
-                  ? "bg-slate-800 border-slate-700 text-slate-300 hover:bg-slate-700"
-                  : "bg-slate-50 border-slate-200 text-slate-600 hover:bg-slate-100"
-              }`}
-            >
-              {p.title}
-            </button>
-          ))}
+        {onOpenDashboard && (
           <button
-            onClick={onAddPage}
-            className={`px-1.5 py-0.5 text-xs rounded border ${
-              dark ? "border-slate-700 hover:bg-slate-800" : "border-slate-200 hover:bg-slate-100"
-            }`}
-            title="Thêm trang mới"
+            type="button"
+            onClick={onOpenDashboard}
+            className="studio-button studio-overview relative"
+            aria-label="Tổng quan học tập"
+            title="Tổng quan học tập, tiến độ và lịch ôn tập"
           >
-            +
+            <GraduationCap size={16} />
+            <span>Tổng quan</span>
+            {dueReviewCount > 0 && (
+              <span className="ml-1 px-1.5 py-0.2 rounded-full bg-amber-500 text-white text-[10px] font-semibold">
+                {dueReviewCount}
+              </span>
+            )}
           </button>
+        )}
+        <button type="button" onClick={onOpenSessions} className="studio-button studio-session-title"
+          aria-label="Quản lý danh sách các bài học" title={session?.title || "Chọn bài học"}>
+          <FolderOpen size={16} />
+          <span>{session?.title || "Chọn bài học"}</span>
+          <ChevronDown size={13} />
+        </button>
+        <button
+          type="button"
+          onClick={onNewSession}
+          className="studio-button studio-primary"
+          title="Tạo bài học mới (có thể nhờ AI tự soạn bài & vẽ bảng)"
+        >
+          <Plus size={15} />
+          <span>Bài mới</span>
+        </button>
+        <div ref={pagesRef} className="studio-pages">
+          <button type="button" onClick={() => setMenu(menu === "pages" ? null : "pages")}
+            className="studio-button studio-page-button" aria-expanded={menu === "pages"}
+            aria-label="Chuyển trang trong bài học" title={activePage?.title}>
+            <span className="studio-page-index">{pageIndex + 1}/{pages.length}</span>
+            <span className="studio-page-name">{activePage?.title || "Trang"}</span>
+            <ChevronDown size={13} />
+          </button>
+          {menu === "pages" && (
+            <div className="studio-popover studio-page-menu">
+              <p className="studio-menu-title">Các trang trong bài học</p>
+              <div className="studio-page-list">
+                {pages.map((page, index) => (
+                  <button type="button" key={page.id} className="studio-menu-row"
+                    aria-current={page.id === activePageId ? "page" : undefined}
+                    onClick={() => { onSelectPage(page.id); setMenu(null); pagesRef.current?.querySelector("button")?.focus(); }}>
+                    <span className="studio-page-index">{index + 1}</span>
+                    <span>{page.title}</span>
+                  </button>
+                ))}
+              </div>
+              <button type="button" className="studio-menu-row" onClick={() => { onAddPage(); setMenu(null); pagesRef.current?.querySelector("button")?.focus(); }}>
+                <Plus size={16} /> Thêm trang mới
+              </button>
+            </div>
+          )}
         </div>
       </div>
-
-      {/* Center/Right: Actions & Status */}
-      <div className="flex items-center gap-1.5 shrink-0">
-        <div
-          className={`hidden lg:flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs border ${
-            dark ? "bg-slate-800 border-slate-700 text-slate-200" : "bg-slate-50 border-slate-200 text-slate-700"
-          }`}
-          title="Trạng thái kết nối thực tế"
-        >
-          <span className={`w-2 h-2 rounded-full ${statusColor}`} />
-          <span>{statusLabel}</span>
+      <div className="studio-header-actions">
+        <div className="studio-status" data-online={wsConnected} role="status" title={status}>
+          <span /> <span className="studio-status-label">{status}</span>
         </div>
-
-        <select
-          value={activePage?.background || "grid"}
-          onChange={(e) => onChangeBg(e.target.value as BackgroundType)}
-          className={`hidden sm:block text-xs rounded-md px-1.5 py-1 border ${
-            dark ? "bg-slate-800 border-slate-700 text-slate-100" : "bg-slate-50 border-slate-200"
-          }`}
-          title="Nền bảng"
-        >
-          <option value="grid">Ô vuông</option>
-          <option value="dotted">Chấm bi</option>
-          <option value="ruled">Kẻ ngang</option>
-          <option value="blank">Trắng</option>
-        </select>
-
-        <button
-          onClick={onUndoStudent}
-          className={`p-1.5 rounded-md border ${dark ? "border-slate-700 hover:bg-slate-800" : "border-slate-200 hover:bg-slate-100"}`}
-          title="Undo nét của bạn (Ctrl+Z)"
-        >
-          <Undo2 size={14} />
-        </button>
-        <button
-          onClick={onRedoStudent}
-          className={`p-1.5 rounded-md border ${dark ? "border-slate-700 hover:bg-slate-800" : "border-slate-200 hover:bg-slate-100"}`}
-          title="Redo (Ctrl+Y)"
-        >
-          <Redo2 size={14} />
-        </button>
-        <button
-          onClick={onUndoAgent}
-          className={`px-2 py-1 rounded-md border text-xs hidden sm:inline-flex items-center gap-1 ${
-            dark
-              ? "border-blue-800 bg-blue-950/60 text-blue-300 hover:bg-blue-900/60"
-              : "border-blue-200 bg-blue-50 text-blue-700 hover:bg-blue-100"
-          }`}
-          title="Hoàn tác nhóm thao tác gần nhất của AI (giữ nguyên nét bạn viết)"
-        >
-          <Undo2 size={12} />
-          AI
-        </button>
-
-        <button
-          onClick={onToggleFollowTeacher}
-          className={`p-1.5 rounded-md border ${
-            followTeacher
-              ? "bg-blue-600 text-white border-blue-600"
-              : dark
-              ? "border-slate-700 hover:bg-slate-800"
-              : "border-slate-200 hover:bg-slate-100"
-          }`}
-          title={followTeacher ? "Tắt Follow Teacher" : "Bật Follow Teacher (tự di chuyển camera theo AI)"}
-        >
-          {followTeacher ? <Eye size={14} /> : <EyeOff size={14} />}
-        </button>
-
-        <button
-          onClick={onToggleReplay}
-          className={`p-1.5 rounded-md border ${dark ? "border-slate-700 hover:bg-slate-800" : "border-slate-200 hover:bg-slate-100"}`}
-          title="Xem lại quá trình giảng bài (Replay)"
-        >
-          <PlayCircle size={14} />
-        </button>
-
-        <button
-          onClick={onOpenImport}
-          className={`p-1.5 rounded-md border ${dark ? "border-slate-700 hover:bg-slate-800" : "border-slate-200 hover:bg-slate-100"}`}
-          title="Chèn PDF / Ảnh"
-        >
-          <FileUp size={14} />
-        </button>
-        <button
-          onClick={onOpenExport}
-          className={`p-1.5 rounded-md border ${dark ? "border-slate-700 hover:bg-slate-800" : "border-slate-200 hover:bg-slate-100"}`}
-          title="Xuất PNG / PDF / JSON"
-        >
-          <Download size={14} />
-        </button>
-
-        <button
-          onClick={onToggleTheme}
-          className={`p-1.5 rounded-md border ${dark ? "border-slate-700 hover:bg-slate-800" : "border-slate-200 hover:bg-slate-100"}`}
-          title="Đổi giao diện Sáng / Tối"
-        >
-          {dark ? <Sun size={14} /> : <Moon size={14} />}
-        </button>
-
-        <button
-          onClick={onToggleRight}
-          className={`p-1.5 rounded-md border relative ${
-            dark ? "border-slate-700 hover:bg-slate-800" : "border-slate-200 hover:bg-slate-100"
-          }`}
-          title="Ẩn/hiện bảng câu hỏi & công cụ"
-        >
-          {rightOpen ? <PanelRightClose size={14} /> : <PanelRightOpen size={14} />}
-          {pendingCount > 0 && !rightOpen && (
-            <span className="absolute -top-1 -right-1 w-4 h-4 rounded-full bg-amber-500 text-white text-[10px] flex items-center justify-center">
-              {pendingCount}
-            </span>
+        <div className="studio-edit-actions">
+          <button type="button" className="studio-icon" title="Hoàn tác (Ctrl+Z)" aria-label="Hoàn tác" onClick={onUndoStudent}><Undo2 size={17} /></button>
+          <button type="button" className="studio-icon" title="Làm lại (Ctrl+Y)" aria-label="Làm lại" onClick={onRedoStudent}><Redo2 size={17} /></button>
+        </div>
+        <div ref={actionsRef} className="studio-actions-menu">
+          <button type="button" className="studio-icon" aria-label="Tùy chọn bảng" title="Tùy chọn bảng"
+            aria-expanded={menu === "actions"} onClick={() => setMenu(menu === "actions" ? null : "actions")}>
+            <Ellipsis size={20} />
+          </button>
+          {menu === "actions" && (
+            <div className="studio-popover studio-more-menu">
+              <label className="studio-background-setting">
+                <span>Nền bảng</span>
+                <select value={activePage?.background || "grid"} onChange={(event) => onChangeBg(event.target.value as BackgroundType)}>
+                  <option value="grid">Ô vuông</option>
+                  <option value="dotted">Chấm</option>
+                  <option value="ruled">Kẻ ngang</option>
+                  <option value="blank">Trơn</option>
+                </select>
+              </label>
+              <button type="button" className="studio-menu-row" onClick={onToggleFollowTeacher} aria-pressed={followTeacher}>
+                {followTeacher ? <Eye size={16} /> : <EyeOff size={16} />} Theo dõi giáo viên
+              </button>
+              {actions.map(({ label, icon: Icon, run }) => run && (
+                <button type="button" key={label} className="studio-menu-row" onClick={() => {
+                  setMenu(null);
+                  actionsRef.current?.querySelector("button")?.focus();
+                  run();
+                }}>
+                  <Icon size={16} /> {label}
+                </button>
+              ))}
+            </div>
           )}
+        </div>
+        <button type="button" onClick={onToggleRight} className="studio-button studio-sidebar-toggle"
+          aria-controls="classroom-sidebar" aria-expanded={rightOpen}
+          aria-label={rightOpen ? "Đóng thanh bên" : "Mở thanh bên"} title={rightOpen ? "Đóng thanh bên" : "Mở thanh bên"}>
+          {rightOpen ? <PanelRightClose size={17} /> : <PanelRightOpen size={17} />}
+          <span>Học cùng AI</span>
         </button>
       </div>
     </header>
   );
-};
+}

@@ -146,15 +146,51 @@
     ctx.restore();
   }
 
+  function applyTheme(theme) {
+    var mode = theme === "dark" ? "dark" : "light";
+    document.documentElement.setAttribute("data-theme", mode);
+  }
+
+  function createEmitter(simId, throttleMs) {
+    var timer = null;
+    var lastPayload = null;
+    var delay = typeof throttleMs === "number" ? throttleMs : 120;
+
+    return function emitState(state) {
+      lastPayload = state;
+      if (!window.parent || window.parent === window) return;
+      if (timer) return;
+      timer = window.setTimeout(function () {
+        timer = null;
+        window.parent.postMessage(
+          { type: "wb_sim_state", simId: simId, state: lastPayload },
+          window.location.origin
+        );
+      }, delay);
+    };
+  }
+
   function bindBridge(simId, onAction, getState) {
+    var emitState = createEmitter(simId, 120);
+
     window.addEventListener("message", function (event) {
       if (event.origin !== window.location.origin) return;
       var msg = event.data;
-      if (!msg || msg.type !== "wb_sim_action") return;
+      if (!msg) return;
+
+      if (msg.type === "wb_sim_theme") {
+        applyTheme(msg.theme);
+        if (typeof onAction === "function") {
+          try { onAction({}, msg); } catch (_) {}
+        }
+        return;
+      }
+
+      if (msg.type !== "wb_sim_action") return;
       if (msg.target && msg.target !== "*" && msg.target !== simId) return;
       var params = msg.params || {};
       try {
-        onAction(params, msg);
+        if (typeof onAction === "function") onAction(params, msg);
         if (window.parent && window.parent !== window) {
           window.parent.postMessage(
             {
@@ -173,18 +209,105 @@
     });
 
     if (window.parent && window.parent !== window) {
-      window.parent.postMessage({ type: "wb_sim_ready", simId: simId }, window.location.origin);
+      window.parent.postMessage(
+        {
+          type: "wb_sim_ready",
+          simId: simId,
+          state: typeof getState === "function" ? getState() : undefined,
+        },
+        window.location.origin
+      );
     }
+
+    return {
+      emitState: emitState,
+      setTheme: applyTheme,
+    };
+  }
+
+  function createControls(container, schema, state, onChange) {
+    if (!container || !Array.isArray(schema)) return {};
+    var bindings = {};
+    container.innerHTML = "";
+
+    schema.forEach(function (item) {
+      var wrap = document.createElement("div");
+      wrap.className = "sim-control";
+
+      if (item.type === "range") {
+        var label = document.createElement("label");
+        var nameSpan = document.createElement("span");
+        nameSpan.textContent = item.label || item.key;
+        var valSpan = document.createElement("span");
+        valSpan.className = "sim-mono";
+        var formatVal = item.format || function (v) { return String(v) + (item.unit ? " " + item.unit : ""); };
+        valSpan.textContent = formatVal(state[item.key]);
+        label.appendChild(nameSpan);
+        label.appendChild(valSpan);
+
+        var input = document.createElement("input");
+        input.type = "range";
+        input.min = item.min;
+        input.max = item.max;
+        input.step = item.step || 0.1;
+        input.value = state[item.key];
+        input.addEventListener("input", function () {
+          var v = parseFloat(input.value);
+          state[item.key] = v;
+          valSpan.textContent = formatVal(v);
+          if (typeof onChange === "function") onChange(item.key, v, state);
+        });
+
+        wrap.appendChild(label);
+        wrap.appendChild(input);
+        bindings[item.key] = function (v) {
+          input.value = v;
+          valSpan.textContent = formatVal(v);
+        };
+      } else if (item.type === "select") {
+        var sl = document.createElement("label");
+        sl.textContent = item.label || item.key;
+        var sel = document.createElement("select");
+        (item.options || []).forEach(function (opt) {
+          var o = document.createElement("option");
+          o.value = opt.value;
+          o.textContent = opt.label;
+          sel.appendChild(o);
+        });
+        sel.value = state[item.key];
+        sel.addEventListener("change", function () {
+          state[item.key] = sel.value;
+          if (typeof onChange === "function") onChange(item.key, sel.value, state);
+        });
+        wrap.appendChild(sl);
+        wrap.appendChild(sel);
+        bindings[item.key] = function (v) { sel.value = v; };
+      }
+
+      container.appendChild(wrap);
+    });
+
+    return {
+      sync: function () {
+        Object.keys(bindings).forEach(function (k) {
+          if (Object.prototype.hasOwnProperty.call(state, k)) {
+            bindings[k](state[k]);
+          }
+        });
+      },
+    };
   }
 
   global.SimSDK = {
-    version: "1.0.0",
+    version: "1.2.0",
     setupCanvas: setupCanvas,
     rk4Step: rk4Step,
     drawGrid: drawGrid,
     drawArrow: drawArrow,
     drawAxes: drawAxes,
     drawSeries: drawSeries,
+    applyTheme: applyTheme,
     bindBridge: bindBridge,
+    createControls: createControls,
   };
 })(window);

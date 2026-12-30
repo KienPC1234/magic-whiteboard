@@ -1,0 +1,96 @@
+import React from "react";
+import ReactMarkdown from "react-markdown";
+import rehypeKatex from "rehype-katex";
+import remarkGfm from "remark-gfm";
+import remarkMath from "remark-math";
+import { cn } from "../utils/cn";
+
+interface RichTextProps {
+  text: string;
+  className?: string;
+  compact?: boolean;
+}
+
+const RichTextInner: React.FC<RichTextProps> = ({ text, className, compact = false }) => {
+  return (
+    <div
+      className={cn(
+        compact
+          ? "leading-[1.62] break-words [&_.katex]:px-0.5 [&_.katex-display]:my-2 [&_.katex-display]:overflow-x-auto [&_.katex-display]:py-1 [&_.katex]:leading-normal"
+          : "leading-[1.9] break-words [&_.katex]:px-0.5 [&_.katex]:text-[1.02em] [&_.katex-display]:my-3.5 [&_.katex-display]:overflow-x-auto [&_.katex-display]:py-2 [&_.katex]:leading-normal",
+        className
+      )}
+    >
+      <ReactMarkdown
+        remarkPlugins={[remarkGfm, remarkMath]}
+        rehypePlugins={[[rehypeKatex, { throwOnError: false }]]}
+        components={{
+          p: ({ children }) => (
+            <p className={compact ? "my-1 leading-[1.55] first:mt-0 last:mb-0" : "my-2.5 leading-[1.82] first:mt-0 last:mb-0"}>
+              {children}
+            </p>
+          ),
+          ul: ({ children }) => (
+            <ul className={compact ? "list-disc pl-4 space-y-1 my-1" : "list-disc pl-5 space-y-2 my-2.5"}>
+              {children}
+            </ul>
+          ),
+          ol: ({ children }) => (
+            <ol className={compact ? "list-decimal pl-4 space-y-1 my-1" : "list-decimal pl-5 space-y-2 my-2.5"}>
+              {children}
+            </ol>
+          ),
+          li: ({ children }) => <li className={compact ? "leading-[1.5]" : "leading-[1.8]"}>{children}</li>,
+          h1: ({ children }) => <h1 className={compact ? "font-bold text-[1.08em] mt-2 mb-1 first:mt-0" : "font-bold text-[1.14em] mt-4 mb-2 first:mt-0"}>{children}</h1>,
+          h2: ({ children }) => <h2 className={compact ? "font-bold text-[1.04em] mt-1.5 mb-1 first:mt-0" : "font-bold text-[1.08em] mt-3.5 mb-1.5 first:mt-0"}>{children}</h2>,
+          h3: ({ children }) => <h3 className={compact ? "font-semibold text-[1em] mt-1.5 mb-0.5 first:mt-0" : "font-semibold text-[1.02em] mt-3 mb-1 first:mt-0"}>{children}</h3>,
+          blockquote: ({ children }) => (
+            <blockquote className={compact ? "my-1.5 pl-2.5 border-l-2 border-blue-500/60 opacity-90" : "my-3 pl-3 border-l-3 border-blue-500/60 opacity-90"}>
+              {children}
+            </blockquote>
+          ),
+          table: ({ children }) => (
+            <div className="my-2 overflow-x-auto rounded-lg border border-slate-300/60 dark:border-slate-700">
+              <table className="w-full text-left border-collapse text-[0.92em]">{children}</table>
+            </div>
+          ),
+          thead: ({ children }) => <thead className="bg-slate-500/10">{children}</thead>,
+          th: ({ children }) => (
+            <th className="px-2.5 py-1.5 border-b border-slate-300/60 dark:border-slate-700 font-semibold">
+              {children}
+            </th>
+          ),
+          td: ({ children }) => (
+            <td className="px-2.5 py-1.5 border-b border-slate-300/30 dark:border-slate-800">
+              {children}
+            </td>
+          ),
+          code: ({ className: codeClass, children, ...props }) => {
+            const isBlock = Boolean(codeClass && codeClass.startsWith("language-"));
+            if (isBlock) {
+              return (
+                <pre className="my-1.5 p-2.5 rounded-lg bg-slate-900 text-slate-100 text-[0.85em] font-mono overflow-x-auto">
+                  <code className={codeClass} {...props}>
+                    {children}
+                  </code>
+                </pre>
+              );
+            }
+            return (
+              <code
+                className="px-1 py-0.5 rounded bg-slate-500/15 font-mono text-[0.88em]"
+                {...props}
+              >
+                {children}
+              </code>
+            );
+          },
+        }}
+      >
+        {text}
+      </ReactMarkdown>
+    </div>
+  );
+};
+
+export const RichText = React.memo(RichTextInner);

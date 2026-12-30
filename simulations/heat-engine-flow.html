@@ -9,7 +9,7 @@
   <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js"
           onload="renderMathInElement(document.body, {delimiters:[{left:'$$',right:'$$',display:true},{left:'$',right:'$',display:false}]});"></script>
   <style>
-    :root { --bg:#f8fafc; --card:#fff; --text:#0f172a; --muted:#475569; --border:#e2e8f0; --hot:#dc2626; --work:#16a34a; --cold:#2563eb; --warn:#d97706; }
+    :root { --bg:var(--sim-bg, #f8fafc); --card:var(--sim-surface, #fff); --text:var(--sim-text, #0f172a); --muted:var(--sim-muted, #475569); --border:var(--sim-border, #e2e8f0); --hot:#dc2626; --work:#16a34a; --cold:#2563eb; --warn:#d97706; }
     * { box-sizing:border-box; }
     body { margin:0; font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; background:var(--bg); color:var(--text); line-height:1.5; }
     .wrap { max-width:1180px; margin:0 auto; padding:16px; }
@@ -37,30 +37,37 @@
     button:hover { background:#f1f5f9; }
     @media (max-width:860px) { .grid { grid-template-columns:1fr; } }
   </style>
+  <link id="experiment-theme" rel="stylesheet" href="/engine/core/sim-theme.css" />
+  <script>
+    if (location.protocol === "file:") {
+      document.getElementById("experiment-theme").href = "../visualization-engine/core/sim-theme.css";
+    }
+  </script>
 </head>
-<body>
+<body class="sim-experiment">
   <div class="wrap">
-    <h1>Động cơ nhiệt: Dòng năng lượng &amp; Hiệu suất</h1>
+    <h1>Dòng năng lượng của động cơ nhiệt</h1>
     <p class="sub">Quan sát quan hệ bảo toàn năng lượng trong một chu trình: $A = Q_1 - Q_2$ và $H = \frac{A}{Q_1}$. (Q₁, Q₂ là độ lớn nhiệt lượng.)</p>
 
     <div class="grid">
       <div class="card">
-        <canvas id="sankeyCanvas"></canvas>
-        <canvas id="barCanvas"></canvas>
+        <canvas id="sankeyCanvas" role="img" aria-label="Dòng nhiệt và công có ích"></canvas>
+        <canvas id="barCanvas" role="img" aria-label="So sánh hiệu suất của động cơ"></canvas>
       </div>
       <div class="card">
+        <h2 class="sim-controls-heading">Điều khiển</h2>
         <div class="btn-row">
           <button onclick="setPreset(1000,600,600,300)">Ví dụ chuẩn (40%)</button>
           <button onclick="setPreset(1200,900,600,300)">Động cơ xăng (~25%)</button>
-          <button onclick="setPreset(1000,450,800,300)">Vượt Carnot (kiểm chứng)</button>
+          <button onclick="setPreset(1000,300,800,300)">Vượt Carnot (kiểm chứng)</button>
         </div>
 
         <div class="control">
-          <label><span>Nhiệt lượng nhận vào Q₁ (J)</span><span id="q1Val">1000 J</span></label>
+          <label for="q1Slider"><span>Nhiệt lượng nhận vào Q₁ (J)</span><span id="q1Val">1000 J</span></label>
           <input id="q1Slider" type="range" min="200" max="2500" step="50" value="1000" />
         </div>
         <div class="control">
-          <label><span>Nhiệt lượng thải ra Q₂ (J)</span><span id="q2Val">600 J</span></label>
+          <label for="q2Slider"><span>Nhiệt lượng thải ra Q₂ (J)</span><span id="q2Val">600 J</span></label>
           <input id="q2Slider" type="range" min="50" max="1000" step="10" value="600" />
         </div>
 
@@ -70,11 +77,11 @@
             <span class="badge">Kiến thức mở rộng</span>
           </div>
           <div class="control">
-            <label><span>Nhiệt độ nguồn nóng T₁ (K)</span><span id="t1Val">600 K</span></label>
+            <label for="t1Slider"><span>Nhiệt độ nguồn nóng T₁ (K)</span><span id="t1Val">600 K</span></label>
             <input id="t1Slider" type="range" min="350" max="1200" step="10" value="600" />
           </div>
           <div class="control">
-            <label><span>Nhiệt độ nguồn lạnh T₂ (K)</span><span id="t2Val">300 K</span></label>
+            <label for="t2Slider"><span>Nhiệt độ nguồn lạnh T₂ (K)</span><span id="t2Val">300 K</span></label>
             <input id="t2Slider" type="range" min="200" max="580" step="10" value="300" />
           </div>
         </div>
@@ -92,7 +99,10 @@
     </div>
   </div>
 
+  <script src="/engine/core/sim-sdk.js"></script>
   <script>
+    const diagramInk = (light, dark) => document.documentElement.dataset.theme === "dark" ? dark : light;
+
     const sankey = document.getElementById("sankeyCanvas");
     const sCtx = sankey.getContext("2d");
     const bar = document.getElementById("barCanvas");
@@ -127,9 +137,40 @@
       el.t2.value = String(state.T2);
     }
 
+    function getSnapshot() {
+      const A = state.Q1 - state.Q2;
+      const H = (A / state.Q1) * 100;
+      const Hmax = (1 - state.T2 / state.T1) * 100;
+      return {
+        Q1: state.Q1,
+        Q2: state.Q2,
+        T1: state.T1,
+        T2: state.T2,
+        A,
+        H: Number(H.toFixed(1)),
+        Hmax: Number(Hmax.toFixed(1)),
+        valid: H <= Hmax + 1e-6,
+      };
+    }
+
+    const bridge = window.SimSDK
+      ? window.SimSDK.bindBridge(
+          "heat-engine-flow",
+          (p) => {
+            if (typeof p.Q1 === "number") state.Q1 = p.Q1;
+            if (typeof p.Q2 === "number") state.Q2 = p.Q2;
+            if (typeof p.T1 === "number") state.T1 = p.T1;
+            if (typeof p.T2 === "number") state.T2 = p.T2;
+            syncBounds();
+            drawAll();
+          },
+          getSnapshot
+        )
+      : { emitState: () => {} };
+
     function setPreset(Q1, Q2, T1, T2) {
       state.Q1 = Q1; state.Q2 = Q2; state.T1 = T1; state.T2 = T2;
-      syncBounds(); drawAll();
+      syncBounds(); drawAll(); bridge.emitState(getSnapshot());
     }
     window.setPreset = setPreset;
 
@@ -152,12 +193,12 @@
       ctx.roundRect(x, y, w, h, 10);
       ctx.fill();
       ctx.stroke();
-      ctx.fillStyle = "#0f172a";
+      ctx.fillStyle = diagramInk("#0f172a", "#eef3ea");
       ctx.font = "700 13px system-ui, sans-serif";
       ctx.textAlign = "center";
       ctx.fillText(title, x + w / 2, y + h / 2 - (sub ? 6 : -4));
       if (sub) {
-        ctx.fillStyle = "#334155";
+        ctx.fillStyle = diagramInk("#334155", "#b1c1b6");
         ctx.font = "600 12px system-ui, sans-serif";
         ctx.fillText(sub, x + w / 2, y + h / 2 + 12);
       }
@@ -242,15 +283,15 @@
 
       rows.forEach((row, i) => {
         const y = pad.t + i * 33;
-        bCtx.fillStyle = "#334155";
+        bCtx.fillStyle = diagramInk("#334155", "#b1c1b6");
         bCtx.font = "600 12px system-ui, sans-serif";
         bCtx.textAlign = "right";
         bCtx.fillText(row.label, pad.l - 10, y + 15);
-        bCtx.fillStyle = "#f1f5f9";
+        bCtx.fillStyle = diagramInk("#f1f5f9", "#293b32");
         bCtx.fillRect(pad.l, y, pw, 20);
         bCtx.fillStyle = row.color;
         bCtx.fillRect(pad.l, y, pw * Math.max(0, Math.min(1, row.val)), 20);
-        bCtx.fillStyle = "#0f172a";
+        bCtx.fillStyle = diagramInk("#0f172a", "#eef3ea");
         bCtx.font = "600 11px system-ui, sans-serif";
         bCtx.textAlign = "left";
         bCtx.fillText(row.text, pad.l + 8, y + 14);
@@ -300,23 +341,10 @@
       drawBar();
     }
 
-    el.q1.addEventListener("input", (e) => { state.Q1 = parseInt(e.target.value, 10); syncBounds(); drawAll(); });
-    el.q2.addEventListener("input", (e) => { state.Q2 = parseInt(e.target.value, 10); syncBounds(); drawAll(); });
-    el.t1.addEventListener("input", (e) => { state.T1 = parseInt(e.target.value, 10); syncBounds(); drawAll(); });
-    el.t2.addEventListener("input", (e) => { state.T2 = parseInt(e.target.value, 10); syncBounds(); drawAll(); });
-
-    window.addEventListener("message", (event) => {
-      if (event.origin !== window.location.origin) return;
-      const msg = event.data;
-      if (!msg || msg.type !== "wb_sim_action") return;
-      const p = msg.params || {};
-      if (typeof p.Q1 === "number") state.Q1 = p.Q1;
-      if (typeof p.Q2 === "number") state.Q2 = p.Q2;
-      if (typeof p.T1 === "number") state.T1 = p.T1;
-      if (typeof p.T2 === "number") state.T2 = p.T2;
-      syncBounds();
-      drawAll();
-    });
+    el.q1.addEventListener("input", (e) => { state.Q1 = parseInt(e.target.value, 10); syncBounds(); drawAll(); bridge.emitState(getSnapshot()); });
+    el.q2.addEventListener("input", (e) => { state.Q2 = parseInt(e.target.value, 10); syncBounds(); drawAll(); bridge.emitState(getSnapshot()); });
+    el.t1.addEventListener("input", (e) => { state.T1 = parseInt(e.target.value, 10); syncBounds(); drawAll(); bridge.emitState(getSnapshot()); });
+    el.t2.addEventListener("input", (e) => { state.T2 = parseInt(e.target.value, 10); syncBounds(); drawAll(); bridge.emitState(getSnapshot()); });
 
     window.addEventListener("resize", resize);
     syncBounds();

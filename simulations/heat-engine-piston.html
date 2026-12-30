@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Mô phỏng Xi lanh, Piston &amp; Phân tử khí (Định tính)</title>
   <style>
-    :root { --bg:#f8fafc; --card:#fff; --text:#0f172a; --muted:#475569; --border:#e2e8f0; --hot:#dc2626; --cold:#2563eb; --work:#16a34a; }
+    :root { --bg:var(--sim-bg, #f8fafc); --card:var(--sim-surface, #fff); --text:var(--sim-text, #0f172a); --muted:var(--sim-muted, #475569); --border:var(--sim-border, #e2e8f0); --hot:#dc2626; --cold:#2563eb; --work:#16a34a; }
     * { box-sizing:border-box; }
     body { margin:0; font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; background:var(--bg); color:var(--text); }
     .wrap { max-width:1100px; margin:0 auto; padding:16px; }
@@ -29,27 +29,34 @@
     .note { margin-top:10px; padding:8px 10px; border-radius:8px; background:#fffbeb; border:1px solid #fcd34d; color:#92400e; font-size:0.82rem; }
     @media (max-width:820px) { .grid { grid-template-columns:1fr; } }
   </style>
+  <link id="experiment-theme" rel="stylesheet" href="/engine/core/sim-theme.css" />
+  <script>
+    if (location.protocol === "file:") {
+      document.getElementById("experiment-theme").href = "../visualization-engine/core/sim-theme.css";
+    }
+  </script>
 </head>
-<body>
+<body class="sim-experiment">
   <div class="wrap">
-    <h1>Xi lanh, Piston &amp; Chuyển động phân tử khí</h1>
+    <h1>Piston và chuyển động phân tử khí</h1>
     <p class="sub">Khi cấp nhiệt, phân tử chuyển động nhanh hơn, va chạm mạnh hơn vào piston, đẩy piston đi lên và thực hiện công.</p>
     <div class="grid">
       <div class="card">
-        <canvas id="c"></canvas>
+        <canvas id="c" role="img" aria-label="Piston và các phân tử khí trong xi lanh"></canvas>
       </div>
       <div class="card">
+        <h2 class="sim-controls-heading">Điều khiển</h2>
         <div class="btn-row">
           <button class="hot" onclick="setMode('heat')">Cấp nhiệt (+Q)</button>
           <button onclick="setMode('hold')">Giữ nhiệt</button>
           <button class="cold" onclick="setMode('cool')">Làm lạnh (−Q)</button>
         </div>
         <div class="control">
-          <label><span>Nhiệt độ khí T (K)</span><span id="tVal">350 K</span></label>
+          <label for="tSlider"><span>Nhiệt độ khí T (K)</span><span id="tVal">350 K</span></label>
           <input id="tSlider" type="range" min="220" max="800" step="5" value="350" />
         </div>
         <div class="control">
-          <label><span>Tốc độ mô phỏng</span><span id="spdVal">1.0x</span></label>
+          <label for="spdSlider"><span>Tốc độ mô phỏng</span><span id="spdVal">1.0x</span></label>
           <input id="spdSlider" type="range" min="0.2" max="2.5" step="0.1" value="1.0" />
         </div>
         <div style="display:flex; gap:14px; font-size:0.85rem; margin:8px 0;">
@@ -72,7 +79,10 @@
       </div>
     </div>
   </div>
+  <script src="/engine/core/sim-sdk.js"></script>
   <script>
+    const diagramInk = (light, dark) => document.documentElement.dataset.theme === "dark" ? dark : light;
+
     const canvas = document.getElementById("c");
     const ctx = canvas.getContext("2d");
     const el = {
@@ -100,7 +110,39 @@
       }
     }
 
-    function setMode(mode) { state.targetMode = mode; }
+    function getSnapshot() {
+      return {
+        temperature: Math.round(state.T),
+        mode: state.targetMode,
+        speed: Number(state.speed.toFixed(1)),
+        playing: state.playing,
+        relativeVolume: Number((state.T / 300).toFixed(2)),
+      };
+    }
+
+    const bridge = window.SimSDK
+      ? window.SimSDK.bindBridge(
+          "heat-engine-piston",
+          (p) => {
+            if (typeof p.temperature === "number") state.T = Math.max(220, Math.min(800, p.temperature));
+            if (typeof p.mode === "string") state.targetMode = p.mode;
+            if (typeof p.speed === "number") state.speed = Math.max(0.2, Math.min(2.5, p.speed));
+            if (typeof p.playing === "boolean") {
+              state.playing = p.playing;
+              el.toggleBtn.textContent = state.playing ? "Tạm dừng" : "Chạy tiếp";
+            }
+            el.tSlider.value = String(Math.round(state.T));
+            el.spdSlider.value = String(state.speed);
+            draw();
+          },
+          getSnapshot
+        )
+      : { emitState: () => {} };
+
+    function setMode(mode) {
+      state.targetMode = mode;
+      bridge.emitState(getSnapshot());
+    }
     window.setMode = setMode;
 
     function resize() {
@@ -150,7 +192,7 @@
       ctx.fillRect(cylX + 3, pistonY, cylW - 6, gasH);
 
       // Cylinder walls
-      ctx.strokeStyle = "#334155";
+      ctx.strokeStyle = diagramInk("#334155", "#b1c1b6");
       ctx.lineWidth = 4;
       ctx.beginPath();
       ctx.moveTo(cylX, cylBot - maxH - 12);
@@ -172,9 +214,9 @@
       }
 
       // Piston head & rod
-      ctx.fillStyle = "#64748b";
+      ctx.fillStyle = diagramInk("#64748b", "#adbfb2");
       ctx.fillRect(cylX + 2, pistonY - 18, cylW - 4, 18);
-      ctx.fillStyle = "#475569";
+      ctx.fillStyle = diagramInk("#475569", "#b1c1b6");
       ctx.fillRect(w / 2 - 9, 12, 18, Math.max(0, pistonY - 30));
 
       // Force arrow
@@ -212,7 +254,7 @@
         ctx.textAlign = "center";
         ctx.fillText("❄❄❄ Đang làm lạnh (−Q)", w / 2, h - 22);
       } else {
-        ctx.fillStyle = "#64748b";
+        ctx.fillStyle = diagramInk("#64748b", "#adbfb2");
         ctx.font = "600 12px system-ui, sans-serif";
         ctx.textAlign = "center";
         ctx.fillText("Giữ nhiệt độ ổn định", w / 2, h - 22);
@@ -235,21 +277,17 @@
       requestAnimationFrame(loop);
     }
 
-    el.tSlider.addEventListener("input", (e) => { state.T = parseFloat(e.target.value); state.targetMode = "hold"; });
-    el.spdSlider.addEventListener("input", (e) => { state.speed = parseFloat(e.target.value); });
+    el.tSlider.addEventListener("input", (e) => { state.T = parseFloat(e.target.value); state.targetMode = "hold"; bridge.emitState(getSnapshot()); });
+    el.spdSlider.addEventListener("input", (e) => { state.speed = parseFloat(e.target.value); bridge.emitState(getSnapshot()); });
     el.toggleBtn.addEventListener("click", () => {
       state.playing = !state.playing;
       el.toggleBtn.textContent = state.playing ? "Tạm dừng" : "Chạy tiếp";
+      bridge.emitState(getSnapshot());
     });
-    el.resetBtn.addEventListener("click", () => { state.T = 350; state.targetMode = "hold"; state.speed = 1.0; el.spdSlider.value = "1.0"; initParticles(); });
-
-    window.addEventListener("message", (event) => {
-      if (event.origin !== window.location.origin) return;
-      const msg = event.data;
-      if (!msg || msg.type !== "wb_sim_action") return;
-      const p = msg.params || {};
-      if (typeof p.temperature === "number") state.T = Math.max(220, Math.min(800, p.temperature));
-      if (typeof p.mode === "string") state.targetMode = p.mode;
+    el.resetBtn.addEventListener("click", () => {
+      state.T = 350; state.targetMode = "hold"; state.speed = 1.0; el.spdSlider.value = "1.0";
+      initParticles();
+      bridge.emitState(getSnapshot());
     });
 
     window.addEventListener("resize", resize);

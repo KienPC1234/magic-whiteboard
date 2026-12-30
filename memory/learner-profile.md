@@ -1,23 +1,17 @@
 # Hồ sơ người học (Learner Profile)
 
-Cập nhật lần cuối: 2026-12-29
+Cập nhật lần cuối: 2026-12-30
 
 ## Thông tin chung
 - Ngôn ngữ học tập ưu tiên: Tiếng Việt tự nhiên, rõ ràng.
-- Xưng hô: mình - bạn.
-- Phong cách giải thích hiệu quả: (Sẽ cập nhật qua các buổi học thực tế, ví dụ: trực giác trước công thức, mô phỏng tương tác, ví dụ thực tế).
+- Phong cách giải thích ưa thích: Trực giác trước, công thức sau
 
-## Mục tiêu dài hạn
-- (Chưa khai báo. Sẽ cập nhật khi người học chia sẻ mục tiêu cụ thể.)
+## Mục tiêu học tập
+- toan  12  tích phân
 
-## Trình độ tham khảo theo môn
-| Môn học | Mức độ hiện tại | Ghi chú |
+## Môn học trọng tâm
+| Môn học | Trạng thái | Ghi chú |
 | :--- | :--- | :--- |
-| Toán học | Chưa đánh giá | |
-| Vật lý | Chưa đánh giá | |
-| Hóa học | Chưa đánh giá | |
-| Sinh học | Chưa đánh giá | |
-| Khoa học máy tính / Lập trình | Chưa đánh giá | |
-| Trí tuệ nhân tạo | Chưa đánh giá | |
-| Xác suất thống kê | Chưa đánh giá | |
-| Tiếng Anh | Chưa đánh giá | |
+| Toán học | Đang theo dõi | |
+| Vật lý | Đang theo dõi | |
+| Xác suất Thống kê | Đang theo dõi | |

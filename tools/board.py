@@ -47,24 +47,24 @@ def cmd_start(args: argparse.Namespace) -> int:
 
     PID_FILE.parent.mkdir(parents=True, exist_ok=True)
     log_path = WORKSPACE_ROOT / "data" / "server.log"
-    log_file = open(log_path, "ab")
     creationflags = subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP if sys.platform == "win32" else 0
-    proc = subprocess.Popen(
-        [
-            sys.executable,
-            "-m",
-            "uvicorn",
-            "whiteboard.server:app",
-            "--host",
-            args.host,
-            "--port",
-            str(args.port),
-        ],
-        cwd=str(WORKSPACE_ROOT),
-        stdout=log_file,
-        stderr=log_file,
-        creationflags=creationflags,
-    )
+    with log_path.open("ab") as log_file:
+        proc = subprocess.Popen(
+            [
+                sys.executable,
+                "-m",
+                "uvicorn",
+                "whiteboard.server:app",
+                "--host",
+                args.host,
+                "--port",
+                str(args.port),
+            ],
+            cwd=str(WORKSPACE_ROOT),
+            stdout=log_file,
+            stderr=log_file,
+            creationflags=creationflags,
+        )
     PID_FILE.write_text(str(proc.pid), encoding="utf-8")
 
     url = f"http://{args.host}:{args.port}"
@@ -89,7 +89,7 @@ def cmd_stop(_: argparse.Namespace) -> int:
         return 0
     pid = int(PID_FILE.read_text(encoding="utf-8").strip())
     if sys.platform == "win32":
-        subprocess.run(["taskkill", "/F", "/T", "/PID", str(pid)], capture_output=True)
+        subprocess.run(["taskkill", "/F", "/T", "/PID", str(pid)], capture_output=True, check=False)
     else:
         import signal
         try:

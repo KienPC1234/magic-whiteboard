@@ -1,20 +1,29 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Activity, ChartNoAxesCombined, MessageSquare } from "lucide-react";
+import React, { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { AnimatePresence, motion } from "framer-motion";
 import { api } from "./api";
 import { ContextToolbar } from "./components/ContextToolbar";
-import { FloatingChat, type AgentSnapshot, type ChatMessage } from "./components/FloatingChat";
+import { ChatSidebar, type AgentSnapshot, type ChatMessage } from "./components/ChatSidebar";
 import { ExportModal, FormulaModal, NewSessionModal } from "./components/Modals";
+import { FolderTreeModal } from "./components/FolderTreeModal";
+import { LLMSettingsModal } from "./components/LLMSettingsModal";
+import { LearningDashboardModal } from "./components/LearningDashboardModal";
+import { SessionWrapupModal } from "./components/SessionWrapupModal";
+import type { ExerciseItem } from "./components/PracticePanel";
 import { ReplayBar } from "./components/ReplayBar";
-import { RightPanel } from "./components/RightPanel";
-import { ToolbarLeft } from "./components/ToolbarLeft";
+import { RightPanel, type SidebarTab } from "./components/RightPanel";
+import { ToolbarLeft, boardToolName } from "./components/ToolbarLeft";
 import { TopBar } from "./components/TopBar";
 import { WhiteboardCanvas } from "./components/WhiteboardCanvas";
+import { hasNativeWidget } from "./components/widgets/WidgetRegistry";
 import { useBoardSocket } from "./hooks/useBoardSocket";
-import { computeFocusViewport } from "./utils/geometry";
+import { computeFitViewport, computeFocusViewport, getElementBBox } from "./utils/geometry";
 import type {
   BBox,
   BackgroundType,
   BoardElement,
   BoardEvent,
+  FolderInfo,
   LectureInfo,
   LectureStep,
   PageInfo,
@@ -26,10 +35,16 @@ import type {
   Viewport,
 } from "./types";
 
+const QuickPlotModal = lazy(() => import("./components/QuickPlotModal").then((module) => ({ default: module.QuickPlotModal })));
+
 const VIEWPORT_SAVE_DEBOUNCE_MS = 300;
+const screenshotParams = new URLSearchParams(window.location.search);
+const captureMode = screenshotParams.get("capture") === "board";
 
 export default function App() {
   const [sessions, setSessions] = useState<SessionInfo[]>([]);
+  const [folders, setFolders] = useState<FolderInfo[]>([]);
+  const [newSessionFolderId, setNewSessionFolderId] = useState<string | null>(null);
   const [session, setSession] = useState<SessionInfo | null>(null);
   const [pages, setPages] = useState<PageInfo[]>([]);
   const [activePageId, setActivePageId] = useState<string>("");
@@ -39,31 +54,45 @@ export default function App() {
   const [events, setEvents] = useState<BoardEvent[]>([]);
   const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
   const [agentSnap, setAgentSnap] = useState<AgentSnapshot | null>(null);
-  const [lastUserPrompt, setLastUserPrompt] = useState<string>("");
+  const [loadingBoard, setLoadingBoard] = useState(true);
   const [visualPlaceholder, setVisualPlaceholder] = useState<{ elementId?: string; label: string; bbox?: BBox } | null>(null);
   const [lecture, setLecture] = useState<LectureInfo | null>(null);
   const [lectureSteps, setLectureSteps] = useState<LectureStep[]>([]);
   const [activeStepId, setActiveStepId] = useState<string | null>(null);
   const [newStepBadge, setNewStepBadge] = useState(0);
   const [sidebarWidth, setSidebarWidth] = useState<number>(() =>
-    Math.round(Math.min(460, Math.max(310, window.innerWidth * 0.28)))
+    Math.round(Math.min(460, Math.max(340, window.innerWidth * 0.29)))
   );
 
   const [wsConnected, setWsConnected] = useState(false);
   const [agentStatus, setAgentStatus] = useState("idle");
   const [agentBridgeSeenAt, setAgentBridgeSeenAt] = useState<string | null | undefined>(null);
   const [toast, setToast] = useState<string | null>(null);
+  const [toastAction, setToastAction] = useState<{ label: string; onClick: () => void } | null>(null);
 
-  const [tool, setTool] = useState<ToolType>("pen");
+  const [tool, setTool] = useState<ToolType>("select");
   const [color, setColor] = useState("#0f172a");
   const [strokeWidth, setStrokeWidth] = useState(2.5);
+  const [dashed, setDashed] = useState(false);
+  const [fillEnabled, setFillEnabled] = useState(false);
+  const [simStates, setSimStates] = useState<Record<string, Record<string, any>>>({});
+  const [simCommands, setSimCommands] = useState<Record<string, Record<string, any>>>({});
+  const [quickPlotOpen, setQuickPlotOpen] = useState(false);
+  const [llmSettingsOpen, setLlmSettingsOpen] = useState(false);
+  const [dashboardOpen, setDashboardOpen] = useState(false);
+  const [wrapupOpen, setWrapupOpen] = useState(false);
+  const [exercises, setExercises] = useState<ExerciseItem[]>([]);
+  const [dueReviewCount, setDueReviewCount] = useState(0);
   const [viewport, setViewport] = useState<Viewport>({ x: 0, y: 0, zoom: 1 });
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [selectionBox, setSelectionBox] = useState<BBox | null>(null);
-  const [contextAnchor, setContextAnchor] = useState<{ x: number; y: number } | null>(null);
+  const [contextOpen, setContextOpen] = useState(false);
+  const [contextTurn, setContextTurn] = useState<{ requestId: string; prompt: string; actionType: string; error?: string } | null>(null);
   const [followTeacher, setFollowTeacher] = useState(true);
-  const [rightOpen, setRightOpen] = useState(true);
+  const [rightOpen, setRightOpen] = useState(() => !captureMode && window.innerWidth >= 900);
+  const [sidebarTab, setSidebarTab] = useState<SidebarTab>("lecture");
   const [teacherPointer, setTeacherPointer] = useState<TeacherPointer | null>(null);
+  const [recentAgentIds, setRecentAgentIds] = useState<string[]>([]);
   const [laserPoint, setLaserPoint] = useState<{ x: number; y: number } | null>(null);
 
   const [formulaModal, setFormulaModal] = useState<{ open: boolean; x: number; y: number; editEl?: BoardElement }>({
@@ -72,6 +101,7 @@ export default function App() {
     y: 160,
   });
   const [newSessionOpen, setNewSessionOpen] = useState(false);
+  const [sessionsModalOpen, setSessionsModalOpen] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
 
   const [replayOpen, setReplayOpen] = useState(false);
@@ -82,58 +112,112 @@ export default function App() {
   const canvasRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const activePageRef = useRef(activePageId);
+  const elementsRef = useRef(elements);
+  elementsRef.current = elements;
   const sessionRef = useRef(session);
+  const lectureRef = useRef(lecture);
   const followRef = useRef(followTeacher);
   const viewportSaveTimer = useRef<number | undefined>(undefined);
   const laserClearTimer = useRef<number | undefined>(undefined);
+  const pointerClearTimer = useRef<number | undefined>(undefined);
+  const stateLoadId = useRef(0);
+  const loadedBoardOnce = useRef(false);
+  const socketWasConnected = useRef(false);
   const toastTimer = useRef<number | undefined>(undefined);
+  const aiTurnAddedCountRef = useRef(0);
 
   activePageRef.current = activePageId;
   sessionRef.current = session;
+  lectureRef.current = lecture;
   followRef.current = followTeacher;
 
-  const showToast = useCallback((msg: string) => {
+  const showToast = useCallback((msg: string, action?: { label: string; onClick: () => void }) => {
     setToast(msg);
+    setToastAction(action || null);
     if (toastTimer.current) window.clearTimeout(toastTimer.current);
-    toastTimer.current = window.setTimeout(() => setToast(null), 2800);
+    toastTimer.current = window.setTimeout(() => {
+      setToast(null);
+      setToastAction(null);
+    }, action ? 6500 : 2800);
   }, []);
 
   useEffect(() => {
     return () => {
       if (viewportSaveTimer.current) window.clearTimeout(viewportSaveTimer.current);
       if (laserClearTimer.current) window.clearTimeout(laserClearTimer.current);
+      if (pointerClearTimer.current) window.clearTimeout(pointerClearTimer.current);
       if (toastTimer.current) window.clearTimeout(toastTimer.current);
     };
   }, []);
 
-  const loadState = useCallback(async (sid?: string, pid?: string) => {
-    const [sessList, st] = await Promise.all([api.listSessions(), api.getState(sid, pid)]);
-    setSessions(sessList);
-    setSession(st.session);
-    setPages(st.pages);
-    setActivePageId(st.activePageId);
-    setElements(st.elements);
-    setQuestions(st.questions);
-    setDocuments(st.documents);
-    setViewport(st.session.viewport || { x: 0, y: 0, zoom: 1 });
-    setAgentStatus(st.agentStatus || "idle");
-    setAgentBridgeSeenAt(st.agentBridgeSeenAt);
-    const [evRes, lecRes, chatRes] = await Promise.all([
-      api.getChanges(st.session.id, 300),
-      api.getActiveLecture(st.session.id, st.activePageId),
-      api.getClassroomMessages(st.session.id),
-    ]);
-    setEvents(evRes.events);
-    setLecture(lecRes.lecture);
-    setLectureSteps(lecRes.steps);
-    setActiveStepId(lecRes.lecture?.currentStepId || lecRes.steps[0]?.stepId || null);
-    setNewStepBadge(0);
-    setChatMessages(chatRes.messages || []);
-    setAgentSnap(chatRes.agent || null);
+  const loadState = useCallback(async (sid?: string, pid?: string, rememberPage = false) => {
+    const loadId = ++stateLoadId.current;
+    setLoadingBoard(true);
+    try {
+      const [sessList, folderRes, st] = await Promise.all([
+        api.listSessions(),
+        api.listFolders().catch(() => ({ folders: [] })),
+        api.getState(sid, pid),
+      ]);
+      if (loadId !== stateLoadId.current) return;
+      const [evRes, lecRes, chatRes, exRes, dashRes] = await Promise.all([
+        api.getChanges(st.session.id, 300),
+        api.getActiveLecture(st.session.id, st.activePageId),
+        api.getClassroomMessages(st.session.id),
+        api.listExercises(st.session.id).catch(() => ({ ok: true, exercises: [] })),
+        api.getLearningDashboard().catch(() => null),
+      ]);
+      if (loadId !== stateLoadId.current) return;
+      if (st.session.id !== sessionRef.current?.id || st.activePageId !== activePageRef.current) {
+        setSelectedIds([]);
+        setSelectionBox(null);
+        setContextOpen(false);
+        setContextTurn(null);
+        setTeacherPointer(null);
+        setLaserPoint(null);
+        setSimStates({});
+        setSimCommands({});
+        setReplayOpen(false);
+        setReplayPlaying(false);
+      }
+      loadedBoardOnce.current = true;
+      setSessions(sessList);
+      setFolders(folderRes.folders || []);
+      setSession(st.session);
+      setPages(st.pages);
+      setActivePageId(st.activePageId);
+      setElements(st.elements);
+      setQuestions(st.questions);
+      setDocuments(st.documents);
+      const savedViewport = st.session.viewport || { x: 0, y: 0, zoom: 1 };
+      const zoom = Number(screenshotParams.get("zoom"));
+      const x = Number(screenshotParams.get("x"));
+      const y = Number(screenshotParams.get("y"));
+      setViewport(captureMode && zoom > 0 && Number.isFinite(zoom) && Number.isFinite(x) && Number.isFinite(y)
+        ? { x, y, zoom } : savedViewport);
+      setAgentStatus(st.agentStatus || "idle");
+      setAgentBridgeSeenAt(st.agentBridgeSeenAt);
+      setEvents(evRes.events);
+      setLecture(lecRes.lecture);
+      setLectureSteps(lecRes.steps);
+      setActiveStepId(lecRes.lecture?.currentStepId || lecRes.steps[0]?.stepId || null);
+      setNewStepBadge(0);
+      setChatMessages(chatRes.messages);
+      setAgentSnap(chatRes.agent);
+      setExercises(exRes.exercises || []);
+      if (dashRes?.ok) {
+        setDueReviewCount(dashRes.stats.dueReviewCount || 0);
+      }
+      if (rememberPage) await api.patchSession(st.session.id, { activePageId: st.activePageId });
+    } finally {
+      if (loadId === stateLoadId.current) setLoadingBoard(false);
+    }
   }, []);
 
   useEffect(() => {
-    loadState().catch((err: Error) => showToast(`Lỗi tải bảng: ${err.message}`));
+    const params = new URLSearchParams(window.location.search);
+    loadState(params.get("session_id") || undefined, params.get("page_id") || undefined)
+      .catch((err: Error) => showToast(`Lỗi tải bảng: ${err.message}`));
   }, [loadState, showToast]);
 
   const handleViewportChange = useCallback((vp: Viewport) => {
@@ -155,10 +239,22 @@ export default function App() {
   const handleWSMessage = useCallback(
     (msg: { type: string; [key: string]: any }) => {
       const curPage = activePageRef.current;
+      const curSession = sessionRef.current?.id;
+      if (msg.type.startsWith("chat_") || msg.type === "classroom_status") {
+        if (!curSession || (msg.sessionId ?? msg.agent?.sessionId) !== curSession) return;
+      }
       switch (msg.type) {
         case "element_added":
           if (msg.element?.pageId === curPage) {
             setElements((prev) => (prev.some((e) => e.id === msg.element.id) ? prev : [...prev, msg.element]));
+            if (msg.element.author === "agent") {
+              aiTurnAddedCountRef.current += 1;
+              const eid = String(msg.element.id);
+              setRecentAgentIds((prev) => (prev.includes(eid) ? prev : [...prev, eid]));
+              window.setTimeout(() => {
+                setRecentAgentIds((prev) => prev.filter((id) => id !== eid));
+              }, 1100);
+            }
           }
           break;
         case "element_updated":
@@ -174,16 +270,30 @@ export default function App() {
           break;
         case "page_elements_replaced":
           if (msg.pageId === curPage) {
-            setElements(msg.elements || []);
+            const nextElements: BoardElement[] = msg.elements || [];
+            const previousParams = new Map(elementsRef.current
+              .filter((element) => element.type === "simulation")
+              .map((element) => [element.id, JSON.stringify(element.meta?.simParams || {})]));
+            const changedIds = new Set(nextElements
+              .filter((element) => element.type === "simulation" &&
+                previousParams.get(element.id) !== JSON.stringify(element.meta?.simParams || {}))
+              .map((element) => element.id));
+            if (changedIds.size) {
+              setSimCommands((previous) => Object.fromEntries(Object.entries(previous).filter(([id]) => !changedIds.has(id))));
+              setSimStates((previous) => Object.fromEntries(Object.entries(previous).filter(([id]) => !changedIds.has(id))));
+            }
+            setElements(nextElements);
           }
           break;
         case "question_created":
+          if (msg.question?.sessionId !== curSession) break;
           setQuestions((prev) => [msg.question, ...prev.filter((q) => q.id !== msg.question.id)]);
           break;
         case "question_updated":
           setQuestions((prev) => prev.map((q) => (q.id === msg.question.id ? msg.question : q)));
           break;
         case "page_created":
+          if (msg.page?.sessionId !== curSession) break;
           setPages((prev) => (prev.some((p) => p.id === msg.page.id) ? prev : [...prev, msg.page]));
           if (msg.activate && sessionRef.current) {
             loadState(sessionRef.current.id, msg.page.id).catch(() => {});
@@ -193,13 +303,19 @@ export default function App() {
           setPages((prev) => prev.map((p) => (p.id === msg.page.id ? msg.page : p)));
           break;
         case "document_imported":
-          if (sessionRef.current) {
-            loadState(sessionRef.current.id).catch(() => {});
+          if (sessionRef.current && msg.sessionId === curSession) {
+            loadState(sessionRef.current.id, curPage).catch(() => {});
             showToast("Đã nhập tài liệu lên bảng");
           }
           break;
         case "teacher_pointer":
-          setTeacherPointer(msg.pointer);
+          if (pointerClearTimer.current) window.clearTimeout(pointerClearTimer.current);
+          if (!msg.pointer || !msg.pointer.visible) {
+            setTeacherPointer(null);
+          } else if (!msg.pointer.pageId || msg.pointer.pageId === curPage) {
+            setTeacherPointer(msg.pointer);
+            pointerClearTimer.current = window.setTimeout(() => setTeacherPointer(null), 4500);
+          }
           break;
         case "agent_status":
           setAgentStatus(msg.status || "idle");
@@ -213,24 +329,75 @@ export default function App() {
           }
           break;
         case "lecture_created":
+          if (msg.lecture?.sessionId !== curSession || (msg.lecture?.pageId && msg.lecture.pageId !== curPage)) {
+            break;
+          }
           setLecture(msg.lecture);
           setLectureSteps([]);
           setActiveStepId(null);
           setNewStepBadge(0);
           break;
+        case "lecture_cleared":
+          if (msg.sessionId && msg.sessionId !== sessionRef.current?.id) {
+            break;
+          }
+          if (msg.lectureId && msg.lectureId !== lectureRef.current?.id) {
+            break;
+          }
+          setLecture(null);
+          setLectureSteps([]);
+          setActiveStepId(null);
+          setNewStepBadge(0);
+          break;
         case "lecture_state_updated":
+          if (msg.lecture?.sessionId !== curSession || (msg.lecture?.pageId && msg.lecture.pageId !== curPage)) {
+            break;
+          }
           setLecture(msg.lecture);
           break;
         case "lecture_step_added":
+          if (msg.step?.lectureId && msg.step.lectureId !== lectureRef.current?.id) {
+            break;
+          }
+          if (msg.lectureId && msg.lectureId !== lectureRef.current?.id) {
+            break;
+          }
           setLectureSteps((prev) => (prev.some((s) => s.stepId === msg.step.stepId) ? prev : [...prev, msg.step]));
           setNewStepBadge((n) => n + 1);
           showToast(`AI vừa thêm bước giảng mới: ${msg.step.title}`);
           break;
         case "lecture_step_updated":
+          if (msg.step?.lectureId && msg.step.lectureId !== lectureRef.current?.id) {
+            break;
+          }
+          if (msg.lectureId && msg.lectureId !== lectureRef.current?.id) {
+            break;
+          }
           setLectureSteps((prev) => prev.map((s) => (s.stepId === msg.step.stepId ? msg.step : s)));
           break;
+        case "lecture_delta":
+          if (msg.lectureId && msg.lectureId !== lectureRef.current?.id) {
+            break;
+          }
+          setLectureSteps((prev) =>
+            prev.map((s) => {
+              if (s.stepId !== msg.stepId) return s;
+              const field = msg.field === "title" ? "title" : "narration";
+              const cur = String((s as any)[field] || "");
+              const nextVal = msg.replace ? String(msg.delta || "") : cur + String(msg.delta || "");
+              return { ...s, [field]: nextVal };
+            })
+          );
+          if (msg.stepId) setActiveStepId(msg.stepId);
+          break;
         case "classroom_status":
-          if (msg.agent) setAgentSnap(msg.agent);
+          if (msg.agent) {
+            setAgentSnap(msg.agent);
+            if (["IDLE", "COMPLETED", "CANCELLED", "ERROR"].includes(String(msg.agent.status || ""))) {
+              if (pointerClearTimer.current) window.clearTimeout(pointerClearTimer.current);
+              setTeacherPointer(null);
+            }
+          }
           break;
         case "chat_message":
           if (msg.message) {
@@ -242,20 +409,91 @@ export default function App() {
             prev.map((m) => (m.id === msg.messageId ? { ...m, content: msg.content, status: "streaming" } : m))
           );
           break;
-        case "chat_done":
+        case "chat_done": {
+          if (pointerClearTimer.current) window.clearTimeout(pointerClearTimer.current);
+          setTeacherPointer(null);
+          const addedCount = aiTurnAddedCountRef.current;
+          aiTurnAddedCountRef.current = 0;
           if (msg.message) {
-            setChatMessages((prev) => prev.map((m) => (m.id === msg.message.id ? msg.message : m)));
+            setChatMessages((prev) => prev.some((m) => m.id === msg.message.id)
+              ? prev.map((m) => (m.id === msg.message.id ? msg.message : m))
+              : [...prev, msg.message]);
+          }
+          if (addedCount > 0 && curSession && curPage) {
+            if (addedCount >= 2 && followRef.current && canvasRef.current) {
+              const fitted = computeFitViewport(
+                elementsRef.current,
+                canvasRef.current.clientWidth,
+                canvasRef.current.clientHeight
+              );
+              setViewport(fitted);
+            }
+            const sid = curSession;
+            const pid = curPage;
+            showToast(`AI đã thêm ${addedCount} phần tử lên bảng`, {
+              label: "Hoàn tác AI",
+              onClick: () => {
+                api.undo(sid, "agent", pid)
+                  .then((r) => showToast(r.ok ? "Đã hoàn tác thao tác của AI" : (r.message || "")))
+                  .catch(() => {});
+              },
+            });
           }
           break;
+        }
         case "chat_cancelled":
+          aiTurnAddedCountRef.current = 0;
+          if (pointerClearTimer.current) window.clearTimeout(pointerClearTimer.current);
+          setTeacherPointer(null);
           setChatMessages((prev) => prev.map((m) => (m.id === msg.messageId ? { ...m, status: "cancelled" } : m)));
           break;
         case "chat_error":
+          aiTurnAddedCountRef.current = 0;
+          if (pointerClearTimer.current) window.clearTimeout(pointerClearTimer.current);
+          setTeacherPointer(null);
           setChatMessages((prev) =>
             prev.map((m) => (m.id === msg.messageId ? { ...m, status: "error", error: msg.error } : m))
           );
           break;
+        case "chat_cleared":
+          setChatMessages([]);
+          setContextTurn(null);
+          setAgentSnap(msg.agent || null);
+          break;
+        case "session_created":
+        case "session_updated":
+          api.listSessions().then(setSessions).catch(() => {});
+          break;
+        case "session_deleted":
+          if (msg.sessionId === sessionRef.current?.id && msg.fallbackSessionId) {
+            loadState(msg.fallbackSessionId).catch(() => {});
+          } else {
+            api.listSessions().then(setSessions).catch(() => {});
+          }
+          break;
+        case "folder_created":
+        case "folder_updated":
+        case "folder_deleted":
+          api.listFolders().then((r) => setFolders(r.folders || [])).catch(() => {});
+          if (msg.type === "folder_deleted") {
+            api.listSessions().then(setSessions).catch(() => {});
+          }
+          break;
+        case "simulation_action": {
+          if (msg.sessionId !== curSession || msg.pageId !== curPage || !msg.elementId) break;
+          const frame = Array.from(document.querySelectorAll<HTMLIFrameElement>("iframe[data-sim-id]"))
+            .find((item) => item.dataset.simId === msg.elementId);
+          frame?.contentWindow?.postMessage(
+            { type: "wb_sim_action", target: msg.target, params: msg.params }, window.location.origin
+          );
+          setSimCommands((previous) => ({
+            ...previous,
+            [msg.elementId]: { ...msg.params, _target: msg.target, _issuedAt: Date.now() },
+          }));
+          break;
+        }
         case "visual_placeholder":
+          if (msg.sessionId !== curSession || msg.pageId !== curPage) break;
           if (msg.action === "finish") {
             setVisualPlaceholder(null);
           } else {
@@ -271,6 +509,18 @@ export default function App() {
             focusBBox(msg.bbox, 2.0);
           }
           break;
+        case "exercise_created":
+          if (msg.sessionId === curSession && msg.exercise) {
+            setExercises((prev) =>
+              prev.some((e) => e.id === msg.exercise.id) ? prev : [...prev, msg.exercise]
+            );
+          }
+          break;
+        case "exercise_updated":
+          if (msg.sessionId === curSession && msg.exercise) {
+            setExercises((prev) => prev.map((e) => (e.id === msg.exercise.id ? msg.exercise : e)));
+          }
+          break;
         default:
           break;
       }
@@ -280,28 +530,63 @@ export default function App() {
 
   useBoardSocket(handleWSMessage, setWsConnected);
 
+  useEffect(() => {
+    if (!wsConnected) return;
+    const reconnecting = socketWasConnected.current;
+    socketWasConnected.current = true;
+    if (reconnecting && loadedBoardOnce.current && !loadingBoard && session) {
+      loadState(session.id, activePageId).catch((error: Error) => showToast(error.message));
+    }
+    // Refresh once for each connection restored by the socket.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [wsConnected]);
+
   const handleSelect = useCallback(
-    (ids: string[], box: BBox | null, openCtx: boolean, anchor?: { x: number; y: number }) => {
+    (ids: string[], box: BBox | null, openCtx: boolean) => {
       setSelectedIds(ids);
       setSelectionBox(box);
-      setContextAnchor(openCtx && anchor ? anchor : null);
+      setContextOpen(openCtx);
+      setContextTurn(null);
       const sid = sessionRef.current?.id;
       if (sid) {
         api.patchSession(sid, { selectionIds: ids, selectionBox: box }).catch(() => {});
       }
       if (ids.length > 0 && lectureSteps.length > 0) {
-        const matchedStep = lectureSteps.find(
+        let matchedStep = lectureSteps.find(
           (st) =>
             st.elementIds.some((eid) => ids.includes(eid)) ||
             st.highlightIds.some((hid) => ids.includes(hid))
         );
+        if (!matchedStep) {
+          const norm = (s: string) => s.replace(/\s+/g, "").toLowerCase();
+          const selEls = elements.filter((e) => ids.includes(e.id));
+          for (const el of selEls) {
+            const needle = norm(el.mathSource || el.content || "");
+            if (needle.length < 4) continue;
+            matchedStep = lectureSteps.find(
+              (st) =>
+                st.formulas.some((f) => {
+                  const nf = norm(f);
+                  return nf.includes(needle) || needle.includes(nf);
+                }) || norm(st.narration).includes(needle.slice(0, 24))
+            );
+            if (matchedStep) break;
+          }
+        }
         if (matchedStep) {
+          const targetId = `lecture-step-${matchedStep.stepId}`;
           setActiveStepId(matchedStep.stepId);
-          document.getElementById(`lecture-step-${matchedStep.stepId}`)?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+          setRightOpen(true);
+          setSidebarTab("lecture");
+          window.requestAnimationFrame(() => {
+            window.requestAnimationFrame(() => {
+              document.getElementById(targetId)?.scrollIntoView({ behavior: "smooth", block: "center" });
+            });
+          });
         }
       }
     },
-    [lectureSteps]
+    [elements, lectureSteps]
   );
 
   const handleDeleteElement = useCallback(
@@ -320,19 +605,21 @@ export default function App() {
   // Global keyboard shortcuts
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || e.isComposing) return;
       const target = e.target;
       if (
         target instanceof HTMLInputElement ||
         target instanceof HTMLTextAreaElement ||
         target instanceof HTMLSelectElement ||
-        (target instanceof HTMLElement && target.isContentEditable)
+        (target instanceof HTMLElement && (target.isContentEditable || target.closest("aside, [role=dialog], .studio-context-card")))
       ) {
         return;
       }
       const k = e.key.toLowerCase();
       if ((e.ctrlKey || e.metaKey) && k === "z" && session) {
         e.preventDefault();
-        api.undo(session.id, "student", activePageId).catch(() => {});
+        const edit = e.shiftKey ? api.redo : api.undo;
+        void edit(session.id, "student", activePageId).catch((error: Error) => showToast(error.message));
         return;
       }
       if ((e.ctrlKey || e.metaKey) && k === "y" && session) {
@@ -372,27 +659,52 @@ export default function App() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [session, activePageId, selectedIds, handleDeleteElement, handleSelect]);
+  }, [session, activePageId, selectedIds, handleDeleteElement, handleSelect, showToast]);
 
-  // Replay timer
+  const replayGroups = useMemo(() => {
+    const groups: Array<{ key: string; author: string; label: string; endIndex: number; count: number }> = [];
+    const seen = new Map<string, number>();
+    events.forEach((ev, idx) => {
+      const txKey = ev.transactionId || `ev_${ev.id ?? idx}`;
+      if (seen.has(txKey)) {
+        const gIdx = seen.get(txKey)!;
+        groups[gIdx].endIndex = idx;
+        groups[gIdx].count += 1;
+      } else {
+        seen.set(txKey, groups.length);
+        groups.push({
+          key: txKey,
+          author: ev.author,
+          label: `[${ev.author}] ${ev.eventType}`,
+          endIndex: idx,
+          count: 1,
+        });
+      }
+    });
+    return groups;
+  }, [events]);
+
+  // Replay timer (steps by transaction group)
   useEffect(() => {
-    if (!replayPlaying || !replayOpen || events.length === 0) return;
+    if (!replayPlaying || !replayOpen || replayGroups.length === 0) return;
     const t = window.setInterval(() => {
       setReplayIdx((cur) => {
-        if (cur >= events.length - 1) {
+        if (cur >= replayGroups.length - 1) {
           setReplayPlaying(false);
           return cur;
         }
         return cur + 1;
       });
-    }, Math.max(120, 650 / replaySpeed));
+    }, Math.max(160, 700 / replaySpeed));
     return () => window.clearInterval(t);
-  }, [replayPlaying, replayOpen, events.length, replaySpeed]);
+  }, [replayPlaying, replayOpen, replayGroups.length, replaySpeed]);
 
   const replayElements = useMemo(() => {
     if (!replayOpen) return elements;
+    const clampedGroup = Math.min(replayIdx, Math.max(replayGroups.length - 1, 0));
+    const endEventIdx = replayGroups[clampedGroup]?.endIndex ?? -1;
     const map = new Map<string, BoardElement>();
-    const slice = events.slice(0, replayIdx + 1);
+    const slice = endEventIdx >= 0 ? events.slice(0, endEventIdx + 1) : [];
     for (const ev of slice) {
       if (ev.pageId !== activePageId) continue;
       if (ev.eventType === "element_added" && ev.elementId) {
@@ -405,13 +717,15 @@ export default function App() {
       }
     }
     return Array.from(map.values());
-  }, [replayOpen, replayIdx, events, activePageId, elements]);
+  }, [replayOpen, replayIdx, replayGroups, events, activePageId, elements]);
 
   const handleAddElement = async (el: Partial<BoardElement>) => {
     if (!session || !activePageId) return;
     try {
       const created = await api.createElement(session.id, { ...el, pageId: activePageId });
-      setElements((prev) => (prev.some((p) => p.id === created.id) ? prev : [...prev, created]));
+      if (activePageRef.current === created.pageId) {
+        setElements((prev) => (prev.some((p) => p.id === created.id) ? prev : [...prev, created]));
+      }
       return created;
     } catch (err: any) {
       showToast(`Lỗi thêm đối tượng: ${err.message}`);
@@ -431,20 +745,78 @@ export default function App() {
     api.patchElement(id, { x, y }, "student").catch((err: Error) => showToast(`Lỗi lưu vị trí: ${err.message}`));
   };
 
-  const handleSelectLectureStep = (step: LectureStep, replay = false) => {
+  const handleMovePointsPreview = (id: string, points: number[][]) => {
+    setElements((prev) => prev.map((e) => (e.id === id ? { ...e, points } : e)));
+  };
+
+  const handleMovePointsCommit = (id: string, points: number[][]) => {
+    api.patchElement(id, { points }, "student").catch((err: Error) => showToast(`Lỗi lưu vị trí nét vẽ: ${err.message}`));
+  };
+
+  const handleResizeElementPreview = (id: string, width: number, height: number) => {
+    setElements((prev) => prev.map((e) => (e.id === id ? { ...e, width, height } : e)));
+  };
+
+  const handleResizeElementCommit = (id: string, width: number, height: number) => {
+    api.patchElement(id, { width, height }, "student").catch((err: Error) => showToast(`Lỗi lưu kích thước: ${err.message}`));
+  };
+
+  const handleSelectLectureStep = async (step: LectureStep, replay = false) => {
     setActiveStepId(step.stepId);
     if (lecture) {
       api.patchLectureState(lecture.id, { currentStepId: step.stepId }).catch(() => {});
     }
     const targetIds = step.highlightIds.length ? step.highlightIds : step.elementIds;
-    if (targetIds.length) {
-      setSelectedIds(targetIds);
+
+    // Cross-page navigation: if target element belongs to another page, switch to it first
+    let currentElements = elements;
+    if (targetIds.length > 0 && session && !targetIds.some((id) => currentElements.some((el) => el.id === id))) {
+      for (const pg of pages) {
+        if (pg.id === activePageId) continue;
+        try {
+          const res = await api.getElements(session.id, pg.id);
+          if (res.elements.some((el) => targetIds.includes(el.id))) {
+            setActivePageId(pg.id);
+            api.patchSession(session.id, { activePageId: pg.id }).catch(() => {});
+            setElements(res.elements);
+            currentElements = res.elements;
+            showToast(`Đã chuyển sang trang "${pg.title}"`);
+            break;
+          }
+        } catch {
+          // ignore page fetch error
+        }
+      }
     }
+
     if (followTeacher && step.focusBBox) {
       focusBBox(step.focusBBox, 1.8);
+    } else if (followTeacher && targetIds.length > 0) {
+      const targetEls = currentElements.filter((el) => targetIds.includes(el.id));
+      if (targetEls.length > 0) {
+        const minX = Math.min(...targetEls.map((el) => el.x));
+        const minY = Math.min(...targetEls.map((el) => el.y));
+        const maxX = Math.max(...targetEls.map((el) => el.x + (el.width || 120)));
+        const maxY = Math.max(...targetEls.map((el) => el.y + (el.height || 60)));
+        focusBBox({ x: minX, y: minY, width: Math.max(80, maxX - minX), height: Math.max(60, maxY - minY) }, 1.15);
+      }
     }
-    if (replay) {
-      showToast(`Đang xem lại bước: ${step.title}`);
+
+    if (replay && step.elementIds.length > 0) {
+      showToast(`Đang xem lại ${step.elementIds.length} thành phần của bước: ${step.title}`);
+      setSelectedIds([]);
+      step.elementIds.forEach((eid, idx) => {
+        window.setTimeout(() => {
+          setSelectedIds((prev) => (prev.includes(eid) ? prev : [...prev, eid]));
+          if (idx === step.elementIds.length - 1 && targetIds.length) {
+            window.setTimeout(() => setSelectedIds(targetIds), 600);
+          }
+        }, idx * 450);
+      });
+      return;
+    }
+    if (targetIds.length) {
+      setSelectedIds(targetIds);
     }
   };
 
@@ -464,23 +836,88 @@ export default function App() {
     window.addEventListener("mouseup", onUp);
   };
 
-  const handleRunSimAction = (action: SimulationActionButton) => {
-    const frames = document.querySelectorAll("iframe");
-    frames.forEach((frame) => {
-      frame.contentWindow?.postMessage(
-        { type: "wb_sim_action", target: action.target, params: action.params },
-        window.location.origin
-      );
-    });
-    showToast(`Đã gửi lệnh mô phỏng: ${action.label}`);
+  const handleRunSimAction = async (action: SimulationActionButton) => {
+    if (!session || !action.target) return;
+    const matches = (el: BoardElement) => el.type === "simulation" && (
+      el.id === action.target || el.meta?.simKey === action.target || el.meta?.registryId === action.target || el.content.includes(action.target)
+    );
+
+    const applyAction = (targets: BoardElement[]) => {
+      for (const element of targets) {
+        const nativeKey = hasNativeWidget(element.meta?.simKey, element.content);
+        const target = element.meta?.simKey || nativeKey || action.target;
+        if (!nativeKey) {
+          const frame = Array.from(document.querySelectorAll<HTMLIFrameElement>("iframe[data-sim-id]"))
+            .find((item) => item.dataset.simId === element.id);
+          frame?.contentWindow?.postMessage({ type: "wb_sim_action", target, params: action.params }, window.location.origin);
+        }
+        // Store by element ID so independent copies of a widget keep independent settings.
+        setSimCommands((previous) => ({
+          ...previous,
+          [element.id]: { ...action.params, _target: target, _issuedAt: Date.now() },
+        }));
+      }
+    };
+
+    const visible = elements.filter(matches);
+    if (visible.length) {
+      applyAction(visible);
+      showToast(`Đã áp dụng “${action.label}”`);
+      return;
+    }
+
+    try {
+      for (const page of pages) {
+        if (page.id === activePageId) continue;
+        const result = await api.getElements(session.id, page.id);
+        if (sessionRef.current?.id !== session.id) return;
+        const targets = result.elements.filter(matches);
+        if (!targets.length) continue;
+        await loadState(session.id, page.id, true);
+        applyAction(targets);
+        const first = targets[0];
+        focusBBox({ x: first.x, y: first.y, width: first.width, height: first.height }, 1.05);
+        showToast(`Đã áp dụng “${action.label}” trên ${page.title}`);
+        return;
+      }
+      showToast("Không tìm thấy mô phỏng trong bài học.");
+    } catch (error) {
+      showToast(`Chưa mở được mô phỏng: ${(error as Error).message}`);
+    }
   };
 
-  const handleSendChat = async (prompt: string) => {
-    if (!session || !activePageId) return;
-    setLastUserPrompt(prompt);
-    const reqId = `req_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+  const selectedElement = selectedIds.length === 1 ? elements.find((element) => element.id === selectedIds[0]) : undefined;
+  const contextBox = selectedElement && !selectionBox ? getElementBBox(selectedElement) : selectionBox;
+
+  const handleSendChat = async (
+    prompt: string,
+    extraContext?: Record<string, any>,
+    reqId = `req_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+  ) => {
+    if (!session || !activePageId || loadingBoard) return false;
+    const selectedSim = elements.some((element) => element.type === "simulation" && selectedIds.includes(element.id));
+    const liveSimStates = Object.fromEntries(elements
+      .filter((element) => !element.hidden && simStates[element.id] && (!selectedSim || selectedIds.includes(element.id)))
+      .map((element) => [element.id, simStates[element.id]]));
+    const typeLabel = (t: string) =>
+      t === "formula" ? "Công thức"
+      : t === "sticky" ? "Ghi chú"
+      : t === "graph" ? "Đồ thị"
+      : t === "simulation" ? "Mô phỏng"
+      : t === "text" ? "Văn bản"
+      : t === "shape" ? "Hình khối"
+      : "Phần tử bảng";
+    const attachedElements = elements
+      .filter((el) => selectedIds.includes(el.id))
+      .slice(0, 4)
+      .map((el) => ({
+        id: el.id,
+        type: el.type,
+        label: String(el.meta?.title || typeLabel(el.type)),
+        preview: el.mathSource ? `$${el.mathSource}$` : String(el.content || "").replace(/\s+/g, " ").trim().slice(0, 140),
+      }));
     try {
-      await api.sendClassroomChat({
+      const result = await api.sendClassroomChat({
         sessionId: session.id,
         pageId: activePageId,
         prompt,
@@ -488,54 +925,79 @@ export default function App() {
         context: {
           pageId: activePageId,
           selectedIds,
-          selectionBox,
+          selectionBox: contextBox,
+          ...(attachedElements.length ? { attachedElements } : {}),
           currentStepId: activeStepId,
           lectureTitle: lecture?.title,
+          ...(Object.keys(liveSimStates).length ? { activeSimStates: liveSimStates } : {}),
+          ...(extraContext || {}),
         },
       });
+      if (sessionRef.current?.id === session.id && result.userMessage) {
+        const message = result.userMessage;
+        setChatMessages((prev) => prev.some((item) => item.id === message.id) ? prev : [...prev, message]);
+      }
+      return true;
     } catch (err: any) {
-      showToast(`Không gửi được tin nhắn: ${err.message}`);
+      if (!extraContext?.inlineBoard) showToast(`Không gửi được tin nhắn: ${err.message}`);
+      return false;
     }
   };
 
   const handleAsk = async (actionType: string, prompt: string) => {
-    if (!session || !activePageId) return;
-    const related = elements.filter((e) => selectedIds.includes(e.id));
-    try {
-      await api.createQuestion(session.id, {
-        prompt,
-        actionType,
-        pageId: activePageId,
-        elementIds: selectedIds,
-        bbox: selectionBox,
-        contextText: related.map((e) => e.mathSource || e.content).filter(Boolean).join("\n"),
-        mathSources: related.map((e) => e.mathSource).filter(Boolean) as string[],
-      });
-      setContextAnchor(null);
-      await handleSendChat(prompt);
-    } catch (err: any) {
-      showToast(`Lỗi gửi câu hỏi: ${err.message}`);
+    if (!session || !activePageId || loadingBoard || !contextBox) return;
+    const requestId = `req_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+    setContextTurn({ requestId, prompt, actionType });
+    if (!await handleSendChat(prompt, { actionType, inlineBoard: true }, requestId)) {
+      setContextTurn((current) => current?.requestId === requestId
+        ? { ...current, error: "Chưa gửi được câu hỏi. Bạn có thể thử lại." }
+        : current);
     }
   };
 
   const handleImportFiles = async (files: FileList | null) => {
     if (!files?.length || !session) return;
+    const pageAtImport = activePageId;
+    let importedPage: string | undefined;
     for (const file of Array.from(files)) {
       try {
-        await api.importDocument(session.id, file);
+        const result = await api.importDocument(session.id, file);
+        importedPage = result.pages?.[0]?.id ?? importedPage;
         showToast(`Đã nhập ${file.name}`);
       } catch (err: any) {
         showToast(`Lỗi nhập file: ${err.message}`);
       }
     }
-    await loadState(session.id);
+    if (sessionRef.current?.id === session.id) {
+      const page = activePageRef.current === pageAtImport ? importedPage || pageAtImport : activePageRef.current;
+      await loadState(session.id, page).catch((error: Error) => showToast(error.message));
+    }
+  };
+
+  const downloadFile = (url: string, filename: string) => {
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = filename;
+    link.click();
+  };
+
+  const handleExportPng = async () => {
+    if (!session || !activePageId || !canvasRef.current) return;
+    const { clientWidth: width, clientHeight: height } = canvasRef.current;
+    try {
+      const result = await api.captureBoardPng(session.id, activePageId, viewport, { width, height });
+      downloadFile(result.url, "bang-trang.png");
+      showToast("Đã tải ảnh PNG");
+    } catch (error) {
+      showToast(`Lỗi xuất PNG: ${(error as Error).message}`);
+    }
   };
 
   const handleExportPdf = async (mode: "current" | "all" | "teacher_only") => {
     if (!session || !activePageId) return;
     try {
       const res = await api.exportPdf(session.id, activePageId, mode);
-      window.open(res.url, "_blank");
+      downloadFile(res.url, res.filename);
       showToast(`Đã xuất ${res.filename}`);
     } catch (err: any) {
       showToast(`Lỗi xuất PDF: ${err.message}`);
@@ -560,37 +1022,95 @@ export default function App() {
   const activePage = pages.find((p) => p.id === activePageId);
   const dark = session?.theme === "dark";
   const pendingCount = questions.filter((q) => q.status === "pending").length;
+  const selectedElementsList = useMemo(
+    () => elements.filter((e) => selectedIds.includes(e.id)),
+    [elements, selectedIds]
+  );
+  const selectedLocked = selectedElementsList.length > 0 && selectedElementsList.every((e) => e.locked);
+
+  // Bidirectional simulation bridge: receive live state & push current theme
+  useEffect(() => {
+    const onMessage = (event: MessageEvent) => {
+      if (event.origin !== window.location.origin) return;
+      const source = Array.from(document.querySelectorAll<HTMLIFrameElement>("iframe[data-sim-id]"))
+        .find((frame) => frame.contentWindow === event.source);
+      if (!source) return;
+      const msg = event.data;
+      if (!msg || typeof msg !== "object") return;
+      if (msg.type === "wb_sim_ready" && msg.simId) {
+        const srcWin = event.source as Window | null;
+        srcWin?.postMessage({ type: "wb_sim_theme", theme: dark ? "dark" : "light" }, window.location.origin);
+        if (msg.state && typeof msg.state === "object") {
+          setSimStates((prev) => ({ ...prev, [source.dataset.simId!]: { ...msg.state, simKey: String(msg.simId) } }));
+        }
+      } else if (msg.type === "wb_sim_state" && msg.simId && msg.state && typeof msg.state === "object") {
+        setSimStates((prev) => ({ ...prev, [source.dataset.simId!]: { ...msg.state, simKey: String(msg.simId) } }));
+      }
+    };
+    window.addEventListener("message", onMessage);
+    return () => window.removeEventListener("message", onMessage);
+  }, [dark]);
+
+  useEffect(() => {
+    document.querySelectorAll("iframe").forEach((frame) => {
+      frame.contentWindow?.postMessage(
+        { type: "wb_sim_theme", theme: dark ? "dark" : "light" },
+        window.location.origin
+      );
+    });
+  }, [dark]);
+
+  const handleToggleSelectedLock = () => {
+    if (!selectedElementsList.length) return;
+    const nextLocked = !selectedLocked;
+    selectedElementsList.forEach((el) => handleUpdateElement(el.id, { locked: nextLocked }));
+    showToast(nextLocked ? "Đã khóa đối tượng" : "Đã mở khóa đối tượng");
+  };
+
+  const handleBringFront = () => {
+    if (!selectedElementsList.length) return;
+    const maxZ = elements.reduce((acc, el) => Math.max(acc, el.zIndex || 1), 1);
+    selectedElementsList.forEach((el, i) => handleUpdateElement(el.id, { zIndex: maxZ + 1 + i }));
+  };
+
+  const handleSendBack = () => {
+    if (!selectedElementsList.length) return;
+    const minZ = elements.reduce((acc, el) => Math.min(acc, el.zIndex || 1), 1);
+    selectedElementsList.forEach((el, i) => handleUpdateElement(el.id, { zIndex: Math.max(0, minZ - 1 - i) }));
+  };
 
   return (
-    <div className={`h-screen w-screen flex flex-col overflow-hidden ${dark ? "dark bg-slate-900 text-slate-100" : "bg-slate-50 text-slate-900"}`}>
+    <div className={`studio h-dvh w-full flex flex-col overflow-hidden ${dark ? "dark" : ""} ${captureMode ? "studio-capture" : ""}`}>
       <input
         ref={fileInputRef}
         type="file"
         className="hidden"
         accept=".pdf,.png,.jpg,.jpeg,.webp,.svg"
         multiple
-        onChange={(e) => handleImportFiles(e.target.files)}
+        onChange={(event) => {
+          void handleImportFiles(event.currentTarget.files);
+          event.currentTarget.value = "";
+        }}
       />
 
-      <TopBar
+      {!captureMode && <TopBar
         session={session}
-        sessions={sessions}
         pages={pages}
         activePageId={activePageId}
         wsConnected={wsConnected}
         agentStatus={agentStatus}
         agentBridgeSeenAt={agentBridgeSeenAt}
         pendingCount={pendingCount}
+        dueReviewCount={dueReviewCount}
         followTeacher={followTeacher}
         rightOpen={rightOpen}
-        onSelectSession={(id) => loadState(id)}
+        onOpenDashboard={() => setDashboardOpen(true)}
+        onOpenWrapup={() => setWrapupOpen(true)}
+        onOpenSessions={() => setSessionsModalOpen(true)}
         onNewSession={() => setNewSessionOpen(true)}
         onSelectPage={(pid) => {
-          setActivePageId(pid);
-          if (session) {
-            api.patchSession(session.id, { activePageId: pid }).catch(() => {});
-            loadState(session.id, pid).catch(() => {});
-          }
+          if (!session) return;
+          loadState(session.id, pid, true).catch((error: Error) => showToast(error.message));
         }}
         onAddPage={async () => {
           if (!session) return;
@@ -627,51 +1147,183 @@ export default function App() {
           setReplayOpen((v) => !v);
         }}
         onToggleRight={() => setRightOpen((v) => !v)}
-      />
+        onOpenLLMSettings={() => setLlmSettingsOpen(true)}
+      />}
 
-      <div className="flex flex-1 min-h-0 relative">
-        <ToolbarLeft
-          tool={tool}
-          color={color}
-          strokeWidth={strokeWidth}
-          dark={dark}
-          onSelectTool={setTool}
-          onSelectColor={setColor}
-          onChangeWidth={setStrokeWidth}
-        />
+      <div className="studio-workspace" aria-busy={loadingBoard} data-board-ready={session && !loadingBoard ? activePageId : undefined}>
+        <main className="studio-paper-area">
+          {!captureMode && (
+            <ToolbarLeft
+              tool={tool}
+              color={color}
+              strokeWidth={strokeWidth}
+              dashed={dashed}
+              fillEnabled={fillEnabled}
+              selectedCount={selectedIds.length}
+              selectedLocked={selectedLocked}
+              onSelectTool={setTool}
+              onSelectColor={setColor}
+              onChangeWidth={setStrokeWidth}
+              onToggleDashed={() => setDashed((v) => !v)}
+              onToggleFill={() => setFillEnabled((v) => !v)}
+              onToggleLock={handleToggleSelectedLock}
+              onBringFront={handleBringFront}
+              onSendBack={handleSendBack}
+            />
+          )}
+          <div className="studio-board-frame">
+            {!captureMode && (
+              <header className="studio-board-bar">
+                <div className="studio-board-page">
+                  <h1>{activePage?.title || "Bảng trắng"}</h1>
+                  <p>{selectedIds.length ? `Đã chọn ${selectedIds.length} đối tượng` : boardToolName(tool)}</p>
+                </div>
+                <div className="studio-board-actions">
+                  <button type="button" className="studio-button" onClick={() => setQuickPlotOpen(true)}>
+                    <ChartNoAxesCombined size={16} /> Đồ thị
+                  </button>
+                  <button type="button" className="studio-button" aria-label="Mở thư viện mô phỏng" onClick={() => { setSidebarTab("sim"); setRightOpen(true); }}>
+                    <Activity size={16} /> Mô phỏng
+                  </button>
+                  {!rightOpen && (
+                    <button type="button" className="studio-icon" aria-label="Mở Hỏi AI" title="Mở Hỏi AI"
+                      onClick={() => { setSidebarTab("chat"); setRightOpen(true); }}>
+                      <MessageSquare size={16} />
+                    </button>
+                  )}
+                </div>
+              </header>
+            )}
+            <div className="studio-canvas-wrap">
+          <WhiteboardCanvas
+            elements={replayElements}
+            viewport={viewport}
+            background={activePage?.background || "grid"}
+            dark={dark}
+            tool={tool}
+            color={color}
+            strokeWidth={strokeWidth}
+            dashed={dashed}
+            fillEnabled={fillEnabled}
+            selectedIds={selectedIds}
+            selectionBox={selectionBox}
+            teacherPointer={teacherPointer}
+            recentAgentIds={recentAgentIds}
+            laserPoint={laserPoint}
+            canvasRef={canvasRef}
+            onChangeViewport={handleViewportChange}
+            onAddElement={handleAddElement}
+            onUpdateElement={handleUpdateElement}
+            onMoveElementPreview={handleMoveElementPreview}
+            onMoveElementCommit={handleMoveElementCommit}
+            onMovePointsPreview={handleMovePointsPreview}
+            onMovePointsCommit={handleMovePointsCommit}
+            onResizeElementPreview={handleResizeElementPreview}
+            onResizeElementCommit={handleResizeElementCommit}
+            onDeleteElement={handleDeleteElement}
+            onSelect={handleSelect}
+            onEditFormula={(el) => setFormulaModal({ open: true, x: el.x, y: el.y, editEl: el })}
+            onLaserMove={(wx, wy) => setLaserPoint({ x: wx, y: wy })}
+            onOpenFormulaAt={(wx, wy) => setFormulaModal({ open: true, x: wx, y: wy })}
+            onDropFiles={(files) => handleImportFiles(files)}
+            simCommands={simCommands}
+            simStates={simStates}
+            onSimStateChange={(simId, st) => setSimStates((prev) => ({ ...prev, [simId]: st }))}
+          />
 
-        <WhiteboardCanvas
-          elements={replayElements}
-          viewport={viewport}
-          background={activePage?.background || "grid"}
-          dark={dark}
-          tool={tool}
-          color={color}
-          strokeWidth={strokeWidth}
-          selectedIds={selectedIds}
-          selectionBox={selectionBox}
-          teacherPointer={teacherPointer}
-          laserPoint={laserPoint}
-          canvasRef={canvasRef}
-          onChangeViewport={handleViewportChange}
-          onAddElement={handleAddElement}
-          onUpdateElement={handleUpdateElement}
-          onMoveElementPreview={handleMoveElementPreview}
-          onMoveElementCommit={handleMoveElementCommit}
-          onDeleteElement={handleDeleteElement}
-          onSelect={handleSelect}
-          onEditFormula={(el) => setFormulaModal({ open: true, x: el.x, y: el.y, editEl: el })}
-          onLaserMove={(wx, wy) => setLaserPoint({ x: wx, y: wy })}
-          onOpenFormulaAt={(wx, wy) => setFormulaModal({ open: true, x: wx, y: wy })}
-          onDropFiles={(files) => handleImportFiles(files)}
-        />
+          {!captureMode && !loadingBoard && !replayOpen && contextOpen && contextBox && (
+            <ContextToolbar
+              key={`${activePageId}:${selectedIds.join(",")}:${selectionBox?.x}:${selectionBox?.y}`}
+              box={contextBox}
+              viewport={viewport}
+              selectedCount={selectedIds.length}
+              turn={contextTurn ? {
+                ...contextTurn,
+                answer: chatMessages.find((message) => message.role === "assistant" && message.requestId === contextTurn.requestId),
+              } : undefined}
+              onAsk={handleAsk}
+              onOpenChat={() => {
+                setContextOpen(false);
+                setSidebarTab("chat");
+                setRightOpen(true);
+              }}
+              onClose={() => setContextOpen(false)}
+            />
+          )}
+
+          {!session && !loadingBoard && (
+            <button className="absolute left-1/2 top-1/2 z-20 -translate-x-1/2 rounded-lg bg-blue-700 px-4 py-2 text-sm text-white"
+              onClick={() => loadState().catch((error: Error) => showToast(error.message))}>
+              Tải lại bảng
+            </button>
+          )}
+            </div>
+          </div>
+        </main>
 
         {rightOpen && (
-          <RightPanel
+          <button type="button" aria-label="Đóng thanh bên" onClick={() => setRightOpen(false)}
+            className="absolute inset-0 z-20 bg-slate-950/30 min-[900px]:hidden" />
+        )}
+        <RightPanel
+            open={rightOpen}
+            tab={sidebarTab}
+            onTabChange={setSidebarTab}
+            chat={
+              <ChatSidebar
+                key={session?.id}
+                messages={chatMessages}
+                agent={agentSnap}
+                ready={Boolean(session && activePageId && !loadingBoard)}
+                visible={rightOpen && sidebarTab === "chat"}
+                selectionSummary={
+                  selectedIds.length
+                    ? (() => {
+                        const first = elements.find((e) => selectedIds.includes(e.id));
+                        if (!first) return `Đã chọn ${selectedIds.length} đối tượng trên bảng`;
+                        const raw = (first.mathSource || first.meta?.title || first.content || "").replace(/\s+/g, " ").trim();
+                        const snip = raw ? `: ${raw.slice(0, 48)}${raw.length > 48 ? "…" : ""}` : "";
+                        return selectedIds.length === 1 ? `Đính kèm${snip}` : `Đính kèm ${selectedIds.length} phần tử${snip}`;
+                      })()
+                    : selectionBox ? "Đính kèm vùng khoanh trên bảng" : null
+                }
+                onSend={handleSendChat}
+                onOpenLLMSettings={() => setLlmSettingsOpen(true)}
+                onFocusElement={(elId) => {
+                  const target = elements.find((e) => e.id === elId);
+                  if (!target) return;
+                  handleSelect([target.id], null, false);
+                  focusBBox({ x: target.x, y: target.y, width: Math.max(target.width, 160), height: Math.max(target.height, 80) }, 1.5);
+                }}
+                onCancel={async () => {
+                  if (!session) return;
+                  try {
+                    const result = await api.cancelClassroomTask(session.id);
+                    if (!result.ok) showToast(result.message || "Không có phản hồi đang chạy.");
+                  } catch (error) {
+                    showToast(`Không dừng được phản hồi: ${(error as Error).message}`);
+                  }
+                }}
+                onClearSelection={() => handleSelect([], null, false)}
+                onImport={() => fileInputRef.current?.click()}
+                onNewChat={async () => {
+                  if (!session || !window.confirm("Tạo chat mới và xóa lịch sử chat của bài học này?")) return false;
+                  try {
+                    await api.clearClassroomMessages(session.id);
+                    if (sessionRef.current?.id === session.id) setChatMessages([]);
+                    showToast("Đã tạo cuộc trò chuyện mới");
+                    return true;
+                  } catch (error) {
+                    showToast(`Không tạo được chat mới: ${(error as Error).message}`);
+                    return false;
+                  }
+                }}
+              />
+            }
             width={sidebarWidth}
-            questions={questions}
+            sessionId={session?.id || null}
             documents={documents}
-            events={events}
+            exercises={exercises}
             lecture={lecture}
             lectureSteps={lectureSteps}
             activeStepId={activeStepId}
@@ -692,13 +1344,21 @@ export default function App() {
             }}
             onAskFromText={async (stepId, selectedText, actionType) => {
               if (!lecture) return;
-              await api.sendLectureSelection(lecture.id, {
-                stepId,
-                text: selectedText,
-                actionType,
-                enqueue: true,
-              });
-              await handleSendChat(`[${actionType}] Giải thích giúp mình đoạn trong Lecture Script (bước ${stepId}): "${selectedText}"`);
+              setRightOpen(true);
+              setSidebarTab("chat");
+              try {
+                const result = await api.sendLectureSelection(lecture.id, {
+                  stepId,
+                  text: selectedText,
+                  actionType,
+                  enqueue: true,
+                });
+                await handleSendChat(`Giải thích đoạn sau trong bài giảng: "${selectedText}"`, {
+                  highlightedText: selectedText, currentStepId: stepId, actionType, questionId: result.question?.id,
+                });
+              } catch (error) {
+                showToast(`Không gửi được đoạn đã chọn: ${(error as Error).message}`);
+              }
             }}
             onRunSimAction={handleRunSimAction}
             onSaveLectureScroll={(scrollY) => {
@@ -712,51 +1372,85 @@ export default function App() {
               showToast(`Đã xuất bài giảng ${format.toUpperCase()}: ${res.filename}`);
             }}
             onCopyToast={showToast}
-            onSubmitGeneralQuestion={(prompt) => handleAsk("ask", prompt)}
-            onEmbedSimulation={async (title, url, simKey) => {
-              await handleAddElement({
+            onOpenWrapup={() => setWrapupOpen(true)}
+            onGenerateLecture={() => {
+              if (!session) return;
+              setRightOpen(true);
+              setSidebarTab("chat");
+              void handleSendChat(
+                `Hãy dạy bài "${session.title}" (môn ${session.subject}):\n` +
+                `1. Tạo Lecture Script (create_lecture + 3-4 bước add_lecture_step trình bày khoa học, tách đoạn ngắn và gạch đầu dòng).\n` +
+                `2. Vẽ các khối trực giác, công thức/sơ đồ/đồ thị hoặc mô phỏng phù hợp lên bảng không chồng chéo và gắn elementIds vào từng bước.\n` +
+                `3. Tạo 2 bài tập thực hành tự chấm đưa vào tab Luyện tập (create_exercise).`
+              );
+            }}
+            onEmbedSimulation={async (title, url, simKey, initialState, registryId) => {
+              if (!canvasRef.current) return false;
+              const width = 780;
+              const height = 520;
+              const x = (canvasRef.current.clientWidth / 2 - viewport.x) / viewport.zoom - width / 2;
+              const y = (canvasRef.current.clientHeight / 2 - viewport.y) / viewport.zoom - height / 2;
+              const created = await handleAddElement({
                 type: "simulation",
                 author: "system",
-                x: 120,
-                y: 90,
-                width: 780,
-                height: 520,
+                x, y, width, height,
                 content: url,
-                meta: { title, simKey },
+                meta: { title, simKey, registryId, ...(initialState ? { simParams: initialState } : {}) },
               });
+              if (!created) return false;
+              if (window.innerWidth < 900) setRightOpen(false);
+              focusBBox({ x, y, width, height }, 1);
               showToast(`Đã chèn mô phỏng: ${title}`);
+              return true;
             }}
             onOpenImport={() => fileInputRef.current?.click()}
-          />
-        )}
-      </div>
-
-      {contextAnchor && (
-        <ContextToolbar
-          screenX={contextAnchor.x}
-          screenY={contextAnchor.y}
-          selectedCount={selectedIds.length}
-          dark={dark}
-          onAsk={handleAsk}
-          onDelete={async () => {
-            for (const id of selectedIds) await handleDeleteElement(id);
-            handleSelect([], null, false);
-          }}
-          onClose={() => setContextAnchor(null)}
+            onSelectPage={(pid) => {
+              if (!session) return;
+              loadState(session.id, pid, true).catch((error: Error) => showToast(error.message));
+            }}
+            onSubmitExercise={async (exerciseId, answer) => {
+              const res = await api.submitExercise(exerciseId, answer);
+              if (res.exercise) {
+                setExercises((prev) => prev.map((e) => (e.id === res.exercise.id ? res.exercise : e)));
+                showToast(
+                  res.exercise.verdict === "correct"
+                    ? "Chính xác! Đã kiểm chứng bài làm."
+                    : "Đã chấm bài tập, xem phản hồi bên dưới."
+                );
+              }
+            }}
+            onRequestExercises={(difficulty) => {
+              setRightOpen(true);
+              setSidebarTab("chat");
+              void handleSendChat(
+                `Hãy tạo ${difficulty} cho chủ đề "${session?.title || "hiện tại"}" và dùng tool create_exercise (kèm expectedSolution để chấm tự động bằng SymPy) đưa vào tab Luyện tập.`
+              );
+            }}
+            onAskExerciseHelp={(ex) => {
+              setRightOpen(true);
+              setSidebarTab("chat");
+              void handleSendChat(
+                `Hãy hướng dẫn giải chi tiết bài tập sau (và chỉ lỗi nếu có trong đáp án "${ex.studentAnswer || "chưa làm"}"):\n${ex.promptMd}`
+              );
+            }}
         />
-      )}
+      </div>
 
       {replayOpen && (
         <ReplayBar
-          total={events.length}
-          index={replayIdx}
+          total={replayGroups.length}
+          index={Math.min(replayIdx, Math.max(replayGroups.length - 1, 0))}
           playing={replayPlaying}
           speed={replaySpeed}
           dark={dark}
-          label={events[replayIdx] ? `[${events[replayIdx].author}] ${events[replayIdx].eventType}` : ""}
+          label={
+            replayGroups[replayIdx]
+              ? `${replayGroups[replayIdx].label}${replayGroups[replayIdx].count > 1 ? ` (${replayGroups[replayIdx].count})` : ""}`
+              : ""
+          }
           onTogglePlay={() => setReplayPlaying((v) => !v)}
           onPrev={() => setReplayIdx((i) => Math.max(0, i - 1))}
-          onNext={() => setReplayIdx((i) => Math.min(Math.max(events.length - 1, 0), i + 1))}
+          onNext={() => setReplayIdx((i) => Math.min(Math.max(replayGroups.length - 1, 0), i + 1))}
           onSeek={(i) => setReplayIdx(i)}
           onSpeed={setReplaySpeed}
           onClose={() => {
@@ -793,38 +1487,106 @@ export default function App() {
       <NewSessionModal
         open={newSessionOpen}
         dark={dark}
-        onCreate={async (title, subject) => {
-          const res = await api.createSession(title, subject);
+        onCreate={async (title, subject, options) => {
+          const res = await api.createSession(title, subject, newSessionFolderId);
+          setNewSessionFolderId(null);
           await loadState(res.session.id);
+          if (options?.autoTeach) {
+            const firstPageId = res.pages?.[0]?.id;
+            setRightOpen(true);
+            setSidebarTab("chat");
+            const goalPart = options.goal ? `\nYêu cầu thêm: ${options.goal}` : "";
+            const autoPrompt =
+              `Hãy soạn và giảng bài mới về chủ đề "${title}" (môn ${subject}, mức độ: ${options.level}).${goalPart}\n` +
+              `1. Dùng create_lecture + 3-4 bước add_lecture_step (trình bày khoa học, gạch đầu dòng rõ ý, công thức để trong formulas).\n` +
+              `2. Vẽ trực quan lên bảng (ghi chú trực giác, công thức/sơ đồ/đồ thị hoặc mô phỏng phù hợp, không chồng chéo) và gắn elementIds.\n` +
+              `3. Tạo 2 bài tập thực hành tự chấm trong tab Luyện tập (create_exercise).`;
+            try {
+              await api.sendClassroomChat({
+                sessionId: res.session.id,
+                pageId: firstPageId,
+                prompt: autoPrompt,
+                requestId: `req_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+                context: { pageId: firstPageId, subject, topic: title },
+              });
+            } catch (err: any) {
+              showToast(`Không tự động gọi AI được: ${err.message}`);
+            }
+          }
         }}
-        onClose={() => setNewSessionOpen(false)}
+        onClose={() => {
+          setNewSessionFolderId(null);
+          setNewSessionOpen(false);
+        }}
+      />
+
+      <FolderTreeModal
+        open={sessionsModalOpen}
+        dark={dark}
+        folders={folders}
+        sessions={sessions}
+        activeSessionId={session?.id || ""}
+        onSelectSession={(id) => loadState(id).catch((error: Error) => showToast(error.message))}
+        onCreateSession={(folderId) => {
+          setNewSessionFolderId(folderId);
+          setNewSessionOpen(true);
+        }}
+        onDeleteSession={async (id) => {
+          const res = await api.deleteSession(id);
+          showToast("Đã xóa bài học");
+          if (id === session?.id) {
+            await loadState(res.fallbackSessionId);
+          } else {
+            setSessions((prev) => prev.filter((s) => s.id !== id));
+          }
+        }}
+        onClearChat={async (id) => {
+          await api.clearClassroomMessages(id);
+          if (id === session?.id) setChatMessages([]);
+          showToast("Đã xóa lịch sử chat");
+        }}
+        onMoveSession={async (sessionId, targetFolderId) => {
+          const updated = await api.patchSession(sessionId, { folderId: targetFolderId });
+          setSessions((prev) => prev.map((s) => (s.id === updated.id ? updated : s)));
+          if (session?.id === updated.id) setSession(updated);
+          showToast("Đã di chuyển bài học");
+        }}
+        onCreateFolder={async (name, parentId, color) => {
+          const f = await api.createFolder(name, parentId, color);
+          setFolders((prev) => [...prev, f]);
+          showToast(`Đã tạo thư mục "${name}"`);
+        }}
+        onRenameFolder={async (folderId, name) => {
+          const f = await api.patchFolder(folderId, { name });
+          setFolders((prev) => prev.map((item) => (item.id === f.id ? f : item)));
+        }}
+        onMoveFolder={async (folderId, targetParentId) => {
+          try {
+            const f = await api.patchFolder(folderId, { parentId: targetParentId });
+            setFolders((prev) => prev.map((item) => (item.id === f.id ? f : item)));
+            showToast("Đã di chuyển thư mục");
+          } catch (err: any) {
+            showToast(`Không thể di chuyển: ${err.message}`);
+          }
+        }}
+        onDeleteFolder={async (folderId) => {
+          await api.deleteFolder(folderId);
+          const [fRes, sList] = await Promise.all([api.listFolders(), api.listSessions()]);
+          setFolders(fRes.folders || []);
+          setSessions(sList);
+          showToast("Đã xóa thư mục (nội dung chuyển lên cấp cha)");
+        }}
+        onClose={() => setSessionsModalOpen(false)}
       />
 
       <ExportModal
         open={exportOpen}
         dark={dark}
-        onExportPng={() => {
-          showToast("Mẹo: dùng 'Xuất PDF' để giữ vector sắc nét, hoặc CLI: uv run python tools/board.py screenshot");
-        }}
+        onExportPng={handleExportPng}
         onExportPdf={handleExportPdf}
         onExportJson={handleExportJson}
         onClose={() => setExportOpen(false)}
       />
-
-      {!replayOpen && (
-        <FloatingChat
-          messages={chatMessages}
-          agent={agentSnap}
-          selectionSummary={selectedIds.length > 0 ? `Đang đính kèm ${selectedIds.length} đối tượng trên bảng` : null}
-          dark={dark}
-          rightInset={rightOpen ? sidebarWidth : 0}
-          onSend={handleSendChat}
-          onCancel={() => session && api.cancelClassroomTask(session.id).catch(() => {})}
-          onClearSelection={() => handleSelect([], null, false)}
-          onRetryLast={() => lastUserPrompt && handleSendChat(lastUserPrompt)}
-          onAttachFile={() => fileInputRef.current?.click()}
-        />
-      )}
 
       {visualPlaceholder && (
         <div
@@ -836,11 +1598,107 @@ export default function App() {
         </div>
       )}
 
-      {toast && (
-        <div className="fixed bottom-4 right-4 z-50 px-3.5 py-2 rounded-lg bg-slate-900 text-white text-xs shadow-lg border border-slate-700">
-          {toast}
-        </div>
+      {quickPlotOpen && (
+        <Suspense fallback={<div role="status" className="fixed inset-0 z-50 grid place-items-center bg-black/25 text-white">Đang tải đồ thị…</div>}>
+          <QuickPlotModal
+            open={quickPlotOpen}
+            dark={dark}
+            onInsert={async (spec) => {
+              await handleAddElement({
+                type: "graph",
+                author: "student",
+                x: 110,
+                y: 90,
+                width: 640,
+                height: 380,
+                content: "",
+                meta: { title: spec.title, plot: spec },
+              });
+              showToast(`Đã chèn đồ thị "${spec.title}"`);
+            }}
+            onClose={() => setQuickPlotOpen(false)}
+          />
+        </Suspense>
       )}
+
+      <LLMSettingsModal
+        open={llmSettingsOpen}
+        dark={dark}
+        onClose={() => setLlmSettingsOpen(false)}
+        onSaved={(cfg) => {
+          showToast(
+            cfg.provider === "openai_compat"
+              ? `Đã chuyển AI sang ${cfg.model} (${cfg.baseUrl})`
+              : "Đã chuyển AI sang Antigravity CLI (agy)"
+          );
+          if (session) {
+            api.getClassroomMessages(session.id).then((r) => setAgentSnap(r.agent || null)).catch(() => {});
+          }
+        }}
+      />
+
+      <LearningDashboardModal
+        open={dashboardOpen}
+        dark={dark}
+        onClose={() => setDashboardOpen(false)}
+        onOpenSession={(sid) => {
+          loadState(sid).catch((error: Error) => showToast(error.message));
+        }}
+        onStartReview={(subj, topic) => {
+          setRightOpen(true);
+          setSidebarTab("chat");
+          void handleSendChat(
+            `Ôn tập nhanh chủ đề "${topic}" (${subj}) theo phương pháp Active Recall: hãy hỏi mình 2 câu ngắn và tạo 1 bài tập kiểm chứng trong tab Luyện tập.`
+          );
+        }}
+        onNewSession={() => setNewSessionOpen(true)}
+      />
+
+      <SessionWrapupModal
+        open={wrapupOpen}
+        dark={dark}
+        sessionId={session?.id || null}
+        sessionTitle={session?.title || "Buổi học"}
+        sessionSubject={session?.subject || "Toán học"}
+        onClose={() => setWrapupOpen(false)}
+        onCompleted={() => {
+          api
+            .getLearningDashboard()
+            .then((r) => setDueReviewCount(r.stats.dueReviewCount || 0))
+            .catch(() => {});
+          showToast("Đã tổng kết buổi học và cập nhật lịch ôn tập!");
+        }}
+      />
+
+      <AnimatePresence>
+        {toast && (
+          <motion.div
+            key="wb-toast"
+            initial={{ opacity: 0, y: 12 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: 8 }}
+            transition={{ duration: 0.18 }}
+            role="status"
+            className="fixed bottom-4 right-4 max-w-[calc(100%-2rem)] z-50 px-3.5 py-2 rounded-lg bg-slate-900 text-white text-xs shadow-xl border border-slate-700 flex items-center gap-3"
+          >
+            <span>{toast}</span>
+            {toastAction && (
+              <button
+                type="button"
+                onClick={() => {
+                  const fn = toastAction.onClick;
+                  setToast(null);
+                  setToastAction(null);
+                  fn();
+                }}
+                className="px-2 py-0.5 rounded bg-blue-600 hover:bg-blue-500 text-white font-semibold shrink-0"
+              >
+                {toastAction.label}
+              </button>
+            )}
+          </motion.div>
+        )}
+      </AnimatePresence>
     </div>
   );
 }

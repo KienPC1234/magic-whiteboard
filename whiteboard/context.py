@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass
 from typing import Any
+from urllib.parse import urlparse
 
 from fastapi import WebSocket
 
@@ -18,7 +19,7 @@ ENGINE_DIR = WORKSPACE_ROOT / "visualization-engine"
 MEMORY_DIR = WORKSPACE_ROOT / "memory"
 WEB_DIST_DIR = WORKSPACE_ROOT / "web" / "dist"
 
-ALLOWED_HOSTS = {"127.0.0.1", "localhost"}
+ALLOWED_HOSTS = {"127.0.0.1", "localhost", "::1"}
 
 MEMORY_FILES: tuple[tuple[str, str], ...] = (
     ("learner-profile.md", "Hồ sơ người học"),
@@ -32,16 +33,20 @@ MEMORY_FILES: tuple[tuple[str, str], ...] = (
 def is_local_host_header(host: str | None) -> bool:
     if not host:
         return True
-    bare = host.split(":")[0].strip().lower()
-    return bare in ALLOWED_HOSTS
+    parsed = urlparse(f"http://{host.strip()}")
+    if not parsed.hostname:
+        return False
+    return parsed.hostname.lower() in ALLOWED_HOSTS
 
 
 def is_local_origin(origin: str | None) -> bool:
     if not origin:
         # Allow non-browser local clients (CLI / MCP / httpx)
         return True
-    low = origin.lower()
-    return low.startswith("http://127.0.0.1") or low.startswith("http://localhost")
+    parsed = urlparse(origin.strip())
+    if parsed.scheme not in ("http", "https"):
+        return False
+    return bool(parsed.hostname and parsed.hostname.lower() in ALLOWED_HOSTS)
 
 
 class ConnectionHub:

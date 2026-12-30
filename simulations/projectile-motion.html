@@ -10,12 +10,12 @@
           onload="renderMathInElement(document.body, {delimiters:[{left:'$$',right:'$$',display:true},{left:'$',right:'$',display:false}]});"></script>
   <style>
     :root {
-      --bg: #f8fafc;
-      --card: #ffffff;
-      --text: #0f172a;
-      --muted: #475569;
-      --border: #e2e8f0;
-      --primary: #2563eb;
+      --bg: var(--sim-bg, #f8fafc);
+      --card: var(--sim-surface, #ffffff);
+      --text: var(--sim-text, #0f172a);
+      --muted: var(--sim-muted, #475569);
+      --border: var(--sim-border, #e2e8f0);
+      --primary: var(--sim-accent, #2563eb);
       --vel: #16a34a;
       --acc: #dc2626;
       --drag: #ea580c;
@@ -85,27 +85,34 @@
     .note { font-size: 0.85rem; color: var(--muted); margin-top: 8px; }
     @media (max-width: 900px) { .grid { grid-template-columns: 1fr; } }
   </style>
+  <link id="experiment-theme" rel="stylesheet" href="/engine/core/sim-theme.css" />
+  <script>
+    if (location.protocol === "file:") {
+      document.getElementById("experiment-theme").href = "../visualization-engine/core/sim-theme.css";
+    }
+  </script>
 </head>
-<body>
+<body class="sim-experiment">
   <div class="container">
     <header>
-      <h1>Mô phỏng Vật lý: Chuyển động Ném xiên</h1>
+      <h1>Chuyển động ném xiên</h1>
       <p>Khảo sát quỹ đạo, các thành phần vận tốc $(v_x, v_y)$, gia tốc trọng trường $\vec{g}$ và ảnh hưởng của lực cản không khí (đơn vị SI).</p>
     </header>
 
     <div class="grid">
       <div class="card">
-        <canvas id="simCanvas"></canvas>
+        <canvas id="simCanvas" role="img" aria-label="Quỹ đạo ném xiên và các vector chuyển động"></canvas>
         <div class="legend">
           <span><i class="dot" style="background:#2563eb"></i>Quỹ đạo thực tế</span>
           <span><i class="dot" style="background:#94a3b8"></i>Quỹ đạo lý tưởng ($k = 0$)</span>
           <span><i class="dot" style="background:#16a34a"></i>Vector vận tốc $\vec{v}$</span>
           <span><i class="dot" style="background:#dc2626"></i>Vector gia tốc $\vec{a}$</span>
         </div>
-        <canvas id="chartCanvas"></canvas>
+        <canvas id="chartCanvas" role="img" aria-label="Đồ thị thông số chuyển động theo thời gian"></canvas>
       </div>
 
       <div class="card">
+        <h2 class="sim-controls-heading">Điều khiển</h2>
         <div class="control">
           <label for="v0Slider"><span>Vận tốc ban đầu $v_0$ (m/s)</span><span id="v0Val">25.0</span></label>
           <input type="range" id="v0Slider" min="5" max="45" step="0.5" value="25" />
@@ -162,6 +169,8 @@
 
   <script src="/engine/core/sim-sdk.js"></script>
   <script>
+    const diagramInk = (light, dark) => document.documentElement.dataset.theme === "dark" ? dark : light;
+
     const simCanvas = document.getElementById("simCanvas");
     const simCtx = simCanvas.getContext("2d");
     const chartCanvas = document.getElementById("chartCanvas");
@@ -329,7 +338,7 @@
 
       // Grid
       const gridStep = worldMaxX > 80 ? 20 : worldMaxX > 35 ? 10 : 5;
-      simCtx.strokeStyle = "#f1f5f9";
+      simCtx.strokeStyle = diagramInk("#f1f5f9", "#293b32");
       simCtx.lineWidth = 1;
       for (let x = 0; x <= plotW / scale; x += gridStep) {
         simCtx.beginPath();
@@ -345,7 +354,7 @@
       }
 
       // Ground and axes
-      simCtx.strokeStyle = "#475569";
+      simCtx.strokeStyle = diagramInk("#475569", "#b1c1b6");
       simCtx.lineWidth = 1.6;
       simCtx.beginPath();
       simCtx.moveTo(pad.l, toY(0));
@@ -354,7 +363,7 @@
       simCtx.lineTo(pad.l, toY(0));
       simCtx.stroke();
 
-      simCtx.fillStyle = "#475569";
+      simCtx.fillStyle = diagramInk("#475569", "#b1c1b6");
       simCtx.font = "11px system-ui, sans-serif";
       simCtx.textAlign = "center";
       for (let x = 0; x <= plotW / scale; x += gridStep) {
@@ -430,17 +439,17 @@
       const yMax = Math.max(ideal.hMax * 1.1, 10);
 
       // Axes
-      chartCtx.strokeStyle = "#cbd5e1";
+      chartCtx.strokeStyle = diagramInk("#cbd5e1", "#566d60");
       chartCtx.lineWidth = 1;
       chartCtx.strokeRect(pad.l, pad.t, plotW, plotH);
 
-      chartCtx.fillStyle = "#334155";
+      chartCtx.fillStyle = diagramInk("#334155", "#b1c1b6");
       chartCtx.font = "600 12px system-ui, sans-serif";
       chartCtx.textAlign = "left";
       chartCtx.fillText("Đồ thị theo thời gian: Độ cao y(t) [xanh] và Vận tốc dọc vy(t) [xanh lá]", pad.l, 15);
 
       const midY = pad.t + plotH / 2;
-      chartCtx.strokeStyle = "#e2e8f0";
+      chartCtx.strokeStyle = diagramInk("#e2e8f0", "#3c5248");
       chartCtx.beginPath();
       chartCtx.moveTo(pad.l, midY);
       chartCtx.lineTo(w - pad.r, midY);
@@ -472,7 +481,7 @@
         chartCtx.stroke();
       }
 
-      chartCtx.fillStyle = "#64748b";
+      chartCtx.fillStyle = diagramInk("#64748b", "#adbfb2");
       chartCtx.font = "11px system-ui, sans-serif";
       chartCtx.textAlign = "right";
       chartCtx.fillText("t = " + tMax.toFixed(1) + " s", w - pad.r, h - 8);

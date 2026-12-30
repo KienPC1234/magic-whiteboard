@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Mô phỏng Động cơ xăng 4 kỳ &amp; Đồ thị p–V</title>
   <style>
-    :root { --bg:#f8fafc; --card:#fff; --text:#0f172a; --muted:#475569; --border:#e2e8f0; --primary:#2563eb; }
+    :root { --bg:var(--sim-bg, #f8fafc); --card:var(--sim-surface, #fff); --text:var(--sim-text, #0f172a); --muted:var(--sim-muted, #475569); --border:var(--sim-border, #e2e8f0); --primary:var(--sim-accent, #2563eb); }
     * { box-sizing:border-box; }
     body { margin:0; font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; background:var(--bg); color:var(--text); }
     .wrap { max-width:1180px; margin:0 auto; padding:16px; }
@@ -26,18 +26,25 @@
     .stroke-info { margin-top:10px; padding:10px 12px; border-radius:8px; background:#eff6ff; border-left:4px solid #2563eb; font-size:0.88rem; }
     @media (max-width:860px) { .grid { grid-template-columns:1fr; } }
   </style>
+  <link id="experiment-theme" rel="stylesheet" href="/engine/core/sim-theme.css" />
+  <script>
+    if (location.protocol === "file:") {
+      document.getElementById("experiment-theme").href = "../visualization-engine/core/sim-theme.css";
+    }
+  </script>
 </head>
-<body>
+<body class="sim-experiment">
   <div class="wrap">
-    <h1>Động cơ xăng 4 kỳ (Minh họa động học trục khuỷu – piston) &amp; Đồ thị p–V</h1>
+    <h1>Động cơ xăng bốn kỳ</h1>
     <p class="sub">Chuyển động chính xác theo cơ cấu tay quay – thanh truyền (0° → 720° tương ứng 2 vòng quay trục khuỷu cho 1 chu trình).</p>
 
     <div class="grid">
       <div class="card">
-        <canvas id="engineCanvas"></canvas>
+        <canvas id="engineCanvas" role="img" aria-label="Chuyển động của piston trong bốn kỳ"></canvas>
       </div>
       <div class="card">
-        <canvas id="pvCanvas"></canvas>
+        <h2 class="sim-controls-heading">Điều khiển</h2>
+        <canvas id="pvCanvas" role="img" aria-label="Đồ thị áp suất theo thể tích"></canvas>
 
         <div class="btn-row">
           <button id="playBtn" class="primary">Tạm dừng</button>
@@ -48,11 +55,11 @@
         </div>
 
         <div class="control">
-          <label><span>Góc quay trục khuỷu θ</span><span id="thetaVal">0°</span></label>
+          <label for="thetaSlider"><span>Góc quay trục khuỷu θ</span><span id="thetaVal">0°</span></label>
           <input id="thetaSlider" type="range" min="0" max="720" step="1" value="0" />
         </div>
         <div class="control">
-          <label><span>Tốc độ</span><span id="spdVal">1.0x</span></label>
+          <label for="spdSlider"><span>Tốc độ</span><span id="spdVal">1.0x</span></label>
           <input id="spdSlider" type="range" min="0.2" max="2.5" step="0.1" value="1.0" />
         </div>
         <label style="font-size:0.84rem; display:inline-flex; gap:6px; align-items:center;">
@@ -66,6 +73,8 @@
 
   <script src="/engine/core/sim-sdk.js"></script>
   <script>
+    const diagramInk = (light, dark) => document.documentElement.dataset.theme === "dark" ? dark : light;
+
     const eng = document.getElementById("engineCanvas");
     const eCtx = eng.getContext("2d");
     const pv = document.getElementById("pvCanvas");
@@ -94,6 +103,7 @@
       state.playing = false;
       el.playBtn.textContent = "Chạy";
       drawAll();
+      if (typeof bridge !== "undefined") bridge.emitState(getSnapshot());
     }
     window.jumpStroke = jumpStroke;
 
@@ -154,7 +164,7 @@
       eCtx.fillRect(cx - cylW / 2 + 4, cylTopY + 4, cylW - 8, Math.max(8, pistonTopY - cylTopY - 4));
 
       // Cylinder walls
-      eCtx.strokeStyle = "#334155";
+      eCtx.strokeStyle = diagramInk("#334155", "#b1c1b6");
       eCtx.lineWidth = 6;
       eCtx.beginPath();
       eCtx.moveTo(cx - cylW / 2, crankY - 72);
@@ -186,7 +196,7 @@
       eCtx.stroke();
 
       // Spark plug (center)
-      eCtx.fillStyle = "#0f172a";
+      eCtx.fillStyle = diagramInk("#0f172a", "#eef3ea");
       eCtx.fillRect(cx - 5, cylTopY - 26, 10, 32);
       if (sparking) {
         eCtx.fillStyle = "#facc15";
@@ -196,8 +206,8 @@
       }
 
       // Crankcase disk
-      eCtx.fillStyle = "#e2e8f0";
-      eCtx.strokeStyle = "#475569";
+      eCtx.fillStyle = diagramInk("#e2e8f0", "#3c5248");
+      eCtx.strokeStyle = diagramInk("#475569", "#b1c1b6");
       eCtx.lineWidth = 2;
       eCtx.beginPath();
       eCtx.arc(cx, crankY, 58, 0, Math.PI * 2);
@@ -205,7 +215,7 @@
       eCtx.stroke();
 
       // Connecting rod
-      eCtx.strokeStyle = "#334155";
+      eCtx.strokeStyle = diagramInk("#334155", "#b1c1b6");
       eCtx.lineWidth = 10;
       eCtx.lineCap = "round";
       eCtx.beginPath();
@@ -214,7 +224,7 @@
       eCtx.stroke();
 
       // Crank arm
-      eCtx.strokeStyle = "#1e293b";
+      eCtx.strokeStyle = diagramInk("#1e293b", "#d4dfd6");
       eCtx.lineWidth = 8;
       eCtx.beginPath();
       eCtx.moveTo(cx, crankY);
@@ -222,9 +232,9 @@
       eCtx.stroke();
 
       // Piston
-      eCtx.fillStyle = "#64748b";
+      eCtx.fillStyle = diagramInk("#64748b", "#adbfb2");
       eCtx.fillRect(cx - cylW / 2 + 6, pistonTopY, cylW - 12, 48);
-      eCtx.fillStyle = "#0f172a";
+      eCtx.fillStyle = diagramInk("#0f172a", "#eef3ea");
       eCtx.beginPath();
       eCtx.arc(cx, pistonPinY, 5, 0, Math.PI * 2);
       eCtx.fill();
@@ -250,7 +260,7 @@
       }
 
       if (el.showLabels.checked) {
-        eCtx.fillStyle = "#334155";
+        eCtx.fillStyle = diagramInk("#334155", "#b1c1b6");
         eCtx.font = "600 11px system-ui, sans-serif";
         eCtx.textAlign = "right";
         eCtx.fillText("Van nạp", cx - 72, cylTopY + 2);
@@ -277,7 +287,7 @@
       const toY = (P) => h - pad.b - (P / 25) * ph;
 
       // Axes
-      pCtx.strokeStyle = "#475569";
+      pCtx.strokeStyle = diagramInk("#475569", "#b1c1b6");
       pCtx.lineWidth = 1.5;
       pCtx.beginPath();
       pCtx.moveTo(pad.l, pad.t);
@@ -285,7 +295,7 @@
       pCtx.lineTo(w - pad.r, h - pad.b);
       pCtx.stroke();
 
-      pCtx.fillStyle = "#334155";
+      pCtx.fillStyle = diagramInk("#334155", "#b1c1b6");
       pCtx.font = "600 11px system-ui, sans-serif";
       pCtx.textAlign = "left";
       pCtx.fillText("p (áp suất)", pad.l + 6, pad.t + 6);
@@ -313,7 +323,7 @@
       pCtx.lineWidth = 2;
       pCtx.stroke();
 
-      pCtx.fillStyle = "#64748b";
+      pCtx.fillStyle = diagramInk("#64748b", "#adbfb2");
       pCtx.font = "10px system-ui, sans-serif";
       pCtx.textAlign = "right";
       pCtx.fillText("Đồ thị p–V lý tưởng (diện tích ≈ công)", w - pad.r, pad.t + 6);
@@ -351,31 +361,47 @@
       requestAnimationFrame(loop);
     }
 
+    function getSnapshot() {
+      const stroke = Math.min(3, Math.floor((state.thetaDeg % 720) / 180));
+      return {
+        theta: Math.round(state.thetaDeg),
+        speed: Number(state.speed.toFixed(1)),
+        playing: state.playing,
+        stroke,
+      };
+    }
+
+    const bridge = window.SimSDK
+      ? window.SimSDK.bindBridge(
+          "four-stroke-engine",
+          function (p) {
+            if (typeof p.stroke === "number") { jumpStroke(Math.max(0, Math.min(3, p.stroke))); return; }
+            if (typeof p.theta === "number") state.thetaDeg = p.theta % 720;
+            if (typeof p.speed === "number") state.speed = p.speed;
+            if (typeof p.playing === "boolean") {
+              state.playing = p.playing;
+              el.playBtn.textContent = state.playing ? "Tạm dừng" : "Chạy";
+            }
+            drawAll();
+          },
+          getSnapshot
+        )
+      : { emitState: () => {} };
+
     el.playBtn.addEventListener("click", () => {
       state.playing = !state.playing;
       el.playBtn.textContent = state.playing ? "Tạm dừng" : "Chạy";
+      bridge.emitState(getSnapshot());
     });
     el.thetaSlider.addEventListener("input", (e) => {
       state.thetaDeg = parseFloat(e.target.value);
       state.playing = false;
       el.playBtn.textContent = "Chạy";
       drawAll();
+      bridge.emitState(getSnapshot());
     });
-    el.spdSlider.addEventListener("input", (e) => { state.speed = parseFloat(e.target.value); drawAll(); });
+    el.spdSlider.addEventListener("input", (e) => { state.speed = parseFloat(e.target.value); drawAll(); bridge.emitState(getSnapshot()); });
     el.showLabels.addEventListener("change", drawAll);
-
-    if (window.SimSDK) {
-      window.SimSDK.bindBridge("four-stroke-engine", function (p) {
-        if (typeof p.stroke === "number") { jumpStroke(Math.max(0, Math.min(3, p.stroke))); return; }
-        if (typeof p.theta === "number") state.thetaDeg = p.theta % 720;
-        if (typeof p.speed === "number") state.speed = p.speed;
-        if (typeof p.playing === "boolean") {
-          state.playing = p.playing;
-          el.playBtn.textContent = state.playing ? "Tạm dừng" : "Chạy";
-        }
-        drawAll();
-      }, function () { return Object.assign({}, state); });
-    }
 
     window.addEventListener("resize", resize);
     resize();

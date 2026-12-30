@@ -1,9 +1,5 @@
-# Lỗi sai thường gặp (Common Mistakes)
+# Lỗi sai thường gặp (Mistakes)
 
-Cập nhật lần cuối: 2026-12-29
+Cập nhật lần cuối: 2026-12-30
 
-Ghi nhận các lỗi tư duy, nhầm lẫn dấu, nhầm công thức hoặc bỏ quên điều kiện biên để chủ động nhắc và luyện lại.
-
-| Ngày | Môn học | Chủ đề | Lỗi sai cụ thể | Cách khắc phục / Kiểm tra nhanh | Số lần lặp |
-| :--- | :--- | :--- | :--- | :--- | :--- |
-| (Chưa có dữ liệu) | | | | | |
+- Chưa ghi nhận lỗi sai lặp lại nào.

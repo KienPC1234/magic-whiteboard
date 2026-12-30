@@ -10,12 +10,12 @@
           onload="renderMathInElement(document.body, {delimiters:[{left:'$$',right:'$$',display:true},{left:'$',right:'$',display:false}]});"></script>
   <style>
     :root {
-      --bg: #f8fafc;
-      --card: #ffffff;
-      --text: #0f172a;
-      --muted: #475569;
-      --border: #e2e8f0;
-      --primary: #2563eb;
+      --bg: var(--sim-bg, #f8fafc);
+      --card: var(--sim-surface, #ffffff);
+      --text: var(--sim-text, #0f172a);
+      --muted: var(--sim-muted, #475569);
+      --border: var(--sim-border, #e2e8f0);
+      --primary: var(--sim-accent, #2563eb);
       --positive: #16a34a;
       --negative: #dc2626;
     }
@@ -89,17 +89,23 @@
     .note { font-size: 0.88rem; color: var(--muted); margin-top: 8px; }
     @media (max-width: 900px) { .grid { grid-template-columns: 1fr; } canvas { height: 380px; } }
   </style>
+  <link id="experiment-theme" rel="stylesheet" href="/engine/core/sim-theme.css" />
+  <script>
+    if (location.protocol === "file:") {
+      document.getElementById("experiment-theme").href = "../visualization-engine/core/sim-theme.css";
+    }
+  </script>
 </head>
-<body>
+<body class="sim-experiment">
   <div class="container">
     <header>
-      <h1>Tích phân xác định và Tổng Riemann</h1>
+      <h1>Tích phân và tổng Riemann</h1>
       <p>Chia đoạn $[a, b]$ thành $n$ khoảng con có độ rộng $\Delta x = (b - a)/n$ và quan sát tổng diện tích có dấu hội tụ về tích phân chính xác khi $n \to \infty$.</p>
     </header>
 
     <div class="grid">
       <div class="card">
-        <canvas id="riemannCanvas"></canvas>
+        <canvas id="riemannCanvas" role="img" aria-label="Đồ thị hàm số và các hình chữ nhật xấp xỉ tích phân"></canvas>
         <div class="legend">
           <span><i class="swatch" style="background:#2563eb"></i>Đồ thị $y = f(x)$</span>
           <span><i class="swatch" style="background:rgba(22,163,74,0.35);border:1px solid #16a34a"></i>Diện tích dương ($f(x) \ge 0$)</span>
@@ -108,6 +114,7 @@
       </div>
 
       <div class="card">
+        <h2 class="sim-controls-heading">Điều khiển</h2>
         <div class="control">
           <label for="funcSelect">Chọn hàm số $f(x)$</label>
           <select id="funcSelect">
@@ -182,6 +189,8 @@
 
   <script src="/engine/core/sim-sdk.js"></script>
   <script>
+    const diagramInk = (light, dark) => document.documentElement.dataset.theme === "dark" ? dark : light;
+
     const FUNCTIONS = {
       x2: {
         f: (x) => x * x,
@@ -260,7 +269,7 @@
       const toY = (y) => pad.t + ((yMax - y) / (yMax - yMin)) * plotH;
 
       // Grid
-      ctx.strokeStyle = "#f1f5f9";
+      ctx.strokeStyle = diagramInk("#f1f5f9", "#293b32");
       ctx.lineWidth = 1;
       for (let x = Math.ceil(xMin); x <= Math.floor(xMax); x++) {
         const sx = toX(x);
@@ -329,7 +338,7 @@
       }
 
       // Axes
-      ctx.strokeStyle = "#475569";
+      ctx.strokeStyle = diagramInk("#475569", "#b1c1b6");
       ctx.lineWidth = 1.5;
       const yAxisX = toX(0);
       const xAxisY = toY(0);
@@ -341,7 +350,7 @@
       ctx.stroke();
 
       // Axis ticks
-      ctx.fillStyle = "#475569";
+      ctx.fillStyle = diagramInk("#475569", "#b1c1b6");
       ctx.font = "11px system-ui, sans-serif";
       ctx.textAlign = "center";
       for (let x = Math.ceil(xMin); x <= Math.floor(xMax); x++) {
@@ -368,7 +377,7 @@
       ctx.stroke();
 
       // Bounds a, b markers
-      ctx.strokeStyle = "#0f172a";
+      ctx.strokeStyle = diagramInk("#0f172a", "#eef3ea");
       ctx.setLineDash([4, 4]);
       ctx.lineWidth = 1.2;
       [a, b].forEach((bound) => {

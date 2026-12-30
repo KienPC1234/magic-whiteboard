@@ -1,59 +1,39 @@
-# Personal AI Learning Workspace
+# AI Classroom (Personal STEM Learning Workspace)
 
-Môi trường học tập cá nhân lâu dài hỗ trợ đa môn học (Toán học, Vật lý, Hóa học, Sinh học, Khoa học máy tính, Lập trình, AI, Xác suất thống kê, Tiếng Anh), kết hợp giảng dạy trực tiếp, kiểm chứng tính toán bằng Python (`uv`) và mô phỏng tương tác HTML5/KaTeX.
+Ứng dụng lớp học AI cục bộ (Web / Desktop) tập trung vào **STEM định lượng (Toán học, Vật lý, Xác suất Thống kê)**, kết hợp bảng trắng tương tác, Lecture Script đồng bộ, kiểm chứng tính toán bằng Python Sandbox (SymPy/NumPy/SciPy/Pint), thư viện mô phỏng hợp nhất (React Native 60fps + HTML5) và vòng lặp luyện tập / ôn tập ngắt quãng (SRS).
 
-## Cấu trúc thư mục
+## Tài liệu cho agent
 
-| Thư mục / Tệp | Mục đích |
-| :--- | :--- |
-| `AGENTS.md` | Hướng dẫn vận hành và phong cách giáo viên cá nhân cho AI agent |
-| `.agents/rules/` | Các quy tắc bổ sung (định dạng toán học terminal, quản lý môi trường `uv`) |
-| `.agents/skills/` | 17 Agent Skills chuyên biệt cho giảng dạy, giải toán, mô phỏng, đánh giá, Whiteboard, Lecture Script và Classroom |
-| `.agents/workflows/` | Quy trình chuẩn cho phiên học mới và phiên ôn tập |
-| `whiteboard/` | Backend FastAPI + WebSocket, SQLite WAL, Persistent `agy` Agent Manager, MCP server và CLI launchers |
-| `web/` | Frontend React + TypeScript + Vite + Tailwind + KaTeX cho AI Whiteboard, Lecture Script và Floating Chat |
-| `visualization-engine/` | Registry (`core/registry.json`) các mô phỏng tương tác và bài giảng có thể điều khiển qua JSON |
-| `memory/` | Hồ sơ người học, tiến độ, lỗ hổng kiến thức, lỗi sai thường gặp, lịch ôn tập |
-| `subjects/` | Tài liệu và ghi chú phân theo từng môn học |
-| `lessons/` | Bài giảng HTML/Markdown có công thức render đẹp |
-| `exercises/` | Bài tập thực hành và lời giải đã kiểm chứng |
-| `simulations/` | Mô phỏng tương tác Toán học và Vật lý (HTML độc lập hoặc Python) |
-| `visualizations/` | Đồ thị, biểu đồ, hình minh họa xuất từ Python/HTML |
-| `notebooks/` | Jupyter / Marimo notebooks tương tác |
-| `animations/` | Script và video Manim khi cần hoạt họa chuyên sâu |
-| `templates/` | Mẫu HTML/CSS/KaTeX dùng chung cho bài giảng và mô phỏng |
-| `tools/` | Công cụ runtime (`board.py`, `verify_demos.py`) kiểm chứng toán học, vật lý và điều khiển bảng |
-| `tests/` | Kiểm thử E2E cho Whiteboard, Lecture Script và Classroom |
-| `scripts/` | Script khởi tạo dữ liệu mẫu và QA một lần |
-| `resources/` | Tài liệu tham khảo ngoài |
-| `outputs/` | Kết quả xuất tạm thời |
+[Hướng dẫn agent tương tác Whiteboard](docs/whiteboard-agent.md) mô tả cách đọc vùng chọn, ghi lên bảng, chọn hoặc điều khiển Matter.js và Mafs, và giảm số bước gọi model.
 
-## Môi trường Python (`uv`)
+## Khởi chạy nhanh
 
-Workspace dùng `uv` để quản lý môi trường `.venv` và dependencies trong `pyproject.toml` / `uv.lock`.
+```powershell
+uv sync
+uv run classroom                 # Khởi chạy server + mở trình duyệt (http://127.0.0.1:8765)
+uv run classroom --desktop       # Khởi chạy ứng dụng desktop (pywebview)
+uv run classroom doctor          # Kiểm tra môi trường, LLM config, registry và web build
+uv run classroom stop            # Dừng server và agent
+```
 
-- Đồng bộ môi trường cơ bản (`sympy`, `numpy`, `scipy`, `mpmath`, `pandas`, `matplotlib`, `pint`):
-  ```powershell
-  uv sync
-  ```
-- Chạy script Python không cần kích hoạt `.venv` thủ công:
-  ```powershell
-  uv run python tools/verify_demos.py
-  ```
-- Cài thêm nhóm thư viện tùy chọn chỉ khi cần:
-  ```powershell
-  uv sync --extra viz          # plotly, seaborn, altair, ipywidgets
-  uv sync --extra interactive  # jupyterlab, notebook, marimo, streamlit
-  uv sync --extra physics      # pygame, pymunk, vpython
-  uv sync --extra animation    # manim
-  ```
+## Kiến trúc & Chức năng chính
 
-## Mô phỏng và bài giảng mẫu
+| Thành phần | Đường dẫn | Vai trò |
+| :--- | :--- | :--- |
+| Backend API & WebSocket | `whiteboard/server.py`, `whiteboard/routers/` | FastAPI + SQLite WAL, quản lý phiên học, bảng trắng, bài giảng, luyện tập và ôn tập SRS |
+| AI Agent Core | `whiteboard/openai_agent.py`, `whiteboard/agent_manager.py` | Streaming tool-calling OpenAI-compatible (DeepSeek/OpenAI/Ollama) kèm tùy chọn `agy` CLI và MCP (`whiteboard/mcp_server.py`) |
+| Python Math Sandbox | `whiteboard/math_sandbox.py` | Chạy mã Python cô lập (whitelist `sympy`, `numpy`, `scipy`, `mpmath`, `pint`) để kiểm chứng công thức và tự động chấm bài tập |
+| Unified Simulation Registry | `visualization-engine/core/registry.json`, `whiteboard/registry.py` | Một nguồn sự thật chung cho cả React Native Widgets (`matter-physics`, `mafs-wave`, động cơ nhiệt) và HTML5 Simulations (`derivative-tangent`, `riemann-sum`) |
+| Frontend AI Classroom | `web/src/` | Whiteboard Canvas, Lecture Script, tab Luyện tập tự chấm, Dock Hỏi AI song song, Tìm kiếm PDF theo trang, Dashboard Tổng quan & Tổng kết buổi học |
+| Bộ nhớ học tập | `data/whiteboard.db` -> `memory/*.md` | SQLite là nguồn sự thật chính (`learner_profile`, `topic_mastery`, `exercises`, `review_items`), tự động đồng bộ sang `memory/*.md` qua `whiteboard/learning_sync.py` |
 
-Mở trực tiếp các tệp HTML sau bằng trình duyệt:
+## Kiểm thử & Phát triển
 
-1. `simulations/derivative-tangent.html` - Mô phỏng đạo hàm và cát tuyến tiến đến tiếp tuyến
-2. `simulations/riemann-sum.html` - Mô phỏng tích phân bằng tổng Riemann
-3. `simulations/projectile-motion.html` - Mô phỏng chuyển động ném xiên có vector và đồ thị
-4. `simulations/simple-pendulum.html` - Mô phỏng con lắc đơn (so sánh mô hình chính xác và góc nhỏ)
-5. `lessons/calculus-fundamental-theorem.html` - Bài giảng Định lý Cơ bản của Giải tích (render KaTeX)
+```powershell
+# Kiểm thử backend & kiểm tra lint
+uv run pytest -v
+uv run ruff check whiteboard/ tools/ tests/
+
+# Build lại frontend sau khi chỉnh sửa web/
+cd web && npm run build
+```

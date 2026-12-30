@@ -7,7 +7,11 @@ from typing import Any
 from fastapi import APIRouter, HTTPException
 
 from ..context import AppContext
-from ..lecture_export import export_lecture_html, export_lecture_markdown, export_lecture_pdf
+from ..lecture_export import (
+    export_lecture_html,
+    export_lecture_markdown,
+    export_lecture_pdf,
+)
 from ..models import (
     ExplanationBlock,
     LectureSelection,
@@ -107,6 +111,36 @@ def build_lectures_router(ctx: AppContext) -> APIRouter:
         hub.mark_agent_seen("idle")
         await hub.broadcast({"type": "lecture_step_updated", "lectureId": lecture_id, "step": updated.model_dump()})
         return updated.model_dump()
+
+    @router.post("/api/lectures/{lecture_id}/steps/{step_id}/delta")
+    async def stream_step_delta(lecture_id: str, step_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        """Broadcast live streaming narration or formula delta to connected classroom clients."""
+        hub.mark_agent_seen("processing")
+        event = {
+            "type": "lecture_delta",
+            "lectureId": lecture_id,
+            "stepId": step_id,
+            "field": str(payload.get("field") or "narration"),
+            "delta": str(payload.get("delta") or ""),
+            "replace": bool(payload.get("replace", False)),
+            "done": bool(payload.get("done", False)),
+        }
+        await hub.broadcast(event)
+        return {"ok": True}
+
+    @router.delete("/api/lectures/{lecture_id}")
+    async def delete_lecture(lecture_id: str) -> dict[str, Any]:
+        deleted = db.delete_lecture(lecture_id)
+        if not deleted:
+            raise HTTPException(404, f"Lecture not found: {lecture_id}")
+        await hub.broadcast({"type": "lecture_cleared", "lectureId": lecture_id})
+        return {"ok": True, "deleted": lecture_id}
+
+    @router.delete("/api/sessions/{session_id}/lectures")
+    async def clear_session_lectures(session_id: str) -> dict[str, Any]:
+        count = db.clear_session_lectures(session_id)
+        await hub.broadcast({"type": "lecture_cleared", "sessionId": session_id, "count": count})
+        return {"ok": True, "deletedCount": count}
 
     @router.post("/api/lectures/{lecture_id}/selection")
     async def save_lecture_selection(lecture_id: str, payload: dict[str, Any]) -> dict[str, Any]:

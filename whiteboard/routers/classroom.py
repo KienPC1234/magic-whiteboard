@@ -5,8 +5,20 @@ from __future__ import annotations
 from typing import Any
 
 from fastapi import APIRouter, HTTPException
+from pydantic import BaseModel, Field
 
 from ..context import AppContext
+from ..models import BBox
+from ..openai_agent import load_llm_config, mask_llm_config, save_llm_config
+
+
+class ChatRequest(BaseModel):
+    sessionId: str | None = None
+    pageId: str | None = None
+    prompt: str
+    requestId: str | None = None
+    context: dict[str, Any] = Field(default_factory=dict)
+    attachments: list[dict[str, Any]] = Field(default_factory=list)
 
 
 def build_classroom_router(ctx: AppContext) -> APIRouter:
@@ -15,78 +27,140 @@ def build_classroom_router(ctx: AppContext) -> APIRouter:
     hub = ctx.hub
     agent_mgr = ctx.agent_mgr
 
+    def get_session(session_id: str | None):
+        try:
+            return db.get_session(session_id)
+        except KeyError as exc:
+            raise HTTPException(404, "Không tìm thấy bài học.") from exc
+
+    @router.get("/api/classroom/llm-config")
+    async def get_llm_config() -> dict[str, Any]:
+        return {"ok": True, "config": mask_llm_config(load_llm_config())}
+
+    @router.post("/api/classroom/llm-config")
+    async def update_llm_config(payload: dict[str, Any]) -> dict[str, Any]:
+        async with agent_mgr.lifecycle_lock:
+            prev_provider = load_llm_config().get("provider")
+            saved = save_llm_config(payload)
+            if saved.get("provider") != prev_provider:
+                await agent_mgr.reset_all()
+        await hub.broadcast({"type": "llm_config_updated", "config": mask_llm_config(saved)})
+        return {"ok": True, "config": mask_llm_config(saved)}
+
     @router.get("/api/classroom/status")
     async def classroom_status(session_id: str | None = None) -> dict[str, Any]:
-        sess = db.get_session(session_id)
-        agent = agent_mgr.get(sess.id)
-        return {"ok": True, "sessionId": sess.id, "agent": agent.snapshot()}
+        async with agent_mgr.lifecycle_lock:
+            sess = get_session(session_id)
+            agent = agent_mgr.get(sess.id)
+            return {"ok": True, "sessionId": sess.id, "agent": agent.snapshot()}
 
     @router.post("/api/classroom/start")
     async def classroom_start(payload: dict[str, Any] | None = None) -> dict[str, Any]:
-        data = payload or {}
-        sess = db.get_session(data.get("sessionId"))
-        agent = agent_mgr.get(sess.id)
-        ok = await agent.ensure_started(resume=bool(data.get("resume", True)))
-        return {"ok": ok, "agent": agent.snapshot()}
+        async with agent_mgr.lifecycle_lock:
+            data = payload or {}
+            sess = get_session(data.get("sessionId"))
+            agent = agent_mgr.get(sess.id)
+            ok = await agent.ensure_started(resume=bool(data.get("resume", True)))
+            return {"ok": ok, "agent": agent.snapshot()}
 
     @router.post("/api/classroom/stop")
     async def classroom_stop(payload: dict[str, Any] | None = None) -> dict[str, Any]:
-        data = payload or {}
-        sess = db.get_session(data.get("sessionId"))
-        agent = agent_mgr.get(sess.id)
-        await agent.stop()
-        return {"ok": True, "agent": agent.snapshot()}
+        async with agent_mgr.lifecycle_lock:
+            data = payload or {}
+            sess = get_session(data.get("sessionId"))
+            agent = agent_mgr.get(sess.id)
+            await agent.stop()
+            return {"ok": True, "agent": agent.snapshot()}
 
     @router.post("/api/classroom/cancel")
     async def classroom_cancel(payload: dict[str, Any] | None = None) -> dict[str, Any]:
-        data = payload or {}
-        sess = db.get_session(data.get("sessionId"))
-        agent = agent_mgr.get(sess.id)
-        return await agent.cancel_active()
+        async with agent_mgr.lifecycle_lock:
+            data = payload or {}
+            sess = get_session(data.get("sessionId"))
+            agent = agent_mgr.get(sess.id)
+            return await agent.cancel_active()
 
     @router.get("/api/classroom/messages")
     async def classroom_messages(session_id: str | None = None, limit: int = 120) -> dict[str, Any]:
-        sess = db.get_session(session_id)
-        msgs = db.list_chat_messages(sess.id, limit=min(limit, 500))
-        agent = agent_mgr.get(sess.id)
-        return {"sessionId": sess.id, "messages": msgs, "agent": agent.snapshot()}
+        async with agent_mgr.lifecycle_lock:
+            sess = get_session(session_id)
+            msgs = db.list_chat_messages(sess.id, limit=max(1, min(limit, 500)))
+            agent = agent_mgr.get(sess.id)
+            return {"sessionId": sess.id, "messages": msgs, "agent": agent.snapshot()}
+
+    @router.delete("/api/classroom/messages")
+    async def clear_classroom_messages(
+        session_id: str | None = None,
+        reset_agent: bool = True,
+    ) -> dict[str, Any]:
+        async with agent_mgr.lifecycle_lock:
+            sess = get_session(session_id)
+            if reset_agent:
+                await agent_mgr.remove(sess.id)
+                db.clear_classroom_agent(sess.id)
+            agent = agent_mgr.get(sess.id).snapshot()
+            if agent["activeRequestId"] or agent["queueLength"]:
+                raise HTTPException(409, "Hãy dừng phản hồi trước khi xóa lịch sử chat.")
+            deleted = db.clear_chat_messages(sess.id)
+            await hub.broadcast({"type": "chat_cleared", "sessionId": sess.id, "deleted": deleted, "agent": agent})
+            return {"ok": True, "sessionId": sess.id, "deleted": deleted, "agentReset": reset_agent}
 
     @router.post("/api/classroom/chat")
-    async def classroom_chat(payload: dict[str, Any]) -> dict[str, Any]:
-        sess = db.get_session(payload.get("sessionId"))
-        prompt = str(payload.get("prompt") or "").strip()
+    async def classroom_chat(payload: ChatRequest) -> dict[str, Any]:
+        prompt = payload.prompt.strip()
         if not prompt:
-            raise HTTPException(400, "Empty prompt")
-        agent = agent_mgr.get(sess.id)
+            raise HTTPException(400, "Câu hỏi đang trống.")
+        async with agent_mgr.lifecycle_lock:
+            sess = get_session(payload.sessionId)
+            pid = payload.pageId or sess.activePageId
+            if pid and not any(page.id == pid for page in db.list_pages(sess.id)):
+                raise HTTPException(404, "Trang không thuộc bài học này.")
 
-        pid = payload.get("pageId") or sess.activePageId
-        context: dict[str, Any] = dict(payload.get("context") or {})
-        context.setdefault("pageId", pid)
-        if not context.get("selectedIds") and sess.selectionIds:
-            context["selectedIds"] = sess.selectionIds
-        if not context.get("selectionBox") and sess.selectionBox:
-            context["selectionBox"] = sess.selectionBox.model_dump()
-        if pid and not context.get("mathSources") and context.get("selectedIds"):
-            els = db.get_elements(pid)
-            sel_set = set(context["selectedIds"])
-            context["mathSources"] = [e.mathSource for e in els if e.id in sel_set and e.mathSource]
-        lec = db.get_active_lecture(sess.id, pid)
-        if lec:
-            context.setdefault("lectureTitle", lec.title)
-            context.setdefault("currentStepId", lec.currentStepId)
-            if not context.get("highlightedText") and lec.lastSelection and lec.lastSelection.text:
-                context["highlightedText"] = lec.lastSelection.text
+            context = {**payload.context, "pageId": pid}
+            context.pop("selectedContent", None)
+            box = context.get("selectionBox")
+            if box is not None:
+                try:
+                    context["selectionBox"] = BBox.model_validate(box).model_dump()
+                except ValueError as exc:
+                    raise HTTPException(422, "Vùng chọn không hợp lệ.") from exc
+            selected = context.get("selectedIds", sess.selectionIds)
+            if not isinstance(selected, list) or not all(isinstance(item, str) for item in selected):
+                raise HTTPException(422, "Danh sách đối tượng đã chọn không hợp lệ.")
+            context["selectedIds"] = []
+            context.pop("selectedVisual", None)
+            if pid and selected:
+                selected_set = set(selected)
+                elements = [element for element in db.get_elements(pid) if element.id in selected_set and not element.hidden]
+                context["selectedIds"] = [element.id for element in elements]
+                context["selectedContent"] = [
+                    {"id": element.id, "type": element.type, "text": (element.content or "")[:240]}
+                    for element in elements
+                    if element.type in {"text", "sticky"} and element.content
+                ][:6]
+                if any(element.type in {"stroke", "image", "pdf_page", "shape", "arrow"} for element in elements):
+                    context["selectedVisual"] = True
+                if elements and not context.get("mathSources"):
+                    context["mathSources"] = [element.mathSource for element in elements if element.mathSource]
+                if elements and "selectionBox" not in context and sess.selectionBox:
+                    context["selectionBox"] = sess.selectionBox.model_dump()
+            lec = db.get_active_lecture(sess.id, pid)
+            if lec:
+                context.setdefault("lectureTitle", lec.title)
+                context.setdefault("currentStepId", lec.currentStepId)
+                if not context.get("inlineBoard") and "highlightedText" not in context and lec.lastSelection and lec.lastSelection.text:
+                    context["highlightedText"] = lec.lastSelection.text
 
-        return await agent.enqueue_message(
-            prompt,
-            request_id=payload.get("requestId"),
-            context=context,
-            attachments=payload.get("attachments") or [],
-        )
+            return await agent_mgr.get(sess.id).enqueue_message(
+                prompt,
+                request_id=payload.requestId,
+                context=context,
+                attachments=payload.attachments,
+            )
 
     @router.post("/api/classroom/status")
     async def classroom_set_status_api(payload: dict[str, Any]) -> dict[str, Any]:
-        sess = db.get_session(payload.get("sessionId"))
+        sess = get_session(payload.get("sessionId"))
         agent = agent_mgr.get(sess.id)
         status = str(payload.get("status") or "PROCESSING").upper()
         await agent.set_status(status, message=payload.get("message"), task=payload.get("task"))
@@ -94,7 +168,7 @@ def build_classroom_router(ctx: AppContext) -> APIRouter:
 
     @router.post("/api/classroom/visual-placeholder")
     async def classroom_visual_placeholder(payload: dict[str, Any]) -> dict[str, Any]:
-        sess = db.get_session(payload.get("sessionId"))
+        sess = get_session(payload.get("sessionId"))
         pid = payload.get("pageId") or sess.activePageId
         await hub.broadcast(
             {

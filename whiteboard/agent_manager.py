@@ -15,8 +15,9 @@ import subprocess
 import threading
 import time
 from collections import OrderedDict, deque
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
-from typing import Any, Awaitable, Callable
+from typing import Any
 
 from .db import WORKSPACE_ROOT, WhiteboardDB
 from .models import new_id, utc_now_iso
@@ -98,7 +99,6 @@ class PersistentAgentSession:
         self._stdout_thread: threading.Thread | None = None
         self._stderr_thread: threading.Thread | None = None
         self._write_lock = threading.Lock()
-        self._cancel_requested = False
 
     @property
     def pid(self) -> int | None:
@@ -124,9 +124,6 @@ class PersistentAgentSession:
             "lastError": self.last_error,
             "currentTask": self.current_task,
         }
-
-    def _emit(self, payload: dict[str, Any]) -> None:
-        asyncio.run_coroutine_threadsafe(self.broadcast(payload), self.loop)
 
     async def set_status(self, status: str, message: str | None = None, task: dict[str, Any] | None = None) -> None:
         self.status = status
@@ -174,17 +171,19 @@ class PersistentAgentSession:
 
         creationflags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
         try:
-            self._proc = subprocess.Popen(
-                cmd,
-                cwd=self.workspace_path,
-                stdin=subprocess.PIPE,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                bufsize=1,
-                creationflags=creationflags,
+            self._proc = await asyncio.to_thread(
+                lambda: subprocess.Popen(
+                    cmd,
+                    cwd=self.workspace_path,
+                    stdin=subprocess.PIPE,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    bufsize=1,
+                    creationflags=creationflags,
+                )
             )
         except Exception as exc:
             self.last_error = f"Không thể khởi chạy agy: {exc}"
@@ -192,35 +191,32 @@ class PersistentAgentSession:
             return False
 
         self.last_error = None
-        self._stdout_thread = threading.Thread(target=self._read_stdout, daemon=True)
-        self._stderr_thread = threading.Thread(target=self._read_stderr, daemon=True)
+        self._stdout_thread = threading.Thread(target=self._read_stdout, args=(self._proc,), daemon=True)
+        self._stderr_thread = threading.Thread(target=self._read_stderr, args=(self._proc,), daemon=True)
         self._stdout_thread.start()
         self._stderr_thread.start()
 
         await self.set_status("READY", STATUS_LABELS_VI["READY"])
         return True
 
-    def _read_stderr(self) -> None:
-        proc = self._proc
-        if not proc or not proc.stderr:
+    def _read_stderr(self, proc: subprocess.Popen[str]) -> None:
+        if not proc.stderr:
             return
         for raw_line in proc.stderr:
+            if proc is not self._proc:
+                break
             line = raw_line.strip()
             if not line:
                 continue
             self.stderr_tail.append(line)
             low = line.lower()
             if "permission" in low and ("denied" in low or "approval" in low or "refused" in low):
-                self._emit(
-                    {
-                        "type": "classroom_status",
-                        "agent": {**self.snapshot(), "status": "WAITING_APPROVAL", "statusMessage": STATUS_LABELS_VI["WAITING_APPROVAL"]},
-                    }
+                asyncio.run_coroutine_threadsafe(
+                    self._handle_event_from(proc, {"event": "approval"}), self.loop
                 )
 
-    def _read_stdout(self) -> None:
-        proc = self._proc
-        if not proc or not proc.stdout:
+    def _read_stdout(self, proc: subprocess.Popen[str]) -> None:
+        if not proc.stdout:
             return
         buffer = ""
         while True:
@@ -238,16 +234,19 @@ class PersistentAgentSession:
                 event = json.loads(line)
             except json.JSONDecodeError:
                 continue
-            asyncio.run_coroutine_threadsafe(self._handle_event(event), self.loop)
+            asyncio.run_coroutine_threadsafe(self._handle_event_from(proc, event), self.loop)
 
         # Process exited
-        asyncio.run_coroutine_threadsafe(self._handle_exit(), self.loop)
+        asyncio.run_coroutine_threadsafe(self._handle_exit(proc), self.loop)
 
-    async def _handle_exit(self) -> None:
-        if self._cancel_requested:
-            self._cancel_requested = False
-            await self.set_status("CANCELLED", STATUS_LABELS_VI["CANCELLED"])
+    async def _handle_event_from(self, proc: subprocess.Popen[str], event: dict[str, Any]) -> None:
+        if proc is self._proc:
+            await self._handle_event(event)
+
+    async def _handle_exit(self, proc: subprocess.Popen[str]) -> None:
+        if proc is not self._proc:
             return
+        self._proc = None
         if self.active_assistant_msg_id and self.active_request:
             err_msg = "Tiến trình agy đã dừng bất ngờ."
             if self.stderr_tail:
@@ -271,6 +270,9 @@ class PersistentAgentSession:
 
     async def _handle_event(self, ev: dict[str, Any]) -> None:
         etype = ev.get("event")
+        if etype == "approval":
+            await self.set_status("WAITING_APPROVAL")
+            return
         if etype == "init":
             cid = ev.get("conversation_id")
             if cid:
@@ -359,11 +361,13 @@ class PersistentAgentSession:
             # Immediately pump next queued message if any
             if self.queue:
                 await self._dispatch_next()
-            else:
+            elif status_str == "SUCCESS":
                 await self.set_status("IDLE", STATUS_LABELS_VI["IDLE"])
 
     def build_context_prompt(self, user_prompt: str, context: dict[str, Any], attachments: list[dict[str, Any]]) -> str:
         """Build a concise structured prompt injecting only relevant classroom context deltas."""
+        from .registry import simulation_context_lines
+
         lines = [
             "[NGỮ CẢNH LỚP HỌC HIỆN TẠI]",
             f"- Whiteboard sessionId: {self.session_id}",
@@ -376,10 +380,16 @@ class PersistentAgentSession:
             lines.append(f"- Teaching Step hiện tại: {context['currentStepId']}")
         if context.get("selectedIds"):
             lines.append(f"- Element IDs đang chọn: {', '.join(context['selectedIds'][:12])}")
+        for item in context.get("selectedContent", [])[:6]:
+            lines.append(f"- Chữ trên bảng ({item['id']}): {item['text']}")
         if context.get("mathSources"):
             lines.append(f"- Công thức đang chọn: {' ; '.join(str(m)[:120] for m in context['mathSources'][:6])}")
         if context.get("selectionBox"):
             lines.append(f"- Vùng khoanh (bbox): {json.dumps(context['selectionBox'])}")
+        if context.get("inlineBoard"):
+            lines.append("- Dùng các ID và vùng khoanh trong câu hỏi này. Phản hồi hiện ngay cạnh vùng chọn.")
+            if context.get("actionType") == "solve_next":
+                lines.append("- Ghi bước giải tiếp lên bảng cạnh vùng khoanh.")
         if context.get("highlightedText"):
             lines.append(f"- Đoạn Lecture Script đang bôi đen: \"{str(context['highlightedText'])[:350]}\"")
         if attachments:
@@ -387,9 +397,12 @@ class PersistentAgentSession:
             if paths:
                 lines.append(f"- Tài liệu/ảnh đính kèm: {', '.join(paths)}")
         lines.append(
-            "- Hướng dẫn: Khi cần đọc/viết bảng hoặc cập nhật Lecture Script, hãy dùng MCP `whiteboard_*` / `lecture_*` hoặc CLI `uv run python tools/board.py`. "
-            "Trả lời ngắn gọn, tự nhiên bằng tiếng Việt (không dùng mã LaTeX thô trong đoạn chat; dùng Unicode hoặc viết công thức đẹp lên bảng)."
+            "- Hướng dẫn: Nếu câu hỏi là giải thích, chứng minh, gợi ý hoặc ví dụ cho công thức/đoạn văn ĐÃ CÓ SẴN ở trên "
+            "và học sinh không yêu cầu sửa bảng hay chạy mô phỏng, hãy trả lời ngay trực tiếp, KHÔNG gọi tool đọc lại bảng/file để phản hồi nhanh. "
+            "Chỉ dùng MCP `whiteboard_*` / `lecture_*` hoặc `uv run python tools/board.py` khi thực sự cần đọc dữ liệu còn thiếu hoặc ghi lên bảng. "
+            "Trả lời ngắn gọn, tự nhiên bằng tiếng Việt (có thể dùng Markdown và LaTeX KaTeX `$...$` / `$$...$$` trong chat vì giao diện đã hỗ trợ KaTeX)."
         )
+        lines.extend(simulation_context_lines(context))
         lines.append("")
         lines.append(f"[CÂU HỎI HỌC SINH]\n{user_prompt}")
         return "\n".join(lines)
@@ -435,12 +448,21 @@ class PersistentAgentSession:
     async def _dispatch_next(self) -> None:
         if not self.queue or self.active_request is not None:
             return
-        started = await self.ensure_started(resume=True)
-        if not started or not self._proc or not self._proc.stdin:
-            return
-
         req = self.queue.popleft()
         self.active_request = req
+        started = await self.ensure_started(resume=True)
+        if self.active_request is not req:
+            return
+        if not started or not self._proc or not self._proc.stdin:
+            self.active_request = None
+            error = self.last_error or "Không thể kết nối với agy."
+            message = self.db.add_chat_message(
+                self.session_id, "assistant", "", request_id=req.request_id, status="error"
+            )
+            message = self.db.update_chat_message(message["id"], error=error)
+            await self.broadcast({"type": "chat_done", "sessionId": self.session_id, "message": message})
+            await self.set_status("ERROR", error)
+            return
         self.active_text_buf = ""
         assistant_msg = self.db.add_chat_message(
             self.session_id, "assistant", "", request_id=req.request_id, status="streaming"
@@ -449,6 +471,8 @@ class PersistentAgentSession:
         await self.broadcast({"type": "chat_message", "sessionId": self.session_id, "message": assistant_msg})
         await self.set_status("PROCESSING", STATUS_LABELS_VI["PROCESSING"])
 
+        if self.active_request is not req or not self._proc or not self._proc.stdin:
+            return
         payload = {"event": "user", "message": {"content": req.full_prompt}}
         try:
             with self._write_lock:
@@ -456,78 +480,91 @@ class PersistentAgentSession:
                 self._proc.stdin.flush()
         except Exception as exc:
             err_msg = f"Không gửi được tin nhắn tới agy: {exc}"
-            self.db.update_chat_message(assistant_msg["id"], status="error", error=err_msg)
+            message = self.db.update_chat_message(assistant_msg["id"], status="error", error=err_msg)
+            await self.broadcast({"type": "chat_done", "sessionId": self.session_id, "message": message})
             self.active_request = None
             self.active_assistant_msg_id = None
             self.last_error = err_msg
             await self.set_status("ERROR", err_msg)
 
     async def cancel_active(self) -> dict[str, Any]:
-        """Stop the currently running turn cleanly by terminating and allowing resume on next turn."""
-        if not self.is_running:
+        if not self.active_request and not self.queue:
             return {"ok": False, "message": "Không có tác vụ đang chạy."}
-        self._cancel_requested = True
-        if self.active_assistant_msg_id:
-            self.db.update_chat_message(self.active_assistant_msg_id, status="cancelled", content=self.active_text_buf)
-            await self.broadcast(
-                {
-                    "type": "chat_cancelled",
-                    "sessionId": self.session_id,
-                    "messageId": self.active_assistant_msg_id,
-                    "requestId": self.active_request.request_id if self.active_request else None,
-                }
-            )
-        proc = self._proc
-        self._proc = None
-        self.active_request = None
-        self.active_assistant_msg_id = None
-        self.active_text_buf = ""
+        await self._stop_work()
+        await self.set_status("CANCELLED")
+        return {"ok": True, "agent": self.snapshot()}
+
+    async def _stop_work(self) -> None:
+        proc, self._proc = self._proc, None
+        pending = list(self.queue)
+        self.queue.clear()
+        active, self.active_request = self.active_request, None
+        message_id, self.active_assistant_msg_id = self.active_assistant_msg_id, None
+        partial, self.active_text_buf = self.active_text_buf, ""
+        if proc:
+            await asyncio.to_thread(self._terminate, proc)
+        if active:
+            if message_id:
+                self.db.update_chat_message(message_id, status="cancelled", content=partial)
+                await self.broadcast({"type": "chat_cancelled", "sessionId": self.session_id, "messageId": message_id})
+            else:
+                pending.insert(0, active)
+        for request in pending:
+            self.db.update_chat_message(request.user_msg_id, status="cancelled")
+            await self.broadcast({"type": "chat_cancelled", "sessionId": self.session_id, "messageId": request.user_msg_id})
+
+    @staticmethod
+    def _terminate(proc: subprocess.Popen[str]) -> None:
         try:
-            if proc and proc.poll() is None:
+            if proc.poll() is None:
                 proc.terminate()
                 try:
                     proc.wait(timeout=3)
                 except subprocess.TimeoutExpired:
                     proc.kill()
-        except Exception:
+                    proc.wait(timeout=3)
+        except (OSError, subprocess.TimeoutExpired):
             pass
-        await self.set_status("CANCELLED", STATUS_LABELS_VI["CANCELLED"])
-        return {"ok": True, "agent": self.snapshot()}
 
     async def stop(self) -> None:
-        self._cancel_requested = True
-        proc = self._proc
-        self._proc = None
-        if proc and proc.poll() is None:
-            try:
-                if proc.stdin:
-                    proc.stdin.close()
-            except Exception:
-                pass
-            try:
-                proc.terminate()
-                proc.wait(timeout=3)
-            except Exception:
-                try:
-                    proc.kill()
-                except Exception:
-                    pass
+        await self._stop_work()
         await self.set_status("IDLE", "Đã dừng phiên agy.")
 
 
 class AgentSessionManager:
-    """Global registry ensuring exactly one persistent agy process per classroom session."""
+    """Global registry supporting both persistent `agy` CLI and OpenAI-compatible agent loops."""
 
     def __init__(self, db: WhiteboardDB, broadcast: BroadcastFn) -> None:
         self.db = db
         self.broadcast = broadcast
-        self._sessions: dict[str, PersistentAgentSession] = {}
+        self._sessions: dict[str, Any] = {}
+        self.lifecycle_lock = asyncio.Lock()
 
-    def get(self, session_id: str) -> PersistentAgentSession:
-        if session_id not in self._sessions:
+    def get(self, session_id: str) -> Any:
+        from .openai_agent import OpenAICompatAgentSession, load_llm_config
+
+        existing = self._sessions.get(session_id)
+        if existing is not None:
+            return existing
+
+        cfg = load_llm_config()
+        if cfg.get("provider") == "openai_compat":
+            inst: Any = OpenAICompatAgentSession(session_id, self.db, self.broadcast)
+        else:
             loop = asyncio.get_running_loop()
-            self._sessions[session_id] = PersistentAgentSession(session_id, self.db, self.broadcast, loop)
-        return self._sessions[session_id]
+            inst = PersistentAgentSession(session_id, self.db, self.broadcast, loop)
+        self._sessions[session_id] = inst
+        return inst
+
+    async def remove(self, session_id: str) -> None:
+        session = self._sessions.pop(session_id, None)
+        if session is not None:
+            await session.stop()
+
+    async def reset_all(self) -> None:
+        for sess in list(self._sessions.values()):
+            await sess.stop()
+        self._sessions.clear()
 
     async def stop_all(self) -> None:
         for sess in list(self._sessions.values()):

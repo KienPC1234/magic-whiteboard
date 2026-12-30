@@ -1,3 +1,4 @@
+import type { AgentSnapshot, ChatMessage } from "./components/ChatSidebar";
 import type {
   ActiveLectureResponse,
   AuthorType,
@@ -5,6 +6,7 @@ import type {
   BoardElement,
   BoardEvent,
   BoardStateResponse,
+  FolderInfo,
   LectureInfo,
   LectureStep,
   PageInfo,
@@ -19,8 +21,8 @@ async function req<T>(url: string, init?: RequestInit): Promise<T> {
     ...init,
   });
   if (!res.ok) {
-    const txt = await res.text();
-    throw new Error(`${res.status} ${res.statusText}: ${txt}`);
+    const error = await res.json().catch(() => null);
+    throw new Error(typeof error?.detail === "string" ? error.detail : `Yêu cầu thất bại (HTTP ${res.status})`);
   }
   return res.json();
 }
@@ -33,16 +35,36 @@ export const api = {
     return req<BoardStateResponse>(`/api/state?${p.toString()}`);
   },
   listSessions: () => req<SessionInfo[]>("/api/sessions"),
-  createSession: (title: string, subject: string) =>
+  createSession: (title: string, subject: string, folderId?: string | null) =>
     req<{ session: SessionInfo; pages: PageInfo[] }>("/api/sessions", {
       method: "POST",
-      body: JSON.stringify({ title, subject }),
+      body: JSON.stringify({ title, subject, folderId: folderId ?? null }),
+    }),
+  listFolders: () => req<{ folders: FolderInfo[] }>("/api/folders"),
+  createFolder: (name: string, parentId?: string | null, color = "#2563eb") =>
+    req<FolderInfo>("/api/folders", {
+      method: "POST",
+      body: JSON.stringify({ name, parentId: parentId ?? null, color }),
+    }),
+  patchFolder: (folderId: string, payload: Partial<{ name: string; parentId: string | null; color: string; sortOrder: number }>) =>
+    req<FolderInfo>(`/api/folders/${encodeURIComponent(folderId)}`, {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    }),
+  deleteFolder: (folderId: string) =>
+    req<{ ok: boolean; deleted: string }>(`/api/folders/${encodeURIComponent(folderId)}`, {
+      method: "DELETE",
+    }),
+  deleteSession: (sessionId: string) =>
+    req<{ ok: boolean; deleted: string; fallbackSessionId: string }>(`/api/sessions/${encodeURIComponent(sessionId)}`, {
+      method: "DELETE",
     }),
   patchSession: (
     sessionId: string,
     payload: Partial<{
       title: string;
       subject: string;
+      folderId: string | null;
       activePageId: string;
       viewport: Viewport;
       selectionIds: string[];
@@ -127,6 +149,11 @@ export const api = {
     }),
   exportJson: (sessionId: string) =>
     req<any>(`/api/export/json?session_id=${encodeURIComponent(sessionId)}`),
+  captureBoardPng: (sessionId: string, pageId: string, viewport: Viewport, size: { width: number; height: number }) =>
+    req<{ url: string }>("/api/screenshot", {
+      method: "POST",
+      body: JSON.stringify({ sessionId, pageId, viewport, size, boardOnly: true }),
+    }),
   uploadScreenshot: (sessionId: string, pageId: string, dataUrl: string) =>
     req<{ ok: boolean; path: string; url: string }>("/api/screenshot", {
       method: "POST",
@@ -174,7 +201,7 @@ export const api = {
       body: JSON.stringify({ format }),
     }),
   getClassroomMessages: (sessionId: string) =>
-    req<{ sessionId: string; messages: any[]; agent: any }>(
+    req<{ sessionId: string; messages: ChatMessage[]; agent: AgentSnapshot }>(
       `/api/classroom/messages?session_id=${encodeURIComponent(sessionId)}`
     ),
   sendClassroomChat: (payload: {
@@ -185,15 +212,20 @@ export const api = {
     context?: Record<string, any>;
     attachments?: Array<Record<string, any>>;
   }) =>
-    req<{ ok: boolean; requestId: string; userMessage?: any; agent: any }>("/api/classroom/chat", {
+    req<{ ok: boolean; requestId: string; userMessage?: ChatMessage; agent: AgentSnapshot }>("/api/classroom/chat", {
       method: "POST",
       body: JSON.stringify(payload),
     }),
   cancelClassroomTask: (sessionId: string) =>
-    req<{ ok: boolean; agent?: any }>("/api/classroom/cancel", {
+    req<{ ok: boolean; agent?: AgentSnapshot; message?: string }>("/api/classroom/cancel", {
       method: "POST",
       body: JSON.stringify({ sessionId }),
     }),
+  clearClassroomMessages: (sessionId: string, resetAgent = true) =>
+    req<{ ok: boolean; sessionId: string; deleted: number }>(
+      `/api/classroom/messages?session_id=${encodeURIComponent(sessionId)}&reset_agent=${resetAgent ? "true" : "false"}`,
+      { method: "DELETE" }
+    ),
   getMemory: () =>
     req<{
       ok: boolean;
@@ -210,7 +242,120 @@ export const api = {
   getRegistry: () =>
     req<{
       version: string;
-      components: Array<{ id: string; category: string; title: string; url: string; parameters?: string[]; supportsPostMessage?: boolean }>;
-      lessons?: Array<{ id: string; title: string; url: string }>;
+      components: Array<{
+        id: string;
+        widgetKey?: string;
+        renderer?: "native" | "iframe";
+        category: string;
+        subject?: string;
+        title: string;
+        url: string;
+        goal?: string;
+        defaultParams?: Record<string, any>;
+        parameters?: string[];
+        supportsPostMessage?: boolean;
+      }>;
+      lessons?: Array<{ id: string; title: string; url: string; goal?: string }>;
     }>("/engine/core/registry.json"),
+  getElements: (sessionId?: string, pageId?: string) => {
+    const p = new URLSearchParams();
+    if (sessionId) p.set("session_id", sessionId);
+    if (pageId) p.set("page_id", pageId);
+    return req<{ elements: BoardElement[] }>(`/api/elements?${p.toString()}`);
+  },
+  getLearningDashboard: () =>
+    req<{
+      ok: boolean;
+      profile: {
+        onboarded: boolean;
+        goals: string[];
+        preferredStyle: string;
+        subjects: string[];
+        onboardedAt: string | null;
+      };
+      mastery: Array<{
+        id: string;
+        subject: string;
+        topic: string;
+        level: number;
+        evidence: string;
+        lastSessionId: string | null;
+        updatedAt: string;
+      }>;
+      dueReviews: Array<{
+        id: string;
+        subject: string;
+        topic: string;
+        dueDate: string;
+        intervalDays: number;
+        lastResult: string;
+        mistakeNotes: string;
+      }>;
+      allReviews: Array<{
+        id: string;
+        subject: string;
+        topic: string;
+        dueDate: string;
+        intervalDays: number;
+        lastResult: string;
+        mistakeNotes: string;
+      }>;
+      recentSessions: SessionInfo[];
+      stats: {
+        totalTopics: number;
+        masteredTopics: number;
+        dueReviewCount: number;
+        totalExercises: number;
+        correctExercises: number;
+      };
+    }>("/api/learning/dashboard"),
+  saveLearningProfile: (payload: { goals?: string[]; preferredStyle?: string; subjects?: string[]; markOnboarded?: boolean }) =>
+    req<{ ok: boolean; profile: any }>("/api/learning/profile", {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    }),
+  listExercises: (sessionId: string) =>
+    req<{
+      ok: boolean;
+      exercises: Array<{
+        id: string;
+        sessionId: string;
+        subject: string;
+        topic: string;
+        bloomLevel: string;
+        promptMd: string;
+        hints: string[];
+        expectedSolution: string;
+        studentAnswer: string;
+        verdict: string;
+        feedback: string;
+        verifiedByPython: boolean;
+        createdAt: string;
+      }>;
+    }>(`/api/learning/exercises?session_id=${encodeURIComponent(sessionId)}`),
+  submitExercise: (exerciseId: string, answer: string) =>
+    req<{ ok: boolean; exercise: any }>(`/api/learning/exercises/${encodeURIComponent(exerciseId)}/submit`, {
+      method: "POST",
+      body: JSON.stringify({ answer }),
+    }),
+  completeReview: (reviewId: string, quality: "again" | "hard" | "good") =>
+    req<{ ok: boolean; item: any }>(`/api/learning/reviews/${encodeURIComponent(reviewId)}/complete`, {
+      method: "POST",
+      body: JSON.stringify({ quality }),
+    }),
+  wrapupSession: (sessionId: string, payload?: { topic?: string; subject?: string; mistakeNotes?: string }) =>
+    req<{ ok: boolean; summary: any }>(`/api/learning/sessions/${encodeURIComponent(sessionId)}/wrapup`, {
+      method: "POST",
+      body: JSON.stringify(payload || {}),
+    }),
+  searchDocuments: (sessionId: string, q: string) =>
+    req<{
+      ok: boolean;
+      results: Array<{
+        documentId: string;
+        filename: string;
+        pageCount: number;
+        matches: Array<{ pageNumber: number; pageId: string | null; snippet: string }>;
+      }>;
+    }>(`/api/documents/search?session_id=${encodeURIComponent(sessionId)}&q=${encodeURIComponent(q)}`),
 };

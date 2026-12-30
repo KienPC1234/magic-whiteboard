@@ -46,6 +46,8 @@ def _ensure_server_and_agent(open_browser: bool = False) -> int:
 
 
 def cmd_start(args: argparse.Namespace) -> int:
+    if getattr(args, "desktop", False):
+        return subprocess.call([sys.executable, str(ROOT / "tools" / "desktop_app.py")], cwd=str(ROOT))
     return _ensure_server_and_agent(open_browser=args.open)
 
 
@@ -75,10 +77,20 @@ def cmd_stop(_: argparse.Namespace) -> int:
 
 
 def cmd_doctor(_: argparse.Namespace) -> int:
+    from .llm_config import load_llm_config, resolve_api_key
+    from .registry import load_simulation_registry
+
+    cfg = load_llm_config()
+    reg = load_simulation_registry()
     checks = {
         "python": sys.executable,
         "agy_path": shutil.which("agy") or shutil.which("agy.exe"),
         "uv_path": shutil.which("uv"),
+        "llm_provider": cfg.get("provider"),
+        "llm_model": cfg.get("model"),
+        "llm_api_key_configured": bool(resolve_api_key(cfg)),
+        "llm_supports_vision": bool(cfg.get("supportsVision")),
+        "registry_simulations": len(reg.get("components") or []),
         "web_dist_exists": (ROOT / "web" / "dist" / "index.html").exists(),
         "db_exists": (ROOT / "data" / "whiteboard.db").exists(),
     }
@@ -89,7 +101,7 @@ def cmd_doctor(_: argparse.Namespace) -> int:
         checks["server_running"] = False
 
     if checks["agy_path"]:
-        v = subprocess.run([str(checks["agy_path"]), "--version"], capture_output=True, text=True)
+        v = subprocess.run([str(checks["agy_path"]), "--version"], capture_output=True, text=True, check=False)
         checks["agy_version"] = v.stdout.strip()
     print(json.dumps(checks, ensure_ascii=False, indent=2))
     return 0
@@ -99,6 +111,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Persistent AI Classroom launcher")
     parser.add_argument("command", nargs="?", default="start", choices=["start", "resume", "status", "stop", "doctor"])
     parser.add_argument("--no-open", action="store_true", help="Do not open browser automatically")
+    parser.add_argument("--desktop", action="store_true", help="Launch as native desktop window (pywebview)")
     args = parser.parse_args()
     args.open = not args.no_open
 

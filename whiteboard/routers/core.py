@@ -45,10 +45,53 @@ def build_core_router(ctx: AppContext) -> APIRouter:
     async def create_session(payload: dict[str, Any]) -> dict[str, Any]:
         title = str(payload.get("title") or "Phiên học mới").strip()[:120]
         subject = str(payload.get("subject") or "Toán học").strip()[:60]
-        sess = db.create_session(title=title, subject=subject)
+        folder_id = payload.get("folderId")
+        sess = db.create_session(title=title, subject=subject, folder_id=folder_id)
         pages = db.list_pages(sess.id)
         await hub.broadcast({"type": "session_created", "session": sess.model_dump()})
         return {"session": sess.model_dump(), "pages": [p.model_dump() for p in pages]}
+
+    @router.get("/api/folders")
+    async def list_folders() -> dict[str, Any]:
+        return {"folders": [f.model_dump() for f in db.list_folders()]}
+
+    @router.post("/api/folders")
+    async def create_folder(payload: dict[str, Any]) -> dict[str, Any]:
+        name = str(payload.get("name") or "Thư mục mới").strip()[:80]
+        parent_id = payload.get("parentId")
+        color = str(payload.get("color") or "#2563eb")
+        try:
+            folder = db.create_folder(name=name, parent_id=parent_id, color=color)
+        except KeyError as exc:
+            raise HTTPException(404, str(exc)) from exc
+        await hub.broadcast({"type": "folder_created", "folder": folder.model_dump()})
+        return folder.model_dump()
+
+    @router.patch("/api/folders/{folder_id}")
+    async def patch_folder(folder_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        try:
+            folder = db.update_folder(
+                folder_id,
+                name=payload.get("name"),
+                color=payload.get("color"),
+                parent_id=payload.get("parentId"),
+                set_parent_id=("parentId" in payload),
+                sort_order=payload.get("sortOrder"),
+            )
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        except KeyError as exc:
+            raise HTTPException(404, str(exc)) from exc
+        await hub.broadcast({"type": "folder_updated", "folder": folder.model_dump()})
+        return folder.model_dump()
+
+    @router.delete("/api/folders/{folder_id}")
+    async def delete_folder(folder_id: str) -> dict[str, Any]:
+        deleted = db.delete_folder(folder_id)
+        if not deleted:
+            raise HTTPException(404, f"Folder not found: {folder_id}")
+        await hub.broadcast({"type": "folder_deleted", "folderId": folder_id})
+        return {"ok": True, "deleted": folder_id}
 
     @router.get("/api/state")
     async def get_state(session_id: str | None = Query(default=None), page_id: str | None = Query(default=None)) -> dict[str, Any]:
@@ -76,12 +119,14 @@ def build_core_router(ctx: AppContext) -> APIRouter:
     @router.patch("/api/sessions/{session_id}")
     async def patch_session(session_id: str, payload: dict[str, Any]) -> dict[str, Any]:
         try:
-            vp = Viewport(**payload["viewport"]) if "viewport" in payload and payload["viewport"] else None
+            vp = Viewport(**payload["viewport"]) if payload.get("viewport") else None
             box = BBox(**payload["selectionBox"]) if payload.get("selectionBox") else None
             sess = db.update_session(
                 session_id,
                 title=payload.get("title"),
                 subject=payload.get("subject"),
+                folder_id=payload.get("folderId"),
+                set_folder_id=("folderId" in payload),
                 active_page_id=payload.get("activePageId"),
                 viewport=vp,
                 selection_ids=payload.get("selectionIds"),
@@ -93,6 +138,17 @@ def build_core_router(ctx: AppContext) -> APIRouter:
             raise HTTPException(404, str(exc)) from exc
         await hub.broadcast({"type": "session_updated", "session": sess.model_dump()})
         return sess.model_dump()
+
+    @router.delete("/api/sessions/{session_id}")
+    async def delete_session(session_id: str) -> dict[str, Any]:
+        async with ctx.agent_mgr.lifecycle_lock:
+            await ctx.agent_mgr.remove(session_id)
+            deleted = db.delete_session(session_id)
+            if not deleted:
+                raise HTTPException(404, f"Session not found: {session_id}")
+            fallback = db.ensure_default_session()
+        await hub.broadcast({"type": "session_deleted", "sessionId": session_id, "fallbackSessionId": fallback.id})
+        return {"ok": True, "deleted": session_id, "fallbackSessionId": fallback.id}
 
     @router.post("/api/sessions/{session_id}/pages")
     async def add_page(session_id: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:

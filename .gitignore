@@ -27,6 +27,10 @@ desktop.ini
 *.tmp
 *.log
 
+# Secrets / local env
+.env
+.env.local
+
 # Whiteboard runtime data, temporary exports & frontend builds
 data/
 outputs/

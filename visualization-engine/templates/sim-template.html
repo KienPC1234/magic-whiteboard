@@ -1,0 +1,194 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Template Mô phỏng Tương tác</title>
+  <link rel="stylesheet" href="/engine/core/sim-theme.css" />
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" />
+  <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
+</head>
+<body class="sim-body">
+  <div class="sim-shell">
+    <div class="sim-card">
+      <div class="sim-header">
+        <h1 class="sim-title">Sóng điều hòa</h1>
+        <p class="sim-note">Quan sát bước sóng khi thay đổi tần số và giữ vận tốc truyền sóng cố định.</p>
+      </div>
+      <canvas id="canvas" class="sim-canvas" role="img" aria-label="Đồ thị sóng điều hòa"></canvas>
+      <div class="sim-kpi">
+        <div class="sim-kpi-item">
+          <span class="sim-kpi-label">Chu kỳ T = 1/f</span>
+          <span class="sim-kpi-value" id="kpiT">1.00 s</span>
+        </div>
+        <div class="sim-kpi-item">
+          <span class="sim-kpi-label">Bước sóng (v = 4 m/s)</span>
+          <span class="sim-kpi-value" id="kpiLambda">4.00 m</span>
+        </div>
+      </div>
+    </div>
+
+    <div class="sim-card">
+      <h2 class="sim-controls-heading">Điều khiển</h2>
+      <div id="controls"></div>
+      <div class="sim-row">
+        <button class="sim-btn sim-btn-primary" id="btnPlay">Tạm dừng</button>
+        <button class="sim-btn" id="btnReset">Đặt lại</button>
+      </div>
+      <div class="sim-formula" id="formula"></div>
+
+    </div>
+  </div>
+
+  <script src="/engine/core/sim-sdk.js"></script>
+  <script>
+    (function () {
+      var SIM_ID = "harmonic-wave-template";
+      var DEFAULTS = { A: 1.0, freq: 1.0, phase: 0.0, playing: true };
+      var state = Object.assign({}, DEFAULTS);
+      var t = 0;
+      var lastTs = 0;
+
+      var view = SimSDK.setupCanvas(document.getElementById("canvas"), function () { window.requestAnimationFrame(draw); });
+      var controls = SimSDK.createControls(
+        document.getElementById("controls"),
+        [
+          { key: "A", label: "Biên độ A", type: "range", min: 0.2, max: 2.0, step: 0.1, unit: "m" },
+          { key: "freq", label: "Tần số f", type: "range", min: 0.2, max: 3.0, step: 0.1, unit: "Hz" },
+          { key: "phase", label: "Pha ban đầu", type: "range", min: -3.14, max: 3.14, step: 0.1, unit: "rad" },
+        ],
+        state,
+        function () {
+          updateReadout();
+          bridge.emitState(snapshot());
+          draw();
+        }
+      );
+
+      function snapshot() {
+        return {
+          A: Number(state.A.toFixed(2)),
+          freq: Number(state.freq.toFixed(2)),
+          phase: Number(state.phase.toFixed(2)),
+          playing: Boolean(state.playing),
+        };
+      }
+
+      var bridge = SimSDK.bindBridge(
+        SIM_ID,
+        function (params) {
+          if (typeof params.A === "number") state.A = params.A;
+          if (typeof params.freq === "number") state.freq = params.freq;
+          if (typeof params.phase === "number") state.phase = params.phase;
+          if (typeof params.playing === "boolean") state.playing = params.playing;
+          controls.sync();
+          updateReadout();
+          draw();
+        },
+        snapshot
+      );
+
+      function updateReadout() {
+        var T = 1 / Math.max(state.freq, 0.05);
+        var lambda = 4 / Math.max(state.freq, 0.05);
+        document.getElementById("kpiT").textContent = T.toFixed(2) + " s";
+        document.getElementById("kpiLambda").textContent = lambda.toFixed(2) + " m";
+        document.getElementById("btnPlay").textContent = state.playing ? "Tạm dừng" : "Chạy tiếp";
+
+        var el = document.getElementById("formula");
+        var latex = "y(x,t) = " + state.A.toFixed(1) + "\\sin(2\\pi\\cdot" + state.freq.toFixed(1) + "t - kx + " + state.phase.toFixed(1) + ")";
+        if (window.katex) {
+          window.katex.render(latex, el, { displayMode: true, throwOnError: false });
+        } else {
+          el.textContent = latex;
+        }
+      }
+
+      function draw() {
+        var s = view.getSize();
+        var ctx = view.ctx;
+        var dark = document.documentElement.getAttribute("data-theme") === "dark";
+        var w = s.width;
+        var h = s.height;
+        var pad = { l: 42, r: 20, t: 20, b: 30 };
+
+        ctx.clearRect(0, 0, w, h);
+        SimSDK.drawGrid(ctx, w, h, 32, dark ? "rgba(148,163,184,0.14)" : "rgba(100,116,139,0.16)");
+
+        var midY = (h - pad.b + pad.t) / 2;
+        var scaleY = (h - pad.t - pad.b) * 0.22;
+        var plotW = w - pad.l - pad.r;
+        var k = (2 * Math.PI * state.freq) / 4;
+
+        ctx.save();
+        ctx.strokeStyle = dark ? "#475569" : "#94a3b8";
+        ctx.lineWidth = 1.2;
+        ctx.beginPath();
+        ctx.moveTo(pad.l, midY);
+        ctx.lineTo(w - pad.r, midY);
+        ctx.stroke();
+        ctx.restore();
+
+        SimSDK.drawAxes(ctx, w, h, {
+          pad: pad,
+          color: dark ? "#94a3b8" : "#475569",
+          labelColor: dark ? "#cbd5e1" : "#334155",
+          xLabel: "x (m)",
+          yLabel: "y (m)",
+        });
+
+        var pts = [];
+        for (var i = 0; i <= 200; i++) {
+          var x = (i / 200) * 10;
+          var y = state.A * Math.sin(k * x - 2 * Math.PI * state.freq * t + state.phase);
+          pts.push([x, y]);
+        }
+
+        SimSDK.drawSeries(
+          ctx,
+          pts,
+          function (p) { return pad.l + (p[0] / 10) * plotW; },
+          function (p) { return midY - p[1] * scaleY; },
+          { color: dark ? "#60a5fa" : "#2563eb", width: 2.6 }
+        );
+
+        var probeX = 2.5;
+        var probeY = state.A * Math.sin(k * probeX - 2 * Math.PI * state.freq * t + state.phase);
+        var px = pad.l + (probeX / 10) * plotW;
+        var py = midY - probeY * scaleY;
+        SimSDK.drawArrow(ctx, px, midY, px, py, { color: "#ea580c", width: 2, label: "y" });
+      }
+
+      function tick(ts) {
+        if (!lastTs) lastTs = ts;
+        var dt = Math.min((ts - lastTs) / 1000, 0.05);
+        lastTs = ts;
+        if (state.playing) {
+          t += dt;
+          draw();
+        }
+        window.requestAnimationFrame(tick);
+      }
+
+      document.getElementById("btnPlay").addEventListener("click", function () {
+        state.playing = !state.playing;
+        updateReadout();
+        bridge.emitState(snapshot());
+      });
+
+      document.getElementById("btnReset").addEventListener("click", function () {
+        Object.assign(state, DEFAULTS);
+        t = 0;
+        controls.sync();
+        updateReadout();
+        bridge.emitState(snapshot());
+        draw();
+      });
+
+      updateReadout();
+      draw();
+      window.requestAnimationFrame(tick);
+    })();
+  </script>
+</body>
+</html>

@@ -1,131 +1,128 @@
-import React from "react";
+import { useEffect, useRef, useState } from "react";
 import {
-  ArrowRight,
-  Brush,
-  Circle,
-  Eraser,
-  Hand,
-  HelpCircle,
-  Highlighter,
-  Lasso,
-  Minus,
-  MousePointer2,
-  Pen,
-  Sigma,
-  Sparkles,
-  Square,
-  StickyNote,
-  Type,
+  ArrowDownToLine, ArrowRight, ArrowUpToLine, Circle, CircleHelp, Eraser, Hand, Highlighter,
+  Lasso, Lock, Minus, MousePointer2, Pen, Pipette, Settings2, Sigma, Square, StickyNote, Type, Unlock,
 } from "lucide-react";
 import type { ToolType } from "../types";
 
-const COLORS = [
-  { hex: "#0f172a", label: "Đen (Nội dung chính)" },
-  { hex: "#2563eb", label: "Xanh dương (Giải thích)" },
-  { hex: "#16a34a", label: "Xanh lá (Đúng)" },
-  { hex: "#dc2626", label: "Đỏ (Lỗi cần chú ý)" },
-  { hex: "#ea580c", label: "Cam (Đang phân tích)" },
-  { hex: "#7c3aed", label: "Tím (Công thức quan trọng)" },
+const tools = [
+  { id: "select", name: "Chọn", key: "V", icon: MousePointer2 },
+  { id: "pan", name: "Kéo bảng", key: "H", icon: Hand },
+  { id: "pen", name: "Bút", key: "P", icon: Pen },
+  { id: "highlighter", name: "Tô sáng", key: "G", icon: Highlighter },
+  { id: "eraser", name: "Tẩy", key: "E", icon: Eraser },
+  { id: "question_pen", name: "Bút hỏi AI", key: "Q", icon: CircleHelp },
+  { id: "lasso", name: "Khoanh vùng", key: "L", icon: Lasso },
+  { id: "rect", name: "Chữ nhật", key: "R", icon: Square },
+  { id: "circle", name: "Hình tròn", key: "O", icon: Circle },
+  { id: "line", name: "Đường thẳng", key: "N", icon: Minus },
+  { id: "arrow", name: "Mũi tên", key: "A", icon: ArrowRight },
+  { id: "text", name: "Văn bản", key: "T", icon: Type },
+  { id: "formula", name: "Công thức", key: "F", icon: Sigma },
+  { id: "sticky", name: "Ghi chú", key: "S", icon: StickyNote },
+  { id: "marker", name: "Bút đậm", key: "M", icon: Pipette },
+  { id: "laser", name: "Con trỏ laser", key: "K", icon: Circle },
+] as const;
+
+const colors = [
+  ["#0f172a", "Đen"], ["#f8fafc", "Trắng"], ["#2563eb", "Xanh dương"],
+  ["#16a34a", "Xanh lá"], ["#dc2626", "Đỏ"], ["#ea580c", "Cam"], ["#7c3aed", "Tím"],
 ];
 
-const TOOLS: Array<{ id: ToolType; label: string; shortcut: string; icon: React.ReactNode }> = [
-  { id: "select", label: "Chọn vùng / đối tượng", shortcut: "V", icon: <MousePointer2 size={17} /> },
-  { id: "lasso", label: "Khoanh vùng (Lasso)", shortcut: "L", icon: <Lasso size={17} /> },
-  { id: "pan", label: "Di chuyển bảng", shortcut: "H", icon: <Hand size={17} /> },
-  { id: "pen", label: "Bút viết", shortcut: "P", icon: <Pen size={17} /> },
-  { id: "marker", label: "Bút dạ (Marker)", shortcut: "M", icon: <Brush size={17} /> },
-  { id: "highlighter", label: "Highlight", shortcut: "G", icon: <Highlighter size={17} /> },
-  { id: "question_pen", label: "Bút hỏi AI (khoanh để hỏi)", shortcut: "Q", icon: <HelpCircle size={17} /> },
-  { id: "eraser", label: "Tẩy", shortcut: "E", icon: <Eraser size={17} /> },
-  { id: "laser", label: "Con trỏ laser", shortcut: "K", icon: <Sparkles size={17} /> },
-  { id: "rect", label: "Hình chữ nhật", shortcut: "R", icon: <Square size={17} /> },
-  { id: "circle", label: "Hình tròn / elip", shortcut: "O", icon: <Circle size={17} /> },
-  { id: "line", label: "Đường thẳng", shortcut: "N", icon: <Minus size={17} /> },
-  { id: "arrow", label: "Mũi tên", shortcut: "A", icon: <ArrowRight size={17} /> },
-  { id: "text", label: "Văn bản", shortcut: "T", icon: <Type size={17} /> },
-  { id: "formula", label: "Công thức (KaTeX)", shortcut: "F", icon: <Sigma size={17} /> },
-  { id: "sticky", label: "Ghi chú dán", shortcut: "S", icon: <StickyNote size={17} /> },
-];
+export function boardToolName(tool: ToolType) {
+  return tools.find((item) => item.id === tool)?.name || "Chọn";
+}
 
 interface ToolbarLeftProps {
   tool: ToolType;
   color: string;
   strokeWidth: number;
-  dark: boolean;
-  onSelectTool: (t: ToolType) => void;
-  onSelectColor: (c: string) => void;
-  onChangeWidth: (w: number) => void;
+  dashed: boolean;
+  fillEnabled: boolean;
+  selectedCount: number;
+  selectedLocked: boolean;
+  onSelectTool: (tool: ToolType) => void;
+  onSelectColor: (color: string) => void;
+  onChangeWidth: (width: number) => void;
+  onToggleDashed: () => void;
+  onToggleFill: () => void;
+  onToggleLock: () => void;
+  onBringFront: () => void;
+  onSendBack: () => void;
 }
 
-export const ToolbarLeft: React.FC<ToolbarLeftProps> = ({
-  tool,
-  color,
-  strokeWidth,
-  dark,
-  onSelectTool,
-  onSelectColor,
-  onChangeWidth,
-}) => {
-  return (
-    <aside
-      className={`w-12 py-2 flex flex-col items-center gap-1 border-r shrink-0 z-20 overflow-y-auto ${
-        dark ? "bg-slate-900 border-slate-700 text-slate-200" : "bg-white border-slate-200 text-slate-700"
-      }`}
-    >
-      {TOOLS.map((t) => {
-        const active = tool === t.id;
-        return (
-          <button
-            key={t.id}
-            onClick={() => onSelectTool(t.id)}
-            title={`${t.label} (${t.shortcut})`}
-            className={`w-9 h-9 rounded-lg flex items-center justify-center transition ${
-              active
-                ? "bg-blue-600 text-white shadow-sm"
-                : t.id === "question_pen"
-                ? dark
-                  ? "text-amber-400 hover:bg-amber-950/50"
-                  : "text-amber-600 hover:bg-amber-50"
-                : dark
-                ? "hover:bg-slate-800"
-                : "hover:bg-slate-100"
-            }`}
-          >
-            {t.icon}
-          </button>
-        );
-      })}
+export function ToolbarLeft({
+  tool, color, strokeWidth, dashed, fillEnabled, selectedCount, selectedLocked, onSelectTool,
+  onSelectColor, onChangeWidth, onToggleDashed, onToggleFill, onToggleLock, onBringFront, onSendBack,
+}: ToolbarLeftProps) {
+  const [expanded, setExpanded] = useState(false);
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!expanded) return;
+    const closeOutside = (event: PointerEvent) => {
+      if (!ref.current?.contains(event.target as Node)) setExpanded(false);
+    };
+    document.addEventListener("pointerdown", closeOutside);
+    return () => document.removeEventListener("pointerdown", closeOutside);
+  }, [expanded]);
 
-      <div className="w-7 h-px bg-slate-300/60 my-1" />
-
-      <div className="flex flex-col gap-1.5 items-center">
-        {COLORS.map((c) => (
-          <button
-            key={c.hex}
-            onClick={() => onSelectColor(c.hex)}
-            title={c.label}
-            className={`w-5 h-5 rounded-full border transition ${
-              color === c.hex ? "ring-2 ring-blue-500 ring-offset-1 scale-110" : "border-slate-300"
-            }`}
-            style={{ backgroundColor: c.hex }}
-          />
-        ))}
-      </div>
-
-      <div className="w-7 h-px bg-slate-300/60 my-1.5" />
-
-      <div className="flex flex-col items-center gap-1" title={`Độ dày nét: ${strokeWidth}px`}>
-        <input
-          type="range"
-          min={1}
-          max={14}
-          step={0.5}
-          value={strokeWidth}
-          onChange={(e) => onChangeWidth(parseFloat(e.target.value))}
-          className="w-9 accent-blue-600 cursor-pointer"
-        />
-        <span className="text-[10px] opacity-70">{strokeWidth}px</span>
-      </div>
-    </aside>
+  const primary = tools.slice(0, 7);
+  const additional = tools.slice(7);
+  const activeExtra = additional.some((item) => item.id === tool);
+  const renderTool = ({ id, name, icon: Icon, key }: (typeof tools)[number]) => (
+    <button type="button" className="studio-icon" key={id} title={`${name} (${key})`}
+      aria-label={name} aria-pressed={tool === id} onClick={() => onSelectTool(id)}>
+      <Icon size={19} strokeWidth={1.7} />
+    </button>
   );
-};
+  return (
+    <div className="studio-tools" ref={ref} onKeyDown={(event) => {
+      if (event.key !== "Escape" || !expanded) return;
+      event.preventDefault();
+      setExpanded(false);
+      ref.current?.querySelector<HTMLButtonElement>("[aria-controls=board-tool-settings]")?.focus();
+    }}>
+      <nav className="studio-tool-rail" aria-label="Công cụ bảng trắng">
+        <div className="studio-tool-strip">{primary.map(renderTool)}</div>
+        <button type="button" className="studio-icon studio-style-trigger" aria-label="Thêm công cụ và kiểu nét"
+          aria-expanded={expanded} data-selected={activeExtra} aria-controls="board-tool-settings"
+          title="Thêm công cụ và kiểu nét" onClick={() => setExpanded(!expanded)}>
+          <Settings2 size={19} strokeWidth={1.7} />
+          <span style={{ background: color }} />
+        </button>
+      </nav>
+      {expanded && (
+        <section className="studio-popover studio-tool-settings" id="board-tool-settings" aria-label="Công cụ và kiểu nét">
+          <h2>Công cụ khác</h2>
+          <div className="studio-tool-grid">{additional.map(renderTool)}</div>
+          <h2>Màu nét</h2>
+          <div className="studio-swatches">
+            {colors.map(([hex, label]) => (
+              <button type="button" key={hex} title={label} aria-label={label} aria-pressed={hex === color}
+                className="studio-swatch" style={{ background: hex }} onClick={() => onSelectColor(hex)} />
+            ))}
+            <input type="color" aria-label="Màu tùy chọn" value={color} onChange={(event) => onSelectColor(event.target.value)} />
+          </div>
+          <label className="studio-stroke-width">
+            <span>Độ dày</span><output>{strokeWidth} px</output>
+            <input type="range" min={1} max={14} step={0.5} value={strokeWidth}
+              onChange={(event) => onChangeWidth(Number(event.target.value))} />
+          </label>
+          <div className="studio-tool-options">
+            <button type="button" className="studio-button" aria-pressed={dashed} onClick={onToggleDashed}>Nét đứt</button>
+            <button type="button" className="studio-button" aria-pressed={fillEnabled} onClick={onToggleFill}>Tô nền</button>
+          </div>
+          {selectedCount > 0 && (
+            <div className="studio-tool-options studio-layer-options">
+              <button type="button" className="studio-icon" onClick={onToggleLock} aria-pressed={selectedLocked} aria-label={selectedLocked ? "Mở khóa" : "Khóa đối tượng"} title={selectedLocked ? "Mở khóa" : "Khóa đối tượng"}>
+                {selectedLocked ? <Lock size={17} /> : <Unlock size={17} />}
+              </button>
+              <button type="button" className="studio-icon" onClick={onBringFront} aria-label="Đưa lên trước" title="Đưa lên trước"><ArrowUpToLine size={17} /></button>
+              <button type="button" className="studio-icon" onClick={onSendBack} aria-label="Đưa xuống sau" title="Đưa xuống sau"><ArrowDownToLine size={17} /></button>
+            </div>
+          )}
+        </section>
+      )}
+    </div>
+  );
+}

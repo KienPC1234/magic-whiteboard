@@ -1,71 +1,248 @@
 {
-  "version": "1.1.0",
+  "version": "2.0.0",
   "sdkUrl": "/engine/core/sim-sdk.js",
   "themeUrl": "/engine/core/sim-theme.css",
-  "description": "Registry of reusable visual teaching components and verified simulations controllable by structured JSON actions.",
+  "templateUrl": "/engine/templates/sim-template.html",
+  "description": "Unified registry of native React 60fps widgets and standalone HTML5 interactive simulations.",
   "components": [
     {
+      "id": "matter-physics-pendulum",
+      "widgetKey": "matter-physics",
+      "renderer": "native",
+      "category": "physics/oscillations",
+      "subject": "Vật lý",
+      "title": "Con lắc đơn 2D (Matter.js Native)",
+      "url": "native://matter-physics",
+      "defaultParams": {
+        "mode": "pendulum",
+        "angle": 35,
+        "gravity": 9.81
+      },
+      "parameters": ["mode", "angle", "gravity", "running"],
+      "supportsPostMessage": false,
+      "goal": "Đổi góc lệch và trọng lực để quan sát quả lắc."
+    },
+    {
+      "id": "matter-physics-projectile",
+      "widgetKey": "matter-physics",
+      "renderer": "native",
+      "category": "physics/mechanics",
+      "subject": "Vật lý",
+      "title": "Ném xiên 2D (Matter.js Native)",
+      "url": "native://matter-physics",
+      "defaultParams": {
+        "mode": "projectile",
+        "angle": 45,
+        "speed": 14,
+        "gravity": 9.81
+      },
+      "parameters": ["mode", "angle", "speed", "gravity", "restitution", "running"],
+      "supportsPostMessage": false,
+      "goal": "Quan sát quỹ đạo parabol khi đổi góc ném và vận tốc ban đầu."
+    },
+    {
+      "id": "matter-physics-collision",
+      "widgetKey": "matter-physics",
+      "renderer": "native",
+      "category": "physics/mechanics",
+      "subject": "Vật lý",
+      "title": "Va chạm 2 vật (Matter.js Native)",
+      "url": "native://matter-physics",
+      "defaultParams": {
+        "mode": "collision",
+        "speed": 8,
+        "restitution": 0.9
+      },
+      "parameters": ["mode", "speed", "restitution", "running"],
+      "supportsPostMessage": false,
+      "goal": "So sánh va chạm đàn hồi và không đàn hồi theo hệ số phục hồi."
+    },
+    {
+      "id": "mafs-wave-harmonic",
+      "widgetKey": "mafs-wave",
+      "renderer": "native",
+      "category": "math/trigonometry",
+      "subject": "Toán học",
+      "title": "Dao động điều hòa (Mafs Native)",
+      "url": "native://mafs-wave",
+      "defaultParams": {
+        "mode": "harmonic",
+        "amplitude": 1.5,
+        "omega": 2,
+        "phase": 0
+      },
+      "parameters": ["mode", "amplitude", "omega", "phase", "running"],
+      "supportsPostMessage": false,
+      "goal": "Quan sát biên độ, tần số góc và pha ban đầu trên đồ thị trực tiếp."
+    },
+    {
+      "id": "mafs-wave-wave",
+      "widgetKey": "mafs-wave",
+      "renderer": "native",
+      "category": "physics/waves",
+      "subject": "Vật lý",
+      "title": "Sóng cơ truyền theo không gian (Mafs Native)",
+      "url": "native://mafs-wave",
+      "defaultParams": {
+        "mode": "wave",
+        "amplitude": 1.2,
+        "omega": 2,
+        "phase": 0
+      },
+      "parameters": ["mode", "amplitude", "omega", "phase", "running"],
+      "supportsPostMessage": false,
+      "goal": "Quan sát sự lan truyền sóng cơ và bước sóng theo thời gian."
+    },
+    {
+      "id": "mafs-wave-vector",
+      "widgetKey": "mafs-wave",
+      "renderer": "native",
+      "category": "math/linear-algebra",
+      "subject": "Toán học",
+      "title": "Tổng hợp Vector 2D (Mafs Native)",
+      "url": "native://mafs-wave",
+      "defaultParams": {
+        "mode": "vector-sum"
+      },
+      "parameters": ["mode", "amplitude", "omega", "phase"],
+      "supportsPostMessage": false,
+      "goal": "Kéo đầu vector để quan sát quy tắc cộng vector."
+    },
+    {
+      "id": "mafs-function-transform",
+      "widgetKey": "mafs-wave",
+      "renderer": "native",
+      "category": "math/functions",
+      "subject": "Toán học",
+      "title": "Biến đổi đồ thị hàm số (Mafs)",
+      "url": "native://mafs-wave",
+      "defaultParams": {
+        "mode": "function",
+        "family": "quadratic",
+        "a": 1,
+        "h": 1,
+        "k": 0
+      },
+      "parameters": [
+        "family",
+        "a",
+        "h",
+        "k"
+      ],
+      "supportsPostMessage": false,
+      "goal": "So sánh đồ thị gốc và đồ thị sau khi dịch, co giãn hoặc đối xứng."
+    },
+    {
       "id": "derivative-tangent",
+      "renderer": "iframe",
       "category": "math/calculus",
+      "subject": "Toán học",
       "title": "Đạo hàm: Tiếp tuyến & Cát tuyến",
       "url": "/simulations/derivative-tangent.html",
       "parameters": ["funcKey", "x0", "h", "mode"],
-      "supportsPostMessage": true
+      "supportsPostMessage": true,
+      "goal": "Kéo điểm trên đồ thị và quan sát độ dốc."
     },
     {
       "id": "riemann-sum",
+      "renderer": "iframe",
       "category": "math/calculus",
+      "subject": "Toán học",
       "title": "Tích phân bằng Tổng Riemann",
       "url": "/simulations/riemann-sum.html",
       "parameters": ["funcKey", "method", "n", "a", "b", "playing"],
-      "supportsPostMessage": true
+      "supportsPostMessage": true,
+      "goal": "Thay số hình chữ nhật để xấp xỉ diện tích."
     },
     {
       "id": "projectile-motion",
+      "renderer": "iframe",
       "category": "physics/mechanics",
-      "title": "Chuyển động Ném xiên (RK4)",
+      "subject": "Vật lý",
+      "title": "Chuyển động Ném xiên (RK4 có lực cản)",
       "url": "/simulations/projectile-motion.html",
       "parameters": ["v0", "angleDeg", "y0", "g", "drag", "playing"],
-      "supportsPostMessage": true
+      "supportsPostMessage": true,
+      "goal": "So sánh quỹ đạo khi đổi góc ném và lực cản không khí."
     },
     {
       "id": "simple-pendulum",
+      "renderer": "iframe",
       "category": "physics/oscillations",
+      "subject": "Vật lý",
       "title": "Con lắc đơn (Phi tuyến & Góc nhỏ)",
       "url": "/simulations/simple-pendulum.html",
       "parameters": ["L", "m", "theta0Deg", "g", "damp", "playing"],
-      "supportsPostMessage": true
+      "supportsPostMessage": true,
+      "goal": "So sánh dao động thực với gần đúng góc nhỏ."
     },
     {
       "id": "heat-engine-flow",
+      "widgetKey": "heat-engine-flow",
+      "renderer": "native",
       "category": "physics/thermodynamics",
+      "subject": "Vật lý",
       "title": "Động cơ nhiệt: Dòng năng lượng & Giới hạn Carnot",
       "url": "/simulations/heat-engine-flow.html",
       "parameters": ["Q1", "Q2", "T1", "T2"],
-      "supportsPostMessage": true
+      "supportsPostMessage": true,
+      "goal": "Theo dõi nhiệt vào, nhiệt thải và công có ích."
     },
     {
       "id": "heat-engine-piston",
+      "widgetKey": "heat-engine-piston",
+      "renderer": "native",
       "category": "physics/thermodynamics",
+      "subject": "Vật lý",
       "title": "Xi lanh, Piston & Phân tử khí (Định tính)",
       "url": "/simulations/heat-engine-piston.html",
       "parameters": ["temperature", "mode"],
-      "supportsPostMessage": true
+      "supportsPostMessage": true,
+      "goal": "Đổi nhiệt độ để quan sát chuyển động phân tử."
     },
     {
       "id": "four-stroke-engine",
+      "widgetKey": "four-stroke-engine",
+      "renderer": "native",
       "category": "physics/thermodynamics",
+      "subject": "Vật lý",
       "title": "Động cơ xăng 4 kỳ & Đồ thị p-V đồng bộ",
       "url": "/simulations/four-stroke-engine.html",
       "parameters": ["theta", "speed", "playing", "stroke"],
-      "supportsPostMessage": true
+      "supportsPostMessage": true,
+      "goal": "Theo dõi piston cùng đồ thị áp suất - thể tích."
+    },
+    {
+      "id": "code-trace-binary-search",
+      "widgetKey": "code-trace",
+      "renderer": "native",
+      "category": "cs/algorithms",
+      "subject": "Thuật toán & CTDL",
+      "title": "Trace thuật toán từng bước (Code Visualizer)",
+      "url": "native://code-trace",
+      "parameters": ["title", "language", "code", "steps"],
+      "supportsPostMessage": false,
+      "goal": "Chạy từng dòng mã và theo dõi biến trực quan (hỗ trợ Python, JS, C++...)."
+    },
+    {
+      "id": "flashcard-audio-en",
+      "widgetKey": "flashcard-audio",
+      "renderer": "native",
+      "category": "language/vocabulary",
+      "subject": "Tiếng Anh & Ngoại ngữ",
+      "title": "Flashcard Từ vựng & Phát âm (Audio)",
+      "url": "native://flashcard-audio",
+      "parameters": ["title", "lang", "cards"],
+      "supportsPostMessage": false,
+      "goal": "Lật thẻ học từ vựng kèm phát âm giọng đọc trực tiếp."
     }
   ],
   "lessons": [
     {
       "id": "calculus-fundamental-theorem",
       "title": "Định lý Cơ bản của Giải tích",
-      "url": "/lessons/calculus-fundamental-theorem.html"
+      "url": "/lessons/calculus-fundamental-theorem.html",
+      "goal": "Nối diện tích tích lũy với đạo hàm."
     }
   ]
 }

@@ -97,10 +97,21 @@ export interface PageInfo {
   createdAt: string;
 }
 
+export interface FolderInfo {
+  id: string;
+  name: string;
+  parentId?: string | null;
+  color: string;
+  sortOrder: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface SessionInfo {
   id: string;
   title: string;
   subject: string;
+  folderId?: string | null;
   activePageId?: string | null;
   viewport: Viewport;
   selectionIds: string[];

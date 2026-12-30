@@ -25,11 +25,18 @@ from .context import (
     is_local_host_header,
     is_local_origin,
 )
-from .db import EXPORTS_DIR, SCREENSHOTS_DIR, UPLOADS_DIR, WhiteboardDB, ensure_data_dirs
+from .db import (
+    EXPORTS_DIR,
+    SCREENSHOTS_DIR,
+    UPLOADS_DIR,
+    WhiteboardDB,
+    ensure_data_dirs,
+)
 from .routers.board import build_board_router
 from .routers.classroom import build_classroom_router
 from .routers.core import build_core_router
 from .routers.files import build_files_router
+from .routers.learning import build_learning_router
 from .routers.lectures import build_lectures_router
 from .routers.ws import build_ws_router
 
@@ -53,9 +60,8 @@ def create_app() -> FastAPI:
     async def localhost_security_middleware(request: Request, call_next):
         if not is_local_host_header(request.headers.get("host")):
             return JSONResponse({"detail": "Forbidden host"}, status_code=403)
-        if request.method in ("POST", "PUT", "PATCH", "DELETE"):
-            if not is_local_origin(request.headers.get("origin")):
-                return JSONResponse({"detail": "Forbidden origin"}, status_code=403)
+        if request.method in ("POST", "PUT", "PATCH", "DELETE") and not is_local_origin(request.headers.get("origin")):
+            return JSONResponse({"detail": "Forbidden origin"}, status_code=403)
         return await call_next(request)
 
     app.include_router(build_core_router(ctx))
@@ -63,6 +69,7 @@ def create_app() -> FastAPI:
     app.include_router(build_lectures_router(ctx))
     app.include_router(build_classroom_router(ctx))
     app.include_router(build_files_router(ctx))
+    app.include_router(build_learning_router(ctx))
     app.include_router(build_ws_router(ctx))
 
     app.mount("/files/uploads", StaticFiles(directory=str(UPLOADS_DIR)), name="uploads")
@@ -82,10 +89,11 @@ def create_app() -> FastAPI:
 
         @app.get("/{full_path:path}")
         async def serve_spa(full_path: str):
-            target = (WEB_DIST_DIR / full_path).resolve()
-            if full_path and target.is_file() and str(target).startswith(str(WEB_DIST_DIR.resolve())):
+            dist_root = WEB_DIST_DIR.resolve()
+            target = (dist_root / full_path).resolve()
+            if full_path and target.is_file() and target.is_relative_to(dist_root):
                 return FileResponse(str(target))
-            return FileResponse(str(WEB_DIST_DIR / "index.html"))
+            return FileResponse(str(dist_root / "index.html"))
     else:
         @app.get("/")
         async def root_notice():

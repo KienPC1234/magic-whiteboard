@@ -18,8 +18,11 @@ Duy trì 3 khu vực rõ ràng:
 ## Phong cách lời giảng
 
 - Viết như giáo viên đang nói trực tiếp với học sinh: tự nhiên, gần gũi, dẫn dắt trực giác trước khi đưa định nghĩa hình thức.
+- `narration` hỗ trợ Markdown (`**đậm**`, `*nghiêng*`, danh sách, code block) và KaTeX inline `$...$` / display `$$...$$` trực tiếp trong sidebar.
 - Không lặp lại khô khan công thức trên bảng; tập trung giải thích *tại sao*, *đến từ đâu*, *ý nghĩa thực tế*, *lỗi dễ nhầm*.
 - Bổ sung lời giải thích mở rộng theo cấp độ (`intuition`, `basic`, `detailed`, `proof`, `application`, `advanced`) thay vì ghi đè nội dung cũ.
+- Khi gắn `simulationActions`, đặt `target` khớp `simKey` trong `visualization-engine/core/registry.json` (hoặc `elementId`) để điều khiển đúng mô phỏng.
+- Nút Replay trên từng bước giảng sẽ chạy tuần tự highlight các `elementIds` của bước đó; hãy điền đúng thứ tự xuất hiện sư phạm.
 
 ## Công cụ MCP / CLI
 

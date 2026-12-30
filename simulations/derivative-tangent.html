@@ -10,12 +10,12 @@
           onload="renderMathInElement(document.body, {delimiters:[{left:'$$',right:'$$',display:true},{left:'$',right:'$',display:false}]});"></script>
   <style>
     :root {
-      --bg: #f8fafc;
-      --card: #ffffff;
-      --text: #0f172a;
-      --muted: #475569;
-      --border: #e2e8f0;
-      --primary: #2563eb;
+      --bg: var(--sim-bg, #f8fafc);
+      --card: var(--sim-surface, #ffffff);
+      --text: var(--sim-text, #0f172a);
+      --muted: var(--sim-muted, #475569);
+      --border: var(--sim-border, #e2e8f0);
+      --primary: var(--sim-accent, #2563eb);
       --accent: #ea580c;
       --success: #16a34a;
       --purple: #7c3aed;
@@ -105,17 +105,23 @@
     .check-row label { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
     @media (max-width: 900px) { .grid { grid-template-columns: 1fr; } canvas { height: 380px; } }
   </style>
+  <link id="experiment-theme" rel="stylesheet" href="/engine/core/sim-theme.css" />
+  <script>
+    if (location.protocol === "file:") {
+      document.getElementById("experiment-theme").href = "../visualization-engine/core/sim-theme.css";
+    }
+  </script>
 </head>
-<body>
+<body class="sim-experiment">
   <div class="container">
     <header>
-      <h1>Đạo hàm: Tiếp tuyến chuyển động và Cát tuyến tiến về Tiếp tuyến</h1>
+      <h1>Tiếp tuyến và cát tuyến</h1>
       <p>Quan sát độ dốc tức thời $f'(x_0)$ khi điểm $P(x_0, f(x_0))$ trượt dọc đồ thị và khi khoảng cách $h \to 0$.</p>
     </header>
 
     <div class="grid">
       <div class="card">
-        <canvas id="graphCanvas"></canvas>
+        <canvas id="graphCanvas" role="img" aria-label="Đồ thị hàm số, đạo hàm, tiếp tuyến và cát tuyến"></canvas>
         <div class="toolbar">
           <div class="legend">
             <span><i class="dot" style="background:#2563eb"></i>Đồ thị $y = f(x)$</span>
@@ -133,6 +139,7 @@
       </div>
 
       <div class="card">
+        <h2 class="sim-controls-heading">Điều khiển</h2>
         <div class="control">
           <label for="funcSelect">Chọn hàm số $f(x)$</label>
           <select id="funcSelect">
@@ -198,6 +205,8 @@
   </div>
 
   <script>
+    const diagramInk = (light, dark) => document.documentElement.dataset.theme === "dark" ? dark : light;
+
     const FUNCTIONS = {
       cubic: {
         f: (x) => 0.25 * x * x * x - x,
@@ -288,7 +297,7 @@
       if (state.view.scale < 35) step = 2;
       if (state.view.scale > 140) step = 0.5;
 
-      ctx.strokeStyle = "#f1f5f9";
+      ctx.strokeStyle = diagramInk("#f1f5f9", "#293b32");
       ctx.lineWidth = 1;
 
       const xStart = Math.floor(topLeft.x / step) * step;
@@ -311,7 +320,7 @@
 
       // Axes
       const origin = worldToScreen(0, 0);
-      ctx.strokeStyle = "#64748b";
+      ctx.strokeStyle = diagramInk("#64748b", "#adbfb2");
       ctx.lineWidth = 1.5;
       ctx.beginPath();
       ctx.moveTo(0, origin.y);
@@ -321,7 +330,7 @@
       ctx.stroke();
 
       // Axis labels
-      ctx.fillStyle = "#475569";
+      ctx.fillStyle = diagramInk("#475569", "#b1c1b6");
       ctx.font = "11px system-ui, sans-serif";
       ctx.textAlign = "center";
       for (let x = xStart; x <= bottomRight.x; x += step) {
@@ -391,7 +400,7 @@
       ctx.lineWidth = 1.5;
       ctx.stroke();
       if (label) {
-        ctx.fillStyle = "#0f172a";
+        ctx.fillStyle = diagramInk("#0f172a", "#eef3ea");
         ctx.font = "600 12px system-ui, sans-serif";
         ctx.textAlign = "left";
         ctx.fillText(label, p.x + 8, p.y - 8);
@@ -532,7 +541,12 @@
     window.addEventListener("message", (event) => {
       if (event.origin !== window.location.origin) return;
       const msg = event.data;
-      if (!msg || msg.type !== "wb_sim_action") return;
+      if (msg?.type === "wb_sim_theme") {
+        document.documentElement.dataset.theme = msg.theme === "dark" ? "dark" : "light";
+        draw();
+        return;
+      }
+      if (!msg || msg.type !== "wb_sim_action" || (msg.target && msg.target !== "*" && msg.target !== "derivative-tangent")) return;
       const p = msg.params || {};
       if (typeof p.funcKey === "string" && FUNCTIONS[p.funcKey]) {
         state.funcKey = p.funcKey;

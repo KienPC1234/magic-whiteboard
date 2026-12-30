@@ -62,9 +62,15 @@ def whiteboard_get_recent_changes(limit: int = 30, since_id: int = 0) -> str:
 
 
 @mcp.tool()
-def whiteboard_get_screenshot(session_id: str | None = None, page_id: str | None = None) -> str:
-    """Capture a PNG screenshot of the current board (Playwright if installed, Pillow fallback)."""
+def whiteboard_get_screenshot(
+    session_id: str | None = None,
+    page_id: str | None = None,
+    region_json: str | None = None,
+) -> str:
+    """Capture a PNG screenshot of the current board or region (Playwright if installed, Pillow fallback)."""
     payload = {k: v for k, v in {"sessionId": session_id, "pageId": page_id}.items() if v}
+    if region_json:
+        payload["region"] = json.loads(region_json)
     return json.dumps(_post("/api/screenshot", payload), ensure_ascii=False)
 
 
@@ -75,20 +81,27 @@ def whiteboard_add_text(
     y: float = 120.0,
     color: str = "#2563eb",
     font_size: float = 18.0,
+    width: float | None = None,
+    height: float | None = None,
     auto_place_near_bbox_json: str | None = None,
 ) -> str:
     """Add teacher explanation text to the active whiteboard page."""
+    el: dict[str, Any] = {
+        "type": "text",
+        "author": "agent",
+        "x": x,
+        "y": y,
+        "content": content,
+        "style": {"strokeColor": color, "fontSize": font_size},
+    }
+    if width is not None:
+        el["width"] = width
+    if height is not None:
+        el["height"] = height
     action: dict[str, Any] = {
         "op": "add",
         "author": "agent",
-        "element": {
-            "type": "text",
-            "author": "agent",
-            "x": x,
-            "y": y,
-            "content": content,
-            "style": {"strokeColor": color, "fontSize": font_size},
-        },
+        "element": el,
     }
     if auto_place_near_bbox_json:
         action["autoPlaceNear"] = json.loads(auto_place_near_bbox_json)
@@ -102,25 +115,65 @@ def whiteboard_add_formula(
     y: float = 180.0,
     color: str = "#7c3aed",
     font_size: float = 20.0,
+    width: float | None = None,
+    height: float | None = None,
     auto_place_near_bbox_json: str | None = None,
 ) -> str:
     """Add a rendered KaTeX math formula object (storing both mathSource and display)."""
+    el: dict[str, Any] = {
+        "type": "formula",
+        "author": "agent",
+        "x": x,
+        "y": y,
+        "content": latex,
+        "mathSource": latex,
+        "style": {"strokeColor": color, "fontSize": font_size},
+    }
+    if width is not None:
+        el["width"] = width
+    if height is not None:
+        el["height"] = height
     action: dict[str, Any] = {
         "op": "add",
         "author": "agent",
-        "element": {
-            "type": "formula",
-            "author": "agent",
-            "x": x,
-            "y": y,
-            "content": latex,
-            "mathSource": latex,
-            "style": {"strokeColor": color, "fontSize": font_size},
-        },
+        "element": el,
     }
     if auto_place_near_bbox_json:
         action["autoPlaceNear"] = json.loads(auto_place_near_bbox_json)
     return json.dumps(_post("/api/batch", {"author": "agent", "label": "add_formula", "actions": [action]}), ensure_ascii=False)
+
+
+@mcp.tool()
+def whiteboard_update_element(element_id: str, patch_json: str) -> str:
+    """Update an existing whiteboard element by ID without crafting a full batch."""
+    action = {"op": "update", "id": element_id, "author": "agent", "patch": json.loads(patch_json)}
+    return json.dumps(_post("/api/batch", {"author": "agent", "label": "update_element", "actions": [action]}), ensure_ascii=False)
+
+
+@mcp.tool()
+def whiteboard_delete_element(element_id: str) -> str:
+    """Delete a whiteboard element by ID as an undoable agent transaction."""
+    action = {"op": "delete", "id": element_id, "author": "agent"}
+    return json.dumps(_post("/api/batch", {"author": "agent", "label": "delete_element", "actions": [action]}), ensure_ascii=False)
+
+
+@mcp.tool()
+def whiteboard_clear_page(session_id: str | None = None, page_id: str | None = None) -> str:
+    """Remove all non-locked elements from the active page as a single undoable transaction."""
+    state = _get("/api/elements", {k: v for k, v in {"session_id": session_id, "page_id": page_id}.items() if v})
+    actions = [
+        {"op": "delete", "id": el["id"], "author": "agent"}
+        for el in state.get("elements", [])
+        if not el.get("locked")
+    ]
+    if not actions:
+        return json.dumps({"ok": True, "deleted": 0}, ensure_ascii=False)
+    payload: dict[str, Any] = {"author": "agent", "label": "clear_page", "actions": actions}
+    if session_id:
+        payload["sessionId"] = session_id
+    if page_id:
+        payload["pageId"] = page_id
+    return json.dumps(_post("/api/batch", payload), ensure_ascii=False)
 
 
 @mcp.tool()
@@ -151,6 +204,12 @@ def whiteboard_highlight(x: float, y: float, width: float, height: float) -> str
     """Add a translucent orange highlight box around a step or expression."""
     action = {"op": "highlight", "author": "agent", "x": x, "y": y, "width": width, "height": height}
     return json.dumps(_post("/api/batch", {"author": "agent", "label": "highlight", "actions": [action]}), ensure_ascii=False)
+
+
+@mcp.tool()
+def whiteboard_get_registry() -> str:
+    """List reusable interactive simulations, parameters, templateUrl, and lessons from registry.json."""
+    return json.dumps(_get("/engine/core/registry.json"), ensure_ascii=False)
 
 
 @mcp.tool()
@@ -382,6 +441,158 @@ def classroom_finish_visual(element_id: str, session_id: str | None = None) -> s
     """Remove the skeleton placeholder once the real visual/simulation element is rendered."""
     payload = {"action": "finish", "elementId": element_id, "sessionId": session_id}
     return json.dumps(_post("/api/classroom/visual-placeholder", payload), ensure_ascii=False)
+
+
+@mcp.tool()
+def whiteboard_add_plot(
+    title: str,
+    x_json: str,
+    series_json: str,
+    kind: str = "line",
+    x_label: str = "x",
+    y_label: str = "y",
+    note: str = "",
+    session_id: str | None = None,
+    page_id: str | None = None,
+) -> str:
+    """Insert an interactive native Recharts plot on the board from JSON arrays (zero HTML/iframe)."""
+    payload: dict[str, Any] = {
+        "title": title,
+        "kind": kind,
+        "xKey": "x",
+        "xLabel": x_label,
+        "yLabel": y_label,
+        "x": json.loads(x_json),
+        "series": json.loads(series_json),
+        "note": note,
+        "sessionId": session_id,
+        "pageId": page_id,
+        "author": "agent",
+    }
+    return json.dumps(_post("/api/visuals/plot", payload), ensure_ascii=False)
+
+
+@mcp.tool()
+def whiteboard_move_pointer(
+    x: float,
+    y: float,
+    label: str = "",
+    visible: bool = True,
+    page_id: str | None = None,
+) -> str:
+    """Move the teacher laser/pointer on the whiteboard to highlight a location."""
+    payload: dict[str, Any] = {"x": x, "y": y, "label": label, "visible": visible}
+    if page_id:
+        payload["pageId"] = page_id
+    return json.dumps(_post("/api/pointer", payload), ensure_ascii=False)
+
+
+@mcp.tool()
+def whiteboard_add_shape(
+    shape_type: str = "rect",
+    x: float = 120.0,
+    y: float = 120.0,
+    width: float = 180.0,
+    height: float = 100.0,
+    content: str = "",
+    stroke_color: str = "#2563eb",
+    fill_color: str = "rgba(37, 99, 235, 0.08)",
+) -> str:
+    """Add a geometric shape (rect, circle, ellipse) to the active whiteboard page."""
+    el: dict[str, Any] = {
+        "type": "shape",
+        "shapeType": shape_type,
+        "author": "agent",
+        "x": x,
+        "y": y,
+        "width": width,
+        "height": height,
+        "content": content,
+        "style": {"strokeColor": stroke_color, "fillColor": fill_color, "strokeWidth": 2.0, "rounded": shape_type == "rect"},
+    }
+    action = {"op": "add", "author": "agent", "element": el}
+    return json.dumps(_post("/api/batch", {"author": "agent", "label": "add_shape", "actions": [action]}), ensure_ascii=False)
+
+
+@mcp.tool()
+def whiteboard_add_sticky(
+    content: str,
+    x: float = 120.0,
+    y: float = 120.0,
+    fill_color: str = "#eff6ff",
+    stroke_color: str = "#2563eb",
+    width: float = 320.0,
+    height: float = 120.0,
+) -> str:
+    """Add a colored sticky note (supports Markdown + KaTeX) to the active whiteboard page."""
+    el: dict[str, Any] = {
+        "type": "sticky",
+        "author": "agent",
+        "x": x,
+        "y": y,
+        "width": width,
+        "height": height,
+        "content": content,
+        "style": {"strokeColor": stroke_color, "fillColor": fill_color, "strokeWidth": 2.0, "fontSize": 15.0},
+    }
+    action = {"op": "add", "author": "agent", "element": el}
+    return json.dumps(_post("/api/batch", {"author": "agent", "label": "add_sticky", "actions": [action]}), ensure_ascii=False)
+
+
+@mcp.tool()
+def whiteboard_list_pages(session_id: str | None = None) -> str:
+    """List pages in the active whiteboard session."""
+    params = {"session_id": session_id} if session_id else None
+    state = _get("/api/state", params)
+    return json.dumps({"activePageId": state.get("activePageId"), "pages": state.get("pages", [])}, ensure_ascii=False)
+
+
+@mcp.tool()
+def whiteboard_create_page(
+    session_id: str | None = None,
+    title: str | None = None,
+    background: str = "grid",
+    activate: bool = True,
+) -> str:
+    """Create a new whiteboard page in the session and optionally activate it."""
+    sid = session_id or _get("/api/state")["session"]["id"]
+    payload: dict[str, Any] = {"background": background, "activate": activate}
+    if title:
+        payload["title"] = title
+    return json.dumps(_post(f"/api/sessions/{sid}/pages", payload), ensure_ascii=False)
+
+
+@mcp.tool()
+def memory_get(filename: str | None = None) -> str:
+    """Read learning memory markdown files from memory/ (or a single file by name)."""
+    data = _get("/api/memory")
+    items = data.get("items", [])
+    if filename:
+        match = next((it for it in items if it.get("filename") == filename), None)
+        if not match:
+            return json.dumps({"ok": False, "error": f"Memory file not found: {filename}"}, ensure_ascii=False)
+        return json.dumps({"ok": True, "item": match}, ensure_ascii=False)
+    return json.dumps(data, ensure_ascii=False)
+
+
+@mcp.tool()
+def memory_update(filename: str, content: str) -> str:
+    """Update a learning memory markdown file in memory/."""
+    with httpx.Client(base_url=BASE_URL, timeout=20.0) as client:
+        r = client.put(f"/api/memory/{filename}", json={"content": content})
+        r.raise_for_status()
+        return json.dumps(r.json(), ensure_ascii=False)
+
+
+@mcp.tool()
+async def verify_math_python(code: str, purpose: str = "") -> str:
+    """Run safe Python (sympy/numpy/scipy/mpmath/pint) in an isolated sandbox to verify math/physics calculations."""
+    from .math_sandbox import run_math_sandbox
+
+    res = await run_math_sandbox(code)
+    if purpose:
+        res["purpose"] = purpose
+    return json.dumps(res, ensure_ascii=False)
 
 
 if __name__ == "__main__":

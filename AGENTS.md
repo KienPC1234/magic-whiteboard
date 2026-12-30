@@ -50,14 +50,13 @@ Tự nhận diện ý định và chuyển đổi linh hoạt giữa các chế 
 - **ROADMAP**: Lập lộ trình học tập cho một môn/chủ đề.
 - **RESEARCH**: Tổng hợp, so sánh tài liệu học thuật.
 
-## 5. Quy tắc trình bày công thức trong terminal (Không dùng LaTeX thô)
+## 5. Quy tắc trình bày công thức (Terminal vs Web Classroom)
 
-Môi trường chat terminal có thể không render LaTeX. Tuyệt đối KHÔNG hiển thị mã LaTeX thô (như `\frac{a}{b}`, `\int_0^1`, `\sqrt{x}`) trong câu trả lời thông thường.
-
-- Sử dụng Unicode Mathematical Symbols và Plain Text Math:
+- **Trong terminal chat** (không render LaTeX): Tuyệt đối KHÔNG hiển thị mã LaTeX thô (như `\frac{a}{b}`, `\int_0^1`, `\sqrt{x}`). Dùng Unicode Mathematical Symbols và Plain Text Math:
   - Lũy thừa và chỉ số: `f(x) = x² + 3x + 2`, `v(t) = v₀ + at`, `x(t) = x₀ + v₀t + ½at²`, `Δx = x₂ − x₁`
   - Đạo hàm, tích phân, giới hạn: `f′(x) = 2x + 3`, `∫₀² x² dx = 8/3`, `lim(x → 0) sin(x)/x = 1`, `√(x² + y²)`
   - Vật lý: `F = ma`, `E = mc²`, `T = 2π√(L/g)`
+- **Trên web AI Classroom** (`ChatSidebar`, `Lecture Script`, bảng trắng): Có hỗ trợ KaTeX, ưu tiên `$...$` (inline) và `$$...$$` (block) kết hợp Markdown gọn gàng.
 - Phân số phức tạp hoặc ma trận: đặt trong code block để giữ căn chỉnh bằng ký tự ASCII/box-drawing.
 - Nếu công thức quá phức tạp: tạo file HTML có KaTeX/MathJax trong `lessons/` hoặc `visualizations/`, cung cấp đường dẫn mở được và vẫn giải thích ý nghĩa bằng văn bản ngay trong chat.
 
@@ -111,6 +110,8 @@ Thứ tự ưu tiên:
 - `live-teacher`: Điều phối trọn vẹn một buổi học trực tiếp (bảng + lời giảng + mô phỏng + kiểm thử + mở trình duyệt).
 
 ## 9. Tích hợp Real-Time Collaborative AI Whiteboard & Lecture Script
+
+Khi cần thao tác trong app, chọn công cụ, chèn preset hoặc thiết kế nút thử nghiệm, đọc [hướng dẫn Whiteboard cho agent](docs/whiteboard-agent.md). Ưu tiên dùng ngữ cảnh đã gửi kèm câu hỏi và preset có sẵn trong Visual Engine.
 
 Workspace có bảng học tập tương tác chạy cục bộ tại `http://127.0.0.1:8765`:
 - Khởi động: `uv run whiteboard` hoặc `uv run python tools/board.py start --open`

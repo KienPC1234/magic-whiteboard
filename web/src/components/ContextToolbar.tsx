@@ -1,113 +1,160 @@
-import React, { useState } from "react";
-import { Send, Sparkles, Trash2, X } from "lucide-react";
+import { useLayoutEffect, useRef, useState } from "react";
+import { Loader2, MessageSquare, Send, Sparkles, X } from "lucide-react";
+import type { BBox, Viewport } from "../types";
+import type { ChatMessage } from "./ChatSidebar";
+import { RichText } from "./RichText";
 
 const QUICK_ACTIONS = [
   { type: "explain", label: "Giải thích", prompt: "Giải thích chỗ này giúp mình." },
-  { type: "why", label: "Tại sao?", prompt: "Tại sao lại có bước/kết quả này?" },
-  { type: "simpler", label: "Dễ hơn", prompt: "Giải thích phần này dễ hiểu hơn." },
-  { type: "prove", label: "Chứng minh", prompt: "Chứng minh công thức hoặc khẳng định trong vùng chọn." },
-  { type: "example", label: "Ví dụ", prompt: "Cho mình một ví dụ minh họa cho phần này." },
-  { type: "find_error", label: "Tôi sai ở đâu?", prompt: "Kiểm tra giúp mình bài làm trong vùng chọn sai ở đâu?" },
   { type: "hint", label: "Gợi ý", prompt: "Chỉ gợi ý hướng đi tiếp theo, đừng giải hết." },
-  { type: "solve_next", label: "Giải tiếp", prompt: "Giải tiếp từ bước này trên bảng bên cạnh." },
+  { type: "find_error", label: "Tìm lỗi", prompt: "Kiểm tra bài làm trong vùng khoanh và chỉ ra chỗ sai nếu có." },
+  { type: "solve_next", label: "Giải tiếp trên bảng", prompt: "Giải tiếp từ bước này và viết lời giải trên bảng cạnh vùng chọn." },
 ];
 
 interface ContextToolbarProps {
-  screenX: number;
-  screenY: number;
+  box: BBox;
+  viewport: Viewport;
   selectedCount: number;
-  dark: boolean;
+  turn?: { prompt: string; actionType: string; answer?: ChatMessage; error?: string };
   onAsk: (actionType: string, prompt: string) => void;
-  onDelete: () => void;
+  onOpenChat: () => void;
   onClose: () => void;
 }
 
-export const ContextToolbar: React.FC<ContextToolbarProps> = ({
-  screenX,
-  screenY,
-  selectedCount,
-  dark,
-  onAsk,
-  onDelete,
-  onClose,
-}) => {
-  const [customText, setCustomText] = useState("");
-  const clampedX = Math.max(64, Math.min(screenX, window.innerWidth - 460));
-  const clampedY = Math.max(58, Math.min(screenY, window.innerHeight - 165));
+export function ContextToolbar({
+  box, viewport, selectedCount, turn, onAsk, onOpenChat, onClose,
+}: ContextToolbarProps) {
+  const [draft, setDraft] = useState("");
+  const panelRef = useRef<HTMLElement>(null);
+  const answerRef = useRef<HTMLDivElement>(null);
+  const atBottom = useRef(true);
+  const waiting = Boolean(turn && !turn.error && (!turn.answer || turn.answer.status === "streaming"));
+  const answer = turn?.answer;
+  const x = viewport.x + box.x * viewport.zoom;
+  const y = viewport.y + box.y * viewport.zoom;
+  const lowerY = y + box.height * viewport.zoom;
+
+  useLayoutEffect(() => {
+    const panel = panelRef.current;
+    const bounds = panel?.parentElement;
+    if (!panel || !bounds) return;
+
+    const position = () => {
+      const margin = 8;
+      const { offsetWidth: width, offsetHeight: height } = panel;
+      const below = lowerY + margin;
+      const above = y - height - margin;
+      const preferredY = below + height <= bounds.clientHeight - margin || above < margin ? below : above;
+      panel.style.left = `${Math.max(margin, Math.min(x, bounds.clientWidth - width - margin))}px`;
+      panel.style.top = `${Math.max(margin, Math.min(preferredY, bounds.clientHeight - height - margin))}px`;
+    };
+
+    position();
+    const observer = new ResizeObserver(position);
+    observer.observe(panel);
+    observer.observe(bounds);
+    return () => observer.disconnect();
+  }, [x, y, lowerY]);
+
+  useLayoutEffect(() => {
+    const scroller = answerRef.current;
+    if (scroller && atBottom.current) scroller.scrollTop = scroller.scrollHeight;
+  }, [answer?.content]);
+
+  const submit = (type: string, prompt: string) => {
+    if (waiting || !prompt.trim()) return;
+    atBottom.current = true;
+    onAsk(type, prompt.trim());
+  };
 
   return (
-    <div
-      className={`fixed z-40 rounded-xl shadow-xl border p-2.5 w-[390px] max-w-[92vw] ${
-        dark ? "bg-slate-900 border-slate-700 text-slate-100" : "bg-white border-slate-200 text-slate-900"
-      }`}
-      style={{ left: clampedX, top: clampedY }}
-      onMouseDown={(e) => e.stopPropagation()}
+    <section
+      ref={panelRef}
+      aria-label="Hỏi AI tại vùng chọn"
+      className="studio-context-card"
+      onKeyDown={(event) => {
+        if (event.key === "Escape") {
+          event.stopPropagation();
+          onClose();
+        }
+      }}
     >
-      <div className="flex items-center justify-between mb-1.5">
-        <div className="flex items-center gap-1.5 text-xs font-semibold text-blue-600">
-          <Sparkles size={13} />
-          <span>Hỏi AI về vùng chọn ({selectedCount} đối tượng)</span>
-        </div>
-        <div className="flex items-center gap-1">
-          {selectedCount > 0 && (
-            <button
-              onClick={onDelete}
-              className="p-1 rounded hover:bg-red-500/10 text-red-500"
-              title="Xóa đối tượng đã chọn"
-            >
-              <Trash2 size={13} />
+      <header className="flex shrink-0 items-center gap-1">
+        <Sparkles size={15} className="shrink-0" />
+        <h2 className="min-w-0 flex-1 truncate text-xs font-semibold">
+          Hỏi AI {selectedCount > 0 ? `· ${selectedCount} đối tượng` : "· Vùng khoanh"}
+        </h2>
+        {turn && (
+          <button type="button" className="studio-icon" aria-label="Mở cuộc trò chuyện" title="Mở cuộc trò chuyện" onClick={onOpenChat}>
+            <MessageSquare size={15} />
+          </button>
+        )}
+        <button type="button" className="studio-icon" aria-label="Đóng câu hỏi trên bảng" onClick={onClose}>
+          <X size={16} />
+        </button>
+      </header>
+
+      {!turn && (
+        <div className="flex flex-wrap gap-1">
+          {QUICK_ACTIONS.map((action) => (
+            <button key={action.type} type="button" className="studio-button"
+              onClick={() => submit(action.type, action.prompt)}>
+              {action.label}
             </button>
-          )}
-          <button onClick={onClose} className="p-1 rounded hover:bg-slate-500/10" title="Đóng">
-            <X size={13} />
-          </button>
+          ))}
         </div>
-      </div>
+      )}
 
-      <div className="flex flex-wrap gap-1 mb-2">
-        {QUICK_ACTIONS.map((a) => (
-          <button
-            key={a.type}
-            onClick={() => onAsk(a.type, a.prompt)}
-            className={`px-2 py-1 rounded-md text-xs border transition ${
-              dark
-                ? "bg-slate-800 border-slate-700 hover:bg-blue-900/60 hover:border-blue-600"
-                : "bg-slate-50 border-slate-200 hover:bg-blue-50 hover:border-blue-400 hover:text-blue-700"
-            }`}
+      {turn && (
+        <>
+          <p className="studio-context-prompt truncate" title={turn.prompt}>{turn.prompt}</p>
+          <div
+            ref={answerRef}
+            className="studio-context-answer select-text"
+            tabIndex={0}
+            aria-label="Phản hồi của giáo viên AI"
+            onScroll={(event) => {
+              const body = event.currentTarget;
+              atBottom.current = body.scrollHeight - body.clientHeight - body.scrollTop < 28;
+            }}
           >
-            {a.label}
-          </button>
-        ))}
-      </div>
+            {answer?.content && <RichText text={answer.content} compact />}
+            {waiting && !answer?.content && (
+              <p role="status" className="flex items-center gap-2">
+                <Loader2 size={14} className="animate-spin motion-reduce:animate-none" /> Đang chờ giáo viên AI…
+              </p>
+            )}
+            {(turn.error || answer?.status === "error") && (
+              <div className="space-y-1">
+                <p role="alert" className="text-red-700 dark:text-red-300">
+                  {turn.error || answer?.error || "Chưa nhận được phản hồi."}
+                </p>
+                <button type="button" className="studio-button" onClick={() => submit(turn.actionType, turn.prompt)}>
+                  Gửi lại
+                </button>
+              </div>
+            )}
+            {answer?.status === "cancelled" && <p role="status">Đã dừng phản hồi</p>}
+          </div>
+        </>
+      )}
 
-      <form
-        className="flex gap-1.5"
-        onSubmit={(e) => {
-          e.preventDefault();
-          const trimmed = customText.trim();
-          if (!trimmed) return;
-          onAsk("ask", trimmed);
-          setCustomText("");
-        }}
-      >
+      <form className="flex shrink-0 gap-1" onSubmit={(event) => {
+        event.preventDefault();
+        if (waiting || !draft.trim()) return;
+        submit("ask", draft);
+        setDraft("");
+      }}>
         <input
-          value={customText}
-          onChange={(e) => setCustomText(e.target.value)}
-          placeholder="Nhập câu hỏi khác về vùng này..."
-          className={`flex-1 text-xs px-2.5 py-1.5 rounded-lg border outline-none ${
-            dark
-              ? "bg-slate-800 border-slate-700 focus:border-blue-500"
-              : "bg-white border-slate-300 focus:border-blue-500"
-          }`}
+          aria-label={turn ? "Hỏi tiếp về vùng này" : "Câu hỏi về vùng chọn"}
+          placeholder={turn ? "Hỏi tiếp về vùng này…" : "Nhập câu hỏi về vùng này…"}
+          value={draft}
+          onChange={(event) => setDraft(event.target.value)}
         />
-        <button
-          type="submit"
-          className="px-2.5 py-1.5 rounded-lg bg-blue-600 text-white text-xs font-medium inline-flex items-center gap-1 hover:bg-blue-700"
-        >
-          <Send size={12} />
-          Gửi
+        <button type="submit" className="studio-button studio-primary" disabled={waiting || !draft.trim()} aria-label="Gửi câu hỏi về vùng chọn">
+          <Send size={14} />
         </button>
       </form>
-    </div>
+    </section>
   );
-};
+}

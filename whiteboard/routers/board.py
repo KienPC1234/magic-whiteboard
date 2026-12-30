@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import base64
+import binascii
 from typing import Any
+from urllib.parse import urlencode
 
 from fastapi import APIRouter, HTTPException, Request
 
@@ -12,8 +14,8 @@ from ..db import SCREENSHOTS_DIR
 from ..layout import element_bbox, elements_in_bbox, estimate_text_box, find_free_spot
 from ..models import (
     AuthorType,
-    BBox,
     BatchRequest,
+    BBox,
     ElementCreate,
     ElementPatch,
     ElementStyle,
@@ -284,17 +286,155 @@ def build_board_router(ctx: AppContext) -> APIRouter:
         region = BBox(**region_dict) if isinstance(region_dict, dict) else None
 
         if data.get("dataUrl") and str(data["dataUrl"]).startswith("data:image/png;base64,"):
-            b64 = str(data["dataUrl"]).split(",", 1)[1]
+            data_url = str(data["dataUrl"])
+            if len(data_url) > 25 * 1024 * 1024:
+                raise HTTPException(413, "Screenshot payload too large (max 25MB)")
+            b64 = data_url.split(",", 1)[1]
+            try:
+                raw_png = base64.b64decode(b64, validate=True)
+            except (binascii.Error, ValueError) as exc:
+                raise HTTPException(400, "Invalid base64 screenshot payload") from exc
             out = SCREENSHOTS_DIR / f"canvas_{new_id('shot')}.png"
-            out.write_bytes(base64.b64decode(b64))
+            out.write_bytes(raw_png)
             return {"ok": True, "path": str(out), "url": f"/files/screenshots/{out.name}", "engine": "canvas"}
 
-        live = await capture_live_screenshot(str(request.base_url), region=None)
+        clip = region.model_dump() if region is not None else None
+        url = str(request.base_url)
+        board_only = bool(data.get("boardOnly"))
+        if board_only:
+            if not pid or not any(page.id == pid for page in db.list_pages(sess.id)):
+                raise HTTPException(404, "Trang không thuộc bài học này.")
+            viewport = data.get("viewport") or {}
+            query = urlencode({
+                "session_id": sess.id, "page_id": pid, "capture": "board",
+                **{key: viewport.get(key, default) for key, default in (("x", 0), ("y", 0), ("zoom", 1))},
+            })
+            url = f"{url}?{query}"
+        size = data.get("size")
+        viewport_size = None
+        if board_only and isinstance(size, dict):
+            width, height = size.get("width"), size.get("height")
+            if not isinstance(width, int) or not isinstance(height, int) or not (0 < width <= 8192 and 0 < height <= 8192):
+                raise HTTPException(422, "Kích thước ảnh bảng không hợp lệ.")
+            viewport_size = {"width": width, "height": height}
+        live = await capture_live_screenshot(
+            url, region=clip, board_page=pid if board_only else None, viewport_size=viewport_size
+        )
         if live is not None:
             return {"ok": True, "path": str(live), "url": f"/files/screenshots/{live.name}", "engine": "playwright"}
 
+        if board_only:
+            raise HTTPException(503, "Không chụp được ảnh bảng. Kiểm tra trình duyệt Chromium của Playwright.")
         elements = db.get_elements(pid) if pid else []
         out = render_elements_fallback_png(elements, region=region)
         return {"ok": True, "path": str(out), "url": f"/files/screenshots/{out.name}", "engine": "pillow-fallback"}
+
+    @router.post("/api/visuals/plot")
+    async def create_visual_plot(payload: dict[str, Any]) -> dict[str, Any]:
+        """Insert a declarative interactive Recharts plot directly from Python or JS."""
+        sess = db.get_session(payload.get("sessionId"))
+        pid = payload.get("pageId") or sess.activePageId
+        if not pid:
+            raise HTTPException(400, "No active page")
+
+        title = str(payload.get("title") or "Đồ thị hàm số").strip()[:140]
+        kind = str(payload.get("kind") or "line").lower()
+        if kind not in ("line", "area", "bar", "scatter"):
+            kind = "line"
+        x_key = str(payload.get("xKey") or "x")
+        x_label = str(payload.get("xLabel") or "x")
+        y_label = str(payload.get("yLabel") or "y")
+        palette = ["#2563eb", "#ea580c", "#16a34a", "#7c3aed", "#dc2626", "#0891b2"]
+
+        raw_data = payload.get("data")
+        raw_series = payload.get("series") or []
+        data_rows: list[dict[str, Any]] = []
+        norm_series: list[dict[str, Any]] = []
+
+        if isinstance(raw_data, list) and raw_data:
+            data_rows = raw_data
+            if raw_series:
+                for i, s in enumerate(raw_series):
+                    key = str(s.get("key") or f"y{i + 1}")
+                    norm_series.append(
+                        {
+                            "key": key,
+                            "label": str(s.get("label") or key),
+                            "color": str(s.get("color") or palette[i % len(palette)]),
+                            "strokeWidth": float(s.get("strokeWidth") or 2.4),
+                            "dashed": bool(s.get("dashed", False)),
+                        }
+                    )
+            else:
+                sample = raw_data[0] if isinstance(raw_data[0], dict) else {}
+                for i, k in enumerate(k for k in sample if k != x_key):
+                    norm_series.append(
+                        {
+                            "key": k,
+                            "label": k,
+                            "color": palette[i % len(palette)],
+                            "strokeWidth": 2.4,
+                            "dashed": False,
+                        }
+                    )
+        elif isinstance(payload.get("x"), list) and raw_series:
+            xs = payload["x"]
+            n = len(xs)
+            for i, s in enumerate(raw_series):
+                key = str(s.get("key") or f"y{i + 1}")
+                norm_series.append(
+                    {
+                        "key": key,
+                        "label": str(s.get("label") or key),
+                        "color": str(s.get("color") or palette[i % len(palette)]),
+                        "strokeWidth": float(s.get("strokeWidth") or 2.4),
+                        "dashed": bool(s.get("dashed", False)),
+                    }
+                )
+            for idx in range(n):
+                row: dict[str, Any] = {x_key: xs[idx]}
+                for i, s in enumerate(raw_series):
+                    vals = s.get("values") or []
+                    if idx < len(vals):
+                        row[norm_series[i]["key"]] = vals[idx]
+                data_rows.append(row)
+        else:
+            raise HTTPException(400, "Provide either non-empty 'data' or both 'x' and 'series'.")
+
+        width = float(payload.get("width") or 640.0)
+        height = float(payload.get("height") or 380.0)
+        existing = db.get_elements(pid)
+        if payload.get("xPos") is not None and payload.get("yPos") is not None:
+            px, py = float(payload["xPos"]), float(payload["yPos"])
+        else:
+            anchor = BBox(**payload["autoPlaceNear"]) if isinstance(payload.get("autoPlaceNear"), dict) else None
+            px, py = find_free_spot(existing, width, height, anchor=anchor)
+
+        plot_spec = {
+            "kind": kind,
+            "title": title,
+            "xKey": x_key,
+            "xLabel": x_label,
+            "yLabel": y_label,
+            "series": norm_series,
+            "data": data_rows,
+            "note": str(payload.get("note") or ""),
+        }
+        el_create = ElementCreate(
+            id=payload.get("id"),
+            pageId=pid,
+            type="graph",
+            author=payload.get("author") or "agent",
+            x=px,
+            y=py,
+            width=width,
+            height=height,
+            content="",
+            meta={"title": title, "plot": plot_spec},
+        )
+        created = db.add_element(sess.id, pid, el_create)
+        hub.mark_agent_seen("idle")
+        await hub.broadcast({"type": "element_added", "element": created.model_dump()})
+        return {"ok": True, "element": created.model_dump()}
 
     return router

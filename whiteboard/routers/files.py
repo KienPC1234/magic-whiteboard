@@ -57,10 +57,10 @@ def build_files_router(ctx: AppContext) -> APIRouter:
                 )
                 db.add_element(sess.id, pg.id, bg_el, record_transaction=False)
                 created_pages.append(pg.model_dump())
-            await hub.broadcast({"type": "document_imported", "documentId": info["docId"], "pages": created_pages})
+            await hub.broadcast({"type": "document_imported", "sessionId": sess.id, "documentId": info["docId"], "pages": created_pages})
             return {"ok": True, "documentId": info["docId"], "filename": filename, "pageCount": info["pageCount"], "pages": created_pages}
 
-        if ext in ("png", "jpg", "jpeg", "webp", "svg"):
+        if ext in ("png", "jpg", "jpeg", "webp"):
             doc_id = new_id("img")
             img_dir = UPLOADS_DIR / doc_id
             img_dir.mkdir(parents=True, exist_ok=True)

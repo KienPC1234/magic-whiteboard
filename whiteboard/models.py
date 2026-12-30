@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any, Literal
 from uuid import uuid4
 
@@ -28,7 +28,7 @@ BackgroundType = Literal["grid", "dotted", "ruled", "blank"]
 
 
 def utc_now_iso() -> str:
-    return datetime.now(timezone.utc).isoformat()
+    return datetime.now(UTC).isoformat()
 
 
 def new_id(prefix: str = "el") -> str:
@@ -148,10 +148,21 @@ class PageInfo(BaseModel):
     createdAt: str = Field(default_factory=utc_now_iso)
 
 
+class FolderInfo(BaseModel):
+    id: str = Field(default_factory=lambda: new_id("fld"))
+    name: str = "Thư mục mới"
+    parentId: str | None = None
+    color: str = "#2563eb"
+    sortOrder: int = 0
+    createdAt: str = Field(default_factory=utc_now_iso)
+    updatedAt: str = Field(default_factory=utc_now_iso)
+
+
 class SessionInfo(BaseModel):
     id: str = Field(default_factory=lambda: new_id("sess"))
     title: str = "Phiên học mới"
     subject: str = "Toán học"
+    folderId: str | None = None
     activePageId: str | None = None
     viewport: Viewport = Field(default_factory=Viewport)
     selectionIds: list[str] = Field(default_factory=list)

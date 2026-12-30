@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import Any
 
@@ -10,17 +11,36 @@ import pymupdf
 from .db import EXPORTS_DIR, UPLOADS_DIR
 from .models import BoardElement, new_id
 
+_RGBA_RE = re.compile(
+    r"^rgba?\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})(?:\s*,\s*([0-9]*\.?[0-9]+))?\s*\)$",
+    re.IGNORECASE,
+)
 
-def hex_to_rgb01(color: str) -> tuple[float, float, float]:
-    c = (color or "#0f172a").strip().lstrip("#")
+
+def parse_color_rgba(color: str) -> tuple[tuple[float, float, float], float]:
+    """Parse hex, rgb(), or rgba() into ((r, g, b), alpha) in 0..1."""
+    raw = (color or "#0f172a").strip()
+    m = _RGBA_RE.match(raw)
+    if m:
+        r = min(255, max(0, int(m.group(1)))) / 255.0
+        g = min(255, max(0, int(m.group(2)))) / 255.0
+        b = min(255, max(0, int(m.group(3)))) / 255.0
+        a = float(m.group(4)) if m.group(4) is not None else 1.0
+        return ((r, g, b), min(1.0, max(0.0, a)))
+
+    c = raw.lstrip("#")
     if len(c) == 3:
         c = "".join(ch * 2 for ch in c)
     if len(c) != 6:
-        return (0.06, 0.09, 0.16)
+        return ((0.06, 0.09, 0.16), 1.0)
     try:
-        return (int(c[0:2], 16) / 255.0, int(c[2:4], 16) / 255.0, int(c[4:6], 16) / 255.0)
+        return ((int(c[0:2], 16) / 255.0, int(c[2:4], 16) / 255.0, int(c[4:6], 16) / 255.0), 1.0)
     except ValueError:
-        return (0.06, 0.09, 0.16)
+        return ((0.06, 0.09, 0.16), 1.0)
+
+
+def hex_to_rgb01(color: str) -> tuple[float, float, float]:
+    return parse_color_rgba(color)[0]
 
 
 def import_pdf_to_images(pdf_bytes: bytes, filename: str, dpi: int = 150) -> dict[str, Any]:
@@ -105,11 +125,11 @@ def export_page_annotations_to_pdf(
                 sx = sy = 1.0
                 ox = oy = 0.0
 
-        def tx(x: float) -> float:
-            return (x - ox) * sx
+        def tx(x: float, _ox: float = ox, _sx: float = sx) -> float:
+            return (x - _ox) * _sx
 
-        def ty(y: float) -> float:
-            return (y - oy) * sy
+        def ty(y: float, _oy: float = oy, _sy: float = sy) -> float:
+            return (y - _oy) * _sy
 
         for el in elements:
             if el.hidden or el.type == "pdf_page":
@@ -138,8 +158,16 @@ def export_page_annotations_to_pdf(
                     shape.draw_oval(rect)
                 else:
                     shape.draw_rect(rect)
-                fill = hex_to_rgb01(el.style.fillColor) if el.style.fillColor and el.style.fillColor != "transparent" else None
-                shape.finish(color=color, fill=fill, width=max(0.8, el.style.strokeWidth * sx))
+                if el.style.fillColor and el.style.fillColor != "transparent":
+                    fill, fill_opacity = parse_color_rgba(el.style.fillColor)
+                else:
+                    fill, fill_opacity = None, 1.0
+                shape.finish(
+                    color=color,
+                    fill=fill,
+                    fill_opacity=fill_opacity,
+                    width=max(0.8, el.style.strokeWidth * sx),
+                )
                 shape.commit()
                 if el.content:
                     page.insert_textbox(rect, el.content, fontsize=max(8, el.style.fontSize * sx), color=(0.06, 0.09, 0.16))

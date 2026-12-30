@@ -1,7 +1,9 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import katex from "katex";
 import {
   AlertCircle,
+  Award,
   Bookmark,
   BookOpen,
   CheckCircle2,
@@ -13,12 +15,14 @@ import {
   Download,
   Maximize2,
   Minimize2,
+  Play,
   RotateCcw,
   Search,
   SlidersHorizontal,
   X,
 } from "lucide-react";
 import type { ExplanationLevel, LectureInfo, LectureStep, SimulationActionButton } from "../types";
+import { RichText } from "./RichText";
 
 const LEVEL_META: Record<ExplanationLevel, { label: string; cls: string }> = {
   intuition: { label: "Trực giác", cls: "bg-sky-500/10 text-sky-700 dark:text-sky-300 border-sky-400/30" },
@@ -57,6 +61,8 @@ interface LectureSidebarProps {
   onSaveScroll: (scrollY: number) => void;
   onExportLecture: (format: "pdf" | "html" | "markdown") => void;
   onCopyToast: (msg: string) => void;
+  onGenerateLecture?: () => void;
+  onOpenWrapup?: () => void;
 }
 
 export const LectureSidebar: React.FC<LectureSidebarProps> = ({
@@ -74,6 +80,8 @@ export const LectureSidebar: React.FC<LectureSidebarProps> = ({
   onSaveScroll,
   onExportLecture,
   onCopyToast,
+  onGenerateLecture,
+  onOpenWrapup,
 }) => {
   const [fontSize, setFontSize] = useState(14.5);
   const [lineHeight, setLineHeight] = useState(1.72);
@@ -90,6 +98,16 @@ export const LectureSidebar: React.FC<LectureSidebarProps> = ({
   const scrollRef = useRef<HTMLDivElement>(null);
   const scrollTimerRef = useRef<number | undefined>(undefined);
   const restoredForRef = useRef<string | null>(null);
+
+  // Exit fullscreen reader with Escape
+  useEffect(() => {
+    if (!fullscreen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setFullscreen(false);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [fullscreen]);
 
   // Restore scroll position once per lecture load (never hijack while reading)
   useEffect(() => {
@@ -166,10 +184,21 @@ export const LectureSidebar: React.FC<LectureSidebarProps> = ({
 
   if (!lecture) {
     return (
-      <div className="p-5 text-center text-xs opacity-70 space-y-2">
-        <BookOpen size={26} className="mx-auto opacity-50" />
-        <p className="font-medium">Chưa có Lecture Script cho trang này.</p>
-        <p>Trong Antigravity CLI, hãy nhắn giáo viên: <em>"Hãy giảng bài mới trên bảng và Lecture Script"</em>.</p>
+      <div className="px-5 py-7 space-y-3">
+        <span className="studio-subject-icon w-10"><BookOpen size={20} strokeWidth={1.7} /></span>
+        <h2 className="text-lg font-semibold">Chưa có bài giảng trên trang này</h2>
+        <p className="text-sm text-[var(--studio-muted)] leading-relaxed">
+          Bạn có thể để AI tự soạn bài giảng theo từng bước, vẽ trực quan lên bảng và tạo bài tập luyện tập ngay.
+        </p>
+        {onGenerateLecture && (
+          <button
+            type="button"
+            onClick={onGenerateLecture}
+            className="studio-button studio-primary mt-1"
+          >
+            Nhờ AI soạn bài giảng & vẽ bảng ngay
+          </button>
+        )}
       </div>
     );
   }
@@ -177,26 +206,26 @@ export const LectureSidebar: React.FC<LectureSidebarProps> = ({
   const understoodCount = steps.filter((s) => s.status === "understood").length;
   const pct = steps.length ? Math.round((understoodCount / steps.length) * 100) : 0;
 
-  return (
+  const content = (
     <div
-      className={`flex flex-col h-full min-h-0 ${
+      className={`flex flex-col min-h-0 ${
         fullscreen
-          ? `fixed inset-0 z-50 ${dark ? "bg-slate-950 text-slate-100" : "bg-white text-slate-900"}`
-          : ""
+          ? `fixed inset-0 z-[110] h-screen w-screen ${dark ? "bg-slate-950 text-slate-100" : "bg-white text-slate-900"}`
+          : "h-full"
       }`}
     >
       {/* Header */}
       <div className={`px-3.5 py-2.5 border-b shrink-0 ${dark ? "border-slate-700" : "border-slate-200"}`}>
         <div className="flex items-start justify-between gap-2">
           <div className="min-w-0">
-            <div className="text-[11px] font-semibold uppercase tracking-wide text-blue-600 dark:text-blue-400">
-              Lecture Script · {lecture.subject}
+            <div className="text-xs font-medium text-[var(--studio-muted)]">
+              {lecture.subject}
             </div>
             <h2 className="text-sm font-bold leading-snug truncate" title={lecture.title}>
               {lecture.title}
             </h2>
           </div>
-          <div className="flex items-center gap-1 shrink-0">
+          <div className="flex items-center gap-1.5 shrink-0">
             <button
               onClick={() => setShowPrefs((v) => !v)}
               className={`p-1 rounded border ${dark ? "border-slate-700 hover:bg-slate-800" : "border-slate-200 hover:bg-slate-100"}`}
@@ -204,13 +233,24 @@ export const LectureSidebar: React.FC<LectureSidebarProps> = ({
             >
               <SlidersHorizontal size={13} />
             </button>
-            <button
-              onClick={() => setFullscreen((v) => !v)}
-              className={`p-1 rounded border ${dark ? "border-slate-700 hover:bg-slate-800" : "border-slate-200 hover:bg-slate-100"}`}
-              title={fullscreen ? "Thu nhỏ" : "Đọc toàn màn hình"}
-            >
-              {fullscreen ? <Minimize2 size={13} /> : <Maximize2 size={13} />}
-            </button>
+            {fullscreen ? (
+              <button
+                onClick={() => setFullscreen(false)}
+                className="px-2.5 py-1 rounded-md bg-blue-600 text-white text-xs font-medium hover:bg-blue-700 inline-flex items-center gap-1 shadow-sm"
+                title="Thu nhỏ về sidebar (Esc)"
+              >
+                <Minimize2 size={13} />
+                <span>Thu nhỏ</span>
+              </button>
+            ) : (
+              <button
+                onClick={() => setFullscreen(true)}
+                className={`p-1 rounded border ${dark ? "border-slate-700 hover:bg-slate-800" : "border-slate-200 hover:bg-slate-100"}`}
+                title="Đọc toàn màn hình"
+              >
+                <Maximize2 size={13} />
+              </button>
+            )}
           </div>
         </div>
 
@@ -250,7 +290,7 @@ export const LectureSidebar: React.FC<LectureSidebarProps> = ({
             >
               {steps.map((s, i) => (
                 <option key={s.stepId} value={s.stepId}>
-                  {i + 1}. {s.title}
+                  {i + 1}. {s.title.replace(/^\d+\.\s*/, "")}
                 </option>
               ))}
             </select>
@@ -359,20 +399,18 @@ export const LectureSidebar: React.FC<LectureSidebarProps> = ({
                 id={`lecture-step-${s.stepId}`}
                 onClick={() => onSelectStep(s)}
                 onMouseUp={() => handleMouseUpInStep(s.stepId)}
-                className={`rounded-xl border p-3.5 transition cursor-pointer ${
-                  isActive
-                    ? dark
-                      ? "bg-blue-950/35 border-blue-500 shadow-sm"
-                      : "bg-blue-50/55 border-blue-500 shadow-sm"
-                    : dark
-                    ? "bg-slate-800/45 border-slate-700/80 hover:border-slate-500"
-                    : "bg-white border-slate-200 hover:border-slate-300"
-                }`}
+                className="studio-lecture-step p-4 cursor-pointer space-y-3"
+                data-current={isActive}
               >
-                <div className="flex items-start justify-between gap-2 mb-2">
-                  <h3 className="font-bold text-[1.03em] leading-snug text-blue-700 dark:text-blue-300">
-                    {s.indexOrder + 1}. {s.title}
-                  </h3>
+                <div className="flex items-start justify-between gap-2 pb-2 border-b border-slate-300/40 dark:border-slate-700/60">
+                  <div className="flex items-start gap-2 min-w-0">
+                    <span className="shrink-0 mt-0.5 px-1.5 py-0.5 rounded bg-blue-600/12 text-blue-600 dark:text-blue-400 text-[11px] font-bold tabular-nums">
+                      {String(s.indexOrder + 1).padStart(2, "0")}
+                    </span>
+                    <h3 className="font-semibold text-[1.04em] leading-snug text-[var(--studio-accent)]">
+                      {s.title.replace(/^\d+\.\s*/, "")}
+                    </h3>
+                  </div>
                   <div className="flex items-center gap-0.5 shrink-0" onClick={(e) => e.stopPropagation()}>
                     <button
                       onClick={() => onUpdateStep(s.stepId, { status: s.status === "understood" ? "unread" : "understood" })}
@@ -416,15 +454,19 @@ export const LectureSidebar: React.FC<LectureSidebarProps> = ({
                 </div>
 
                 {/* Main narration */}
-                <p className="whitespace-pre-wrap">{s.narration}</p>
+                <RichText text={s.narration} className="space-y-2 text-[0.96em]" />
 
                 {/* Rendered formulas */}
                 {s.formulas.length > 0 && (
-                  <div className={`mt-2.5 p-2 rounded-lg border overflow-x-auto ${dark ? "bg-slate-900/70 border-slate-700" : "bg-slate-50 border-slate-200"}`}>
+                  <div
+                    className={`mt-3 px-3.5 py-3 rounded-xl border overflow-x-auto space-y-3 ${
+                      dark ? "bg-slate-900/80 border-slate-700/80" : "bg-slate-50/90 border-slate-200/90"
+                    }`}
+                  >
                     {s.formulas.map((latex, idx) => (
                       <div
                         key={idx}
-                        className="katex-formula my-0.5"
+                        className="katex-formula py-1 min-w-max"
                         dangerouslySetInnerHTML={{
                           __html: katex.renderToString(latex, { displayMode: true, throwOnError: false }),
                         }}
@@ -440,9 +482,11 @@ export const LectureSidebar: React.FC<LectureSidebarProps> = ({
                       <button
                         key={idx}
                         onClick={() => onRunSimAction(act)}
-                        className="px-2.5 py-1 rounded-md text-xs font-medium bg-blue-600 text-white hover:bg-blue-700 transition"
+                        title={`Chuyển tới và điều khiển mô phỏng: ${act.target}`}
+                        className="studio-button studio-lecture-action"
                       >
-                        {act.label}
+                        <Play size={11} className="fill-current" />
+                        <span>{act.label}</span>
                       </button>
                     ))}
                   </div>
@@ -467,8 +511,8 @@ export const LectureSidebar: React.FC<LectureSidebarProps> = ({
                             {isOpen ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
                           </button>
                           {isOpen && (
-                            <div className={`px-2.5 pb-2 pt-0.5 text-[0.92em] whitespace-pre-wrap ${dark ? "text-slate-100" : "text-slate-800"}`}>
-                              {exp.content}
+                            <div className={`px-2.5 pb-2 pt-0.5 text-[0.92em] ${dark ? "text-slate-100" : "text-slate-800"}`}>
+                              <RichText text={exp.content} className="space-y-0.5" />
                             </div>
                           )}
                         </div>
@@ -480,7 +524,8 @@ export const LectureSidebar: React.FC<LectureSidebarProps> = ({
                 {/* Thinking question */}
                 {s.thinkingQuestion && (
                   <div className={`mt-2.5 p-2.5 rounded-lg border-l-4 border-emerald-500 text-[0.92em] ${dark ? "bg-emerald-950/30" : "bg-emerald-50/70"}`}>
-                    <strong className="text-emerald-700 dark:text-emerald-400">Câu hỏi suy nghĩ:</strong> {s.thinkingQuestion}
+                    <strong className="text-emerald-700 dark:text-emerald-400">Câu hỏi suy nghĩ:</strong>{" "}
+                    <RichText text={s.thinkingQuestion} className="inline [&>p]:inline" />
                   </div>
                 )}
 
@@ -538,6 +583,17 @@ export const LectureSidebar: React.FC<LectureSidebarProps> = ({
             );
           })
         )}
+        {onOpenWrapup && steps.length > 0 && (
+          <div className="pt-2">
+            <button
+              type="button"
+              onClick={onOpenWrapup}
+              className="w-full py-2.5 px-3 rounded-xl bg-emerald-600 text-white text-xs font-semibold hover:bg-emerald-700 inline-flex items-center justify-center gap-1.5 shadow-sm"
+            >
+              <Award size={15} /> Tổng kết buổi học & Lên lịch ôn tập
+            </button>
+          </div>
+        )}
       </div>
 
       {/* Interactive reading floating menu */}
@@ -593,4 +649,6 @@ export const LectureSidebar: React.FC<LectureSidebarProps> = ({
       )}
     </div>
   );
+
+  return fullscreen ? createPortal(content, document.body) : content;
 };

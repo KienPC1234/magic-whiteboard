@@ -4,7 +4,7 @@ description: Quy tắc trình bày công thức toán học trong terminal chat 
 
 # Quy tắc trình bày công thức toán học
 
-Môi trường chat terminal không render được mã LaTeX thô.
+Môi trường chat terminal không render được mã LaTeX thô. (Lưu ý: giao diện web AI Classroom `ChatSidebar` và `Lecture Script` có hỗ trợ KaTeX nên có thể dùng `$...$` và `$$...$$` khi trả lời trực tiếp trên web.)
 
 1. Không viết mã LaTeX thô (`\frac`, `\int`, `\sum`, `\sqrt`, `\alpha`, `$$...$$`) trong câu trả lời chat thông thường.
 2. Luôn dùng ký hiệu Unicode Toán học và Plain Text Math:

@@ -1,7 +1,11 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import katex from "katex";
 import { getStroke } from "perfect-freehand";
-import { Maximize2, Minus, Plus } from "lucide-react";
+import { Maximize2, Minimize2, Minus, Plus, Trash2, X } from "lucide-react";
+import { hasNativeWidget, NativeWidgetRenderer } from "./widgets/WidgetRegistry";
+import type { PlotSpec } from "./widgets/PlotWidget";
+import { RichText } from "./RichText";
 import type {
   BBox,
   BackgroundType,
@@ -18,6 +22,8 @@ import {
   pointInBBox,
 } from "../utils/geometry";
 
+const PlotWidget = lazy(() => import("./widgets/PlotWidget").then((module) => ({ default: module.PlotWidget })));
+
 interface WhiteboardCanvasProps {
   elements: BoardElement[];
   viewport: Viewport;
@@ -26,9 +32,12 @@ interface WhiteboardCanvasProps {
   tool: ToolType;
   color: string;
   strokeWidth: number;
+  dashed?: boolean;
+  fillEnabled?: boolean;
   selectedIds: string[];
   selectionBox: BBox | null;
   teacherPointer: TeacherPointer | null;
+  recentAgentIds?: string[];
   laserPoint: { x: number; y: number } | null;
   canvasRef: React.RefObject<HTMLDivElement>;
   onChangeViewport: (vp: Viewport) => void;
@@ -36,24 +45,56 @@ interface WhiteboardCanvasProps {
   onUpdateElement: (id: string, patch: Partial<BoardElement>) => void;
   onMoveElementPreview: (id: string, x: number, y: number) => void;
   onMoveElementCommit: (id: string, x: number, y: number) => void;
+  onMovePointsPreview?: (id: string, points: number[][]) => void;
+  onMovePointsCommit?: (id: string, points: number[][]) => void;
+  onResizeElementPreview?: (id: string, width: number, height: number) => void;
+  onResizeElementCommit?: (id: string, width: number, height: number) => void;
   onDeleteElement: (id: string) => void;
-  onSelect: (ids: string[], box: BBox | null, openContextMenu: boolean, screenAnchor?: { x: number; y: number }) => void;
+  onSelect: (ids: string[], box: BBox | null, openContextMenu: boolean) => void;
   onEditFormula: (el: BoardElement) => void;
   onLaserMove: (wx: number, wy: number) => void;
   onOpenFormulaAt: (wx: number, wy: number) => void;
   onDropFiles: (files: FileList) => void;
+  simCommands?: Record<string, Record<string, any>>;
+  simStates?: Record<string, Record<string, any>>;
+  onSimStateChange?: (simId: string, state: Record<string, any>) => void;
+}
+
+interface DragItem {
+  id: string;
+  origX: number;
+  origY: number;
+  origPoints?: number[][];
 }
 
 interface DragState {
+  startWX: number;
+  startWY: number;
+  items: DragItem[];
+  lastDX: number;
+  lastDY: number;
+  moved: boolean;
+}
+
+interface ResizeState {
   id: string;
   startWX: number;
   startWY: number;
-  origX: number;
-  origY: number;
-  lastX: number;
-  lastY: number;
-  moved: boolean;
+  origW: number;
+  origH: number;
+  lastW: number;
+  lastH: number;
+  minW: number;
+  minH: number;
 }
+
+const KatexBlock = React.memo<{ source: string }>(({ source }) => {
+  const html = useMemo(
+    () => katex.renderToString(source, { displayMode: true, throwOnError: false }),
+    [source]
+  );
+  return <div dangerouslySetInnerHTML={{ __html: html }} />;
+});
 
 interface InlineDraft {
   type: "text" | "sticky";
@@ -70,9 +111,12 @@ export const WhiteboardCanvas: React.FC<WhiteboardCanvasProps> = ({
   tool,
   color,
   strokeWidth,
+  dashed = false,
+  fillEnabled = false,
   selectedIds,
   selectionBox,
   teacherPointer,
+  recentAgentIds = [],
   laserPoint,
   canvasRef,
   onChangeViewport,
@@ -80,17 +124,26 @@ export const WhiteboardCanvas: React.FC<WhiteboardCanvasProps> = ({
   onUpdateElement,
   onMoveElementPreview,
   onMoveElementCommit,
+  onMovePointsPreview,
+  onMovePointsCommit,
+  onResizeElementPreview,
+  onResizeElementCommit,
   onDeleteElement,
   onSelect,
   onEditFormula,
   onLaserMove,
   onOpenFormulaAt,
   onDropFiles,
+  simCommands,
+  simStates,
+  onSimStateChange,
 }) => {
   const [draftPoints, setDraftPoints] = useState<number[][] | null>(null);
   const [draftShape, setDraftShape] = useState<{ x1: number; y1: number; x2: number; y2: number } | null>(null);
   const [marquee, setMarquee] = useState<BBox | null>(null);
   const [draggingEl, setDraggingEl] = useState<DragState | null>(null);
+  const [resizingEl, setResizingEl] = useState<ResizeState | null>(null);
+  const [expandedSimId, setExpandedSimId] = useState<string | null>(null);
   const [panning, setPanning] = useState<{ startX: number; startY: number; origX: number; origY: number } | null>(null);
   const [editingElId, setEditingElId] = useState<string | null>(null);
   const [editingValue, setEditingValue] = useState<string>("");
@@ -99,30 +152,69 @@ export const WhiteboardCanvas: React.FC<WhiteboardCanvasProps> = ({
 
   const viewportRef = useRef(viewport);
   viewportRef.current = viewport;
+  const worldRef = useRef<HTMLDivElement>(null);
+  const dragRafRef = useRef<number | null>(null);
+  const panRafRef = useRef<number | null>(null);
+  const zoomRafRef = useRef<number | null>(null);
+  const zoomCommitTimerRef = useRef<number | null>(null);
+  const zoomTargetRef = useRef<Viewport | null>(null);
+  const resizeRafRef = useRef<number | null>(null);
+  const resizeTargetRef = useRef<{ id: string; w: number; h: number } | null>(null);
+  const panTargetRef = useRef<{ x: number; y: number } | null>(null);
+  const dragDeltaRef = useRef<{ dx: number; dy: number }>({ dx: 0, dy: 0 });
+  const dragItemsRef = useRef<DragState["items"]>([]);
   const onChangeViewportRef = useRef(onChangeViewport);
   onChangeViewportRef.current = onChangeViewport;
 
-  // Native non-passive wheel listener to prevent browser scroll/zoom reliably
+  // Native non-passive wheel listener with GPU-direct rAF zoom (zero React re-renders during scroll)
   useEffect(() => {
     const node = canvasRef.current;
     if (!node) return;
     const handleWheel = (e: WheelEvent) => {
       e.preventDefault();
-      const vp = viewportRef.current;
+      const vp = zoomTargetRef.current || viewportRef.current;
       const rect = node.getBoundingClientRect();
       const mx = e.clientX - rect.left;
       const my = e.clientY - rect.top;
-      const factor = e.deltaY < 0 ? 1.1 : 1 / 1.1;
+      const factor = e.deltaY < 0 ? 1.12 : 1 / 1.12;
       const newZoom = Math.min(Math.max(vp.zoom * factor, 0.2), 5.0);
       const ratio = newZoom / vp.zoom;
-      onChangeViewportRef.current({
+      const next: Viewport = {
         zoom: newZoom,
         x: mx - (mx - vp.x) * ratio,
         y: my - (my - vp.y) * ratio,
-      });
+      };
+      zoomTargetRef.current = next;
+      viewportRef.current = next;
+      if (!zoomRafRef.current) {
+        zoomRafRef.current = window.requestAnimationFrame(() => {
+          zoomRafRef.current = null;
+          const t = zoomTargetRef.current;
+          if (!t) return;
+          if (worldRef.current) {
+            worldRef.current.style.transform = `translate3d(${t.x}px, ${t.y}px, 0) scale(${t.zoom})`;
+            worldRef.current.style.willChange = "transform";
+          }
+          const step = 28 * t.zoom;
+          node.style.backgroundSize = `${step}px ${step}px`;
+          node.style.backgroundPosition = `${t.x % step}px ${t.y % step}px`;
+        });
+      }
+      if (zoomCommitTimerRef.current) window.clearTimeout(zoomCommitTimerRef.current);
+      zoomCommitTimerRef.current = window.setTimeout(() => {
+        zoomCommitTimerRef.current = null;
+        if (worldRef.current) worldRef.current.style.willChange = "";
+        const finalVp = zoomTargetRef.current;
+        zoomTargetRef.current = null;
+        if (finalVp) onChangeViewportRef.current(finalVp);
+      }, 110);
     };
     node.addEventListener("wheel", handleWheel, { passive: false });
-    return () => node.removeEventListener("wheel", handleWheel);
+    return () => {
+      node.removeEventListener("wheel", handleWheel);
+      if (zoomRafRef.current) window.cancelAnimationFrame(zoomRafRef.current);
+      if (zoomCommitTimerRef.current) window.clearTimeout(zoomCommitTimerRef.current);
+    };
   }, [canvasRef]);
 
   // Temporary Spacebar pan
@@ -131,7 +223,7 @@ export const WhiteboardCanvas: React.FC<WhiteboardCanvasProps> = ({
       target instanceof HTMLInputElement ||
       target instanceof HTMLTextAreaElement ||
       target instanceof HTMLSelectElement ||
-      (target instanceof HTMLElement && target.isContentEditable);
+      (target instanceof HTMLElement && (target.isContentEditable || Boolean(target.closest("button, a"))));
 
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.code === "Space" && !isEditable(e.target)) {
@@ -144,6 +236,7 @@ export const WhiteboardCanvas: React.FC<WhiteboardCanvasProps> = ({
         setDraftPoints(null);
         setDraftShape(null);
         setMarquee(null);
+        setExpandedSimId(null);
       }
     };
     const onKeyUp = (e: KeyboardEvent) => {
@@ -167,16 +260,6 @@ export const WhiteboardCanvas: React.FC<WhiteboardCanvasProps> = ({
     };
   };
 
-  const worldToScreen = (wx: number, wy: number) => {
-    const rect = canvasRef.current?.getBoundingClientRect();
-    const ox = rect ? rect.left : 0;
-    const oy = rect ? rect.top : 0;
-    return {
-      x: ox + viewport.x + wx * viewport.zoom,
-      y: oy + viewport.y + wy * viewport.zoom,
-    };
-  };
-
   const capturePointer = (pointerId: number) => {
     try {
       canvasRef.current?.setPointerCapture(pointerId);
@@ -189,8 +272,8 @@ export const WhiteboardCanvas: React.FC<WhiteboardCanvasProps> = ({
     const step = 28 * viewport.zoom;
     const ox = viewport.x % step;
     const oy = viewport.y % step;
-    const lineColor = dark ? "rgba(148,163,184,0.12)" : "rgba(100,116,139,0.16)";
-    const baseBg = dark ? "#0f172a" : "#f8fafc";
+    const lineColor = "var(--studio-grid)";
+    const baseBg = "var(--studio-paper)";
 
     if (background === "grid") {
       return {
@@ -203,7 +286,7 @@ export const WhiteboardCanvas: React.FC<WhiteboardCanvasProps> = ({
     if (background === "dotted") {
       return {
         backgroundColor: baseBg,
-        backgroundImage: `radial-gradient(${dark ? "rgba(148,163,184,0.28)" : "rgba(100,116,139,0.3)"} 1.2px, transparent 1.2px)`,
+        backgroundImage: "radial-gradient(var(--studio-grid-major) 1.2px, transparent 1.2px)",
         backgroundSize: `${step}px ${step}px`,
         backgroundPosition: `${ox}px ${oy}px`,
       };
@@ -217,7 +300,7 @@ export const WhiteboardCanvas: React.FC<WhiteboardCanvasProps> = ({
       };
     }
     return { backgroundColor: baseBg };
-  }, [background, dark, viewport]);
+  }, [background, viewport]);
 
   const commitInlineDraft = () => {
     if (!inlineDraft) return;
@@ -266,11 +349,11 @@ export const WhiteboardCanvas: React.FC<WhiteboardCanvasProps> = ({
 
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (inlineDraft) return;
-    if (e.button === 1 || tool === "pan" || e.altKey || spaceDown) {
-      capturePointer(e.pointerId);
-      setPanning({ startX: e.clientX, startY: e.clientY, origX: viewport.x, origY: viewport.y });
-      return;
-    }
+      if (e.button === 1 || e.button === 2 || tool === "pan" || e.altKey || spaceDown) {
+        capturePointer(e.pointerId);
+        setPanning({ startX: e.clientX, startY: e.clientY, origX: viewport.x, origY: viewport.y });
+        return;
+      }
     if (e.button !== 0) return;
 
     const wp = screenToWorld(e.clientX, e.clientY);
@@ -309,27 +392,41 @@ export const WhiteboardCanvas: React.FC<WhiteboardCanvasProps> = ({
       return;
     }
 
+    const buildDragItems = (primary: BoardElement): DragItem[] => {
+      const targetIds = selectedIds.includes(primary.id) && selectedIds.length > 1 ? selectedIds : [primary.id];
+      return elements
+        .filter((e) => targetIds.includes(e.id) && !e.locked && e.type !== "pdf_page")
+        .map((e) => ({
+          id: e.id,
+          origX: e.x,
+          origY: e.y,
+          origPoints: e.points ? e.points.map((pt) => [...pt]) : undefined,
+        }));
+    };
+
     if (tool === "select") {
-      // Allow clicking directly on SVG shapes/arrows to select them
+      // Allow clicking directly on SVG shapes/arrows/strokes/highlights to select and drag them
       const hitSvg = [...elements].reverse().find((el) => {
         if (el.hidden || el.type === "pdf_page") return false;
         if (el.type !== "shape" && el.type !== "arrow" && el.type !== "stroke" && el.type !== "highlight") return false;
         return pointInBBox(wp.x, wp.y, getElementBBox(el), 8);
       });
       if (hitSvg) {
+        const alreadyGroupSelected = selectedIds.includes(hitSvg.id) && selectedIds.length > 1;
+        const nextIds = alreadyGroupSelected ? selectedIds : [hitSvg.id];
         const b = getElementBBox(hitSvg);
-        const anchor = worldToScreen(b.x, b.y + b.height + 10);
-        onSelect([hitSvg.id], b, true, anchor);
-        if (!hitSvg.locked && hitSvg.type === "shape") {
+        onSelect(nextIds, b, true);
+        if (!hitSvg.locked) {
           capturePointer(e.pointerId);
+          const svgItems = buildDragItems(hitSvg);
+          dragItemsRef.current = svgItems;
+          dragDeltaRef.current = { dx: 0, dy: 0 };
           setDraggingEl({
-            id: hitSvg.id,
             startWX: wp.x,
             startWY: wp.y,
-            origX: hitSvg.x,
-            origY: hitSvg.y,
-            lastX: hitSvg.x,
-            lastY: hitSvg.y,
+            items: svgItems,
+            lastDX: 0,
+            lastDY: 0,
             moved: false,
           });
         }
@@ -349,20 +446,69 @@ export const WhiteboardCanvas: React.FC<WhiteboardCanvasProps> = ({
     }
 
     if (panning) {
-      onChangeViewport({
-        ...viewport,
-        x: panning.origX + (e.clientX - panning.startX),
-        y: panning.origY + (e.clientY - panning.startY),
-      });
+      const nx = panning.origX + (e.clientX - panning.startX);
+      const ny = panning.origY + (e.clientY - panning.startY);
+      panTargetRef.current = { x: nx, y: ny };
+      if (!panRafRef.current) {
+        panRafRef.current = window.requestAnimationFrame(() => {
+          panRafRef.current = null;
+          const t = panTargetRef.current;
+          if (!t) return;
+          const z = viewportRef.current.zoom;
+          if (worldRef.current) {
+            worldRef.current.style.transform = `translate3d(${t.x}px, ${t.y}px, 0) scale(${z})`;
+            worldRef.current.style.willChange = "transform";
+          }
+          if (canvasRef.current) {
+            const step = 28 * z;
+            canvasRef.current.style.backgroundPosition = `${t.x % step}px ${t.y % step}px`;
+          }
+        });
+      }
+      return;
+    }
+
+    if (resizingEl) {
+      const nw = Math.max(resizingEl.minW, Math.round(resizingEl.origW + (wp.x - resizingEl.startWX)));
+      const nh = Math.max(resizingEl.minH, Math.round(resizingEl.origH + (wp.y - resizingEl.startWY)));
+      resizeTargetRef.current = { id: resizingEl.id, w: nw, h: nh };
+      if (!resizeRafRef.current) {
+        resizeRafRef.current = window.requestAnimationFrame(() => {
+          resizeRafRef.current = null;
+          const t = resizeTargetRef.current;
+          const root = worldRef.current;
+          if (!t || !root) return;
+          const node = root.querySelector<HTMLElement>(`[data-el-id="${t.id}"]`);
+          if (node) {
+            node.style.width = `${t.w}px`;
+            if (node.dataset.elType !== "text" && node.dataset.elType !== "sticky") {
+              node.style.height = `${t.h}px`;
+            }
+          }
+        });
+      }
       return;
     }
 
     if (draggingEl) {
-      const nx = draggingEl.origX + (wp.x - draggingEl.startWX);
-      const ny = draggingEl.origY + (wp.y - draggingEl.startWY);
-      const moved = Math.abs(nx - draggingEl.origX) > 1 || Math.abs(ny - draggingEl.origY) > 1;
-      setDraggingEl((prev) => (prev ? { ...prev, lastX: nx, lastY: ny, moved } : null));
-      onMoveElementPreview(draggingEl.id, nx, ny);
+      const dx = wp.x - draggingEl.startWX;
+      const dy = wp.y - draggingEl.startWY;
+      dragDeltaRef.current = { dx, dy };
+      if (!dragRafRef.current) {
+        dragRafRef.current = window.requestAnimationFrame(() => {
+          dragRafRef.current = null;
+          const { dx: rdx, dy: rdy } = dragDeltaRef.current;
+          const root = worldRef.current;
+          if (!root) return;
+          for (const item of dragItemsRef.current) {
+            const nodes = root.querySelectorAll<HTMLElement | SVGElement>(`[data-el-id="${item.id}"]`);
+            nodes.forEach((node) => {
+              node.style.transform = `translate3d(${rdx}px, ${rdy}px, 0)`;
+              node.style.willChange = "transform";
+            });
+          }
+        });
+      }
       return;
     }
 
@@ -388,13 +534,69 @@ export const WhiteboardCanvas: React.FC<WhiteboardCanvasProps> = ({
 
   const handlePointerUp = () => {
     if (panning) {
+      if (panRafRef.current) {
+        window.cancelAnimationFrame(panRafRef.current);
+        panRafRef.current = null;
+      }
+      if (worldRef.current) {
+        worldRef.current.style.willChange = "";
+      }
+      const t = panTargetRef.current;
+      panTargetRef.current = null;
+      if (t) {
+        onChangeViewport({ ...viewportRef.current, x: t.x, y: t.y });
+      }
       setPanning(null);
       return;
     }
-    if (draggingEl) {
-      if (draggingEl.moved) {
-        onMoveElementCommit(draggingEl.id, draggingEl.lastX, draggingEl.lastY);
+    if (resizingEl) {
+      if (resizeRafRef.current) {
+        window.cancelAnimationFrame(resizeRafRef.current);
+        resizeRafRef.current = null;
       }
+      const t = resizeTargetRef.current;
+      resizeTargetRef.current = null;
+      const finalW = t ? t.w : resizingEl.lastW;
+      const finalH = t ? t.h : resizingEl.lastH;
+      if (onResizeElementCommit) {
+        onResizeElementCommit(resizingEl.id, finalW, finalH);
+      } else {
+        onUpdateElement(resizingEl.id, { width: finalW, height: finalH });
+      }
+      setResizingEl(null);
+      return;
+    }
+    if (draggingEl) {
+      if (dragRafRef.current) {
+        window.cancelAnimationFrame(dragRafRef.current);
+        dragRafRef.current = null;
+      }
+      const { dx, dy } = dragDeltaRef.current;
+      const moved = Math.abs(dx) > 1 || Math.abs(dy) > 1;
+      const root = worldRef.current;
+      if (root) {
+        for (const item of draggingEl.items) {
+          const nodes = root.querySelectorAll<HTMLElement | SVGElement>(`[data-el-id="${item.id}"]`);
+          nodes.forEach((node) => {
+            node.style.transform = "";
+            node.style.willChange = "";
+          });
+        }
+      }
+      if (moved) {
+        for (const item of draggingEl.items) {
+          if (item.origPoints && onMovePointsCommit) {
+            onMovePointsCommit(
+              item.id,
+              item.origPoints.map((pt) => [pt[0] + dx, pt[1] + dy, ...pt.slice(2)])
+            );
+          } else {
+            onMoveElementCommit(item.id, item.origX + dx, item.origY + dy);
+          }
+        }
+      }
+      dragItemsRef.current = [];
+      dragDeltaRef.current = { dx: 0, dy: 0 };
       setDraggingEl(null);
       return;
     }
@@ -409,23 +611,10 @@ export const WhiteboardCanvas: React.FC<WhiteboardCanvasProps> = ({
           width: Math.max(Math.max(...xs) - Math.min(...xs), 16),
           height: Math.max(Math.max(...ys) - Math.min(...ys), 16),
         };
-        if (tool === "question_pen") {
-          onAddElement({
-            type: "stroke",
-            author: "student",
-            x: box.x,
-            y: box.y,
-            width: box.width,
-            height: box.height,
-            points: draftPoints,
-            style: { strokeColor: "#ea580c", fillColor: "transparent", strokeWidth: 3, opacity: 0.9, fontSize: 16, tool: "question_pen", dashed: true },
-          });
-        }
         const hits = elements
-          .filter((el) => !el.hidden && el.type !== "pdf_page" && boxesIntersect(getElementBBox(el), box))
+          .filter((el) => !el.hidden && el.type !== "pdf_page" && el.style.tool !== "question_pen" && boxesIntersect(getElementBBox(el), box))
           .map((el) => el.id);
-        const anchor = worldToScreen(box.x, box.y + box.height + 12);
-        onSelect(hits, box, true, anchor);
+        onSelect(hits, box, true);
       } else {
         const isHi = tool === "highlighter";
         const isMarker = tool === "marker";
@@ -440,6 +629,7 @@ export const WhiteboardCanvas: React.FC<WhiteboardCanvasProps> = ({
             opacity: isHi ? 0.34 : 1.0,
             fontSize: 16,
             tool,
+            dashed,
           },
         });
       }
@@ -466,7 +656,7 @@ export const WhiteboardCanvas: React.FC<WhiteboardCanvasProps> = ({
               [draftShape.x1, draftShape.y1],
               [draftShape.x2, draftShape.y2],
             ],
-            style: { strokeColor: color, fillColor: "transparent", strokeWidth, opacity: 1, fontSize: 16 },
+            style: { strokeColor: color, fillColor: "transparent", strokeWidth, opacity: 1, fontSize: 16, dashed },
           });
         } else {
           onAddElement({
@@ -477,7 +667,15 @@ export const WhiteboardCanvas: React.FC<WhiteboardCanvasProps> = ({
             y,
             width: Math.max(w, 16),
             height: Math.max(h, 16),
-            style: { strokeColor: color, fillColor: "transparent", strokeWidth, opacity: 1, fontSize: 16, rounded: tool === "rect" },
+            style: {
+              strokeColor: color,
+              fillColor: fillEnabled ? `${color}24` : "transparent",
+              strokeWidth,
+              opacity: 1,
+              fontSize: 16,
+              rounded: tool === "rect",
+              dashed,
+            },
           });
         }
       }
@@ -497,8 +695,7 @@ export const WhiteboardCanvas: React.FC<WhiteboardCanvasProps> = ({
         const hits = elements
           .filter((el) => !el.hidden && el.type !== "pdf_page" && boxesIntersect(getElementBBox(el), box))
           .map((el) => el.id);
-        const anchor = worldToScreen(box.x, box.y + box.height + 12);
-        onSelect(hits, box, hits.length > 0 || box.width > 24, anchor);
+        onSelect(hits, box, hits.length > 0 || Math.max(box.width, box.height) > 24);
       } else {
         onSelect([], null, false);
       }
@@ -524,23 +721,48 @@ export const WhiteboardCanvas: React.FC<WhiteboardCanvasProps> = ({
       onDeleteElement(el.id);
       return;
     }
-    const b = getElementBBox(el);
-    const anchor = worldToScreen(b.x, b.y + b.height + 10);
-    onSelect([el.id], b, true, anchor);
+    const alreadyGroupSelected = selectedIds.includes(el.id) && selectedIds.length > 1;
+    const nextIds = alreadyGroupSelected ? selectedIds : [el.id];
+    onSelect(nextIds, alreadyGroupSelected ? selectionBox : getElementBBox(el), true);
     if (tool === "select" && !el.locked && editingElId !== el.id) {
       capturePointer(e.pointerId);
       const wp = screenToWorld(e.clientX, e.clientY);
+      const items = elements
+        .filter((item) => nextIds.includes(item.id) && !item.locked && item.type !== "pdf_page")
+        .map((item) => ({
+          id: item.id,
+          origX: item.x,
+          origY: item.y,
+          origPoints: item.points ? item.points.map((pt) => [...pt]) : undefined,
+        }));
+      dragItemsRef.current = items;
+      dragDeltaRef.current = { dx: 0, dy: 0 };
       setDraggingEl({
-        id: el.id,
         startWX: wp.x,
         startWY: wp.y,
-        origX: el.x,
-        origY: el.y,
-        lastX: el.x,
-        lastY: el.y,
+        items,
+        lastDX: 0,
+        lastDY: 0,
         moved: false,
       });
     }
+  };
+
+  const startElementResize = (e: React.PointerEvent, el: BoardElement, minW = 80, minH = 50) => {
+    e.stopPropagation();
+    capturePointer(e.pointerId);
+    const wp = screenToWorld(e.clientX, e.clientY);
+    setResizingEl({
+      id: el.id,
+      startWX: wp.x,
+      startWY: wp.y,
+      origW: el.width,
+      origH: el.height,
+      lastW: el.width,
+      lastH: el.height,
+      minW,
+      minH,
+    });
   };
 
   const renderSvgElement = (el: BoardElement) => {
@@ -556,7 +778,7 @@ export const WhiteboardCanvas: React.FC<WhiteboardCanvasProps> = ({
       });
       const d = getSvgPathFromStroke(outline);
       return (
-        <g key={el.id} opacity={el.style.opacity}>
+        <g key={el.id} data-el-id={el.id} opacity={el.style.opacity}>
           {el.style.dashed ? (
             <polyline
               points={el.points.map((p) => `${p[0]},${p[1]}`).join(" ")}
@@ -580,8 +802,9 @@ export const WhiteboardCanvas: React.FC<WhiteboardCanvasProps> = ({
 
     if (el.type === "arrow" && el.points && el.points.length >= 2) {
       const markerId = `arrow-${el.id}`;
+      const isRecentAi = recentAgentIds.includes(el.id);
       return (
-        <g key={el.id}>
+        <g key={el.id} data-el-id={el.id} className={isRecentAi ? "ai-svg-draw" : undefined}>
           <defs>
             <marker id={markerId} markerWidth="10" markerHeight="10" refX="8" refY="3.5" orient="auto">
               <polygon points="0 0, 10 3.5, 0 7" fill={el.style.strokeColor} />
@@ -648,12 +871,14 @@ export const WhiteboardCanvas: React.FC<WhiteboardCanvasProps> = ({
       top: el.y,
       width: el.type === "formula" || el.type === "text" ? undefined : el.width,
       minWidth: el.type === "formula" || el.type === "text" ? 60 : undefined,
-      height: el.type === "formula" || el.type === "text" ? undefined : el.height,
+      height: el.type === "formula" || el.type === "text" || el.type === "sticky" ? undefined : el.height,
+      minHeight: el.type === "sticky" ? el.height : undefined,
+      display: el.type === "formula" ? "inline-block" : undefined,
       transform: el.rotation ? `rotate(${el.rotation}deg)` : undefined,
       zIndex: el.zIndex,
       outline: isSelected ? "2px dashed #2563eb" : undefined,
       outlineOffset: isSelected ? "4px" : undefined,
-      pointerEvents: el.type === "pdf_page" ? "none" : "auto",
+      pointerEvents: el.type === "pdf_page" || !["select", "pan", "eraser"].includes(tool) ? "none" : "auto",
     };
 
     if (el.type === "pdf_page" || el.type === "image") {
@@ -669,23 +894,31 @@ export const WhiteboardCanvas: React.FC<WhiteboardCanvasProps> = ({
             className="w-full h-full object-contain rounded shadow-sm bg-white pointer-events-none select-none"
             draggable={false}
           />
+          {el.type === "image" && !el.locked && isSelected && (
+            <div
+              onPointerDown={(e) => startElementResize(e, el, 60, 60)}
+              title="Kéo để đổi kích thước ảnh"
+              className="absolute right-0 bottom-0 w-3.5 h-3.5 bg-blue-600 rounded-sm cursor-nwse-resize z-20"
+            />
+          )}
         </div>
       );
     }
 
     if (el.type === "formula") {
       const src = el.mathSource || el.content;
-      const html = katex.renderToString(src, { displayMode: true, throwOnError: false });
+      const isRecentAi = recentAgentIds.includes(el.id);
       return (
         <div
           key={el.id}
-          style={{ ...baseStyle, color: el.style.strokeColor, fontSize: el.style.fontSize }}
-          className="katex-formula px-3 py-1.5 rounded-lg cursor-pointer hover:bg-blue-500/5 transition select-none"
+          data-el-id={el.id}
+          style={{ ...baseStyle, color: el.style.strokeColor, fontSize: el.style.fontSize, contain: "layout style" }}
+          className={`katex-formula px-3 py-1.5 rounded-lg cursor-move hover:bg-blue-500/5 transition-colors select-none ${isRecentAi ? "ai-materialize" : ""}`}
           onPointerDown={(e) => startElementDrag(e, el)}
           onDoubleClick={(e) => { e.stopPropagation(); onEditFormula(el); }}
           title={el.author === "agent" ? "Công thức của AI (nhấp đúp để sửa)" : "Nhấp đúp để sửa công thức"}
         >
-          <div dangerouslySetInnerHTML={{ __html: html }} />
+          <KatexBlock source={src} />
         </div>
       );
     }
@@ -694,8 +927,16 @@ export const WhiteboardCanvas: React.FC<WhiteboardCanvasProps> = ({
       return (
         <div
           key={el.id}
-          style={{ ...baseStyle, color: el.style.strokeColor, fontSize: el.style.fontSize, maxWidth: 560 }}
-          className="px-2 py-1 whitespace-pre-wrap leading-snug cursor-pointer rounded hover:bg-blue-500/5"
+          data-el-id={el.id}
+          data-el-type="text"
+          style={{
+            ...baseStyle,
+            width: Math.max(el.width || 240, 120),
+            color: el.style.strokeColor,
+            fontSize: el.style.fontSize,
+            contain: "layout style",
+          }}
+          className={`px-2 py-1 leading-snug cursor-move rounded hover:bg-blue-500/5 transition-colors relative ${recentAgentIds.includes(el.id) ? "ai-materialize" : ""}`}
           onPointerDown={(e) => startElementDrag(e, el)}
           onDoubleClick={(e) => {
             e.stopPropagation();
@@ -721,10 +962,21 @@ export const WhiteboardCanvas: React.FC<WhiteboardCanvasProps> = ({
                 }
               }}
               onBlur={() => commitInlineEdit(el)}
-              className="w-72 p-1.5 rounded border border-blue-500 bg-white text-slate-900 text-sm outline-none shadow"
+              className="w-full min-w-[200px] p-1.5 rounded border border-blue-500 bg-white text-slate-900 text-sm outline-none shadow"
             />
           ) : (
-            el.content
+            <RichText text={el.content} compact />
+          )}
+          {!el.locked && isSelected && !isEditing && (
+            <div
+              onPointerDown={(e) => startElementResize(e, el, 120, 36)}
+              title="Kéo để đổi độ rộng khung chữ"
+              className="absolute right-0 bottom-0 w-3.5 h-3.5 cursor-ew-resize text-blue-600/80 hover:text-blue-700"
+            >
+              <svg width="10" height="10" viewBox="0 0 10 10">
+                <path d="M9 1L1 9M9 5L5 9" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+              </svg>
+            </div>
           )}
         </div>
       );
@@ -734,6 +986,8 @@ export const WhiteboardCanvas: React.FC<WhiteboardCanvasProps> = ({
       return (
         <div
           key={el.id}
+          data-el-id={el.id}
+          data-el-type="sticky"
           style={{
             ...baseStyle,
             backgroundColor: el.style.fillColor || "#fef3c7",
@@ -741,7 +995,7 @@ export const WhiteboardCanvas: React.FC<WhiteboardCanvasProps> = ({
             color: "#0f172a",
             fontSize: el.style.fontSize,
           }}
-          className="p-3 rounded-lg border shadow-md whitespace-pre-wrap overflow-auto cursor-move"
+          className={`p-3 rounded-lg border shadow-md overflow-auto cursor-move relative ${recentAgentIds.includes(el.id) ? "ai-materialize" : ""}`}
           onPointerDown={(e) => startElementDrag(e, el)}
           onDoubleClick={(e) => {
             e.stopPropagation();
@@ -771,42 +1025,143 @@ export const WhiteboardCanvas: React.FC<WhiteboardCanvasProps> = ({
               className="w-full h-20 bg-transparent outline-none resize-none text-slate-900"
             />
           ) : (
-            el.content
+            <RichText text={el.content} compact />
+          )}
+          {!el.locked && isSelected && (
+            <div
+              onPointerDown={(e) => startElementResize(e, el, 120, 72)}
+              title="Kéo để đổi kích thước ghi chú"
+              className="absolute right-0.5 bottom-0.5 w-3.5 h-3.5 cursor-nwse-resize text-amber-700/70 hover:text-amber-900"
+            >
+              <svg width="10" height="10" viewBox="0 0 10 10">
+                <path d="M9 1L1 9M9 5L5 9" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+              </svg>
+            </div>
           )}
         </div>
       );
     }
 
     if (el.type === "simulation" || el.type === "graph") {
-      const shieldActive = Boolean(draggingEl || panning || spaceDown);
-      return (
+      const isExpanded = expandedSimId === el.id;
+      const plotSpec = el.type === "graph" ? (el.meta?.plot as PlotSpec | undefined) : undefined;
+      const nativeKey = plotSpec ? null : hasNativeWidget(el.meta?.simKey, el.content);
+      const shieldActive = !nativeKey && !plotSpec && Boolean(draggingEl || resizingEl || panning || spaceDown);
+      const containerStyle: React.CSSProperties = isExpanded
+        ? { width: "min(96vw, 1180px)", height: "min(92dvh, 820px)" }
+        : baseStyle;
+      const card = (
         <div
           key={el.id}
-          style={baseStyle}
-          className={`rounded-xl border shadow-lg overflow-hidden flex flex-col relative ${
-            dark ? "bg-slate-900 border-slate-700" : "bg-white border-slate-300"
-          }`}
+          data-el-id={el.id}
+          style={containerStyle}
+          onClick={isExpanded ? (e) => e.stopPropagation() : undefined}
+          className={`studio-node rounded-lg overflow-hidden flex flex-col relative ${dark ? "dark" : ""} ${recentAgentIds.includes(el.id) ? "ai-materialize" : ""}`}
         >
           <div
-            className={`px-3 py-1.5 text-xs font-semibold flex items-center justify-between border-b cursor-move select-none ${
-              dark ? "bg-slate-800 border-slate-700 text-slate-100" : "bg-slate-100 border-slate-200 text-slate-800"
+            className={`studio-node-header px-3 py-2 text-sm font-semibold flex items-center justify-between select-none ${
+              isExpanded ? "cursor-default" : "cursor-move"
             }`}
-            onPointerDown={(e) => startElementDrag(e, el)}
+            onPointerDown={isExpanded ? undefined : (e) => startElementDrag(e, el)}
           >
-            <span className="truncate">{el.meta?.title || "Mô phỏng tương tác"}</span>
-            <span className="text-[10px] opacity-60 shrink-0 ml-2">Kéo thanh này để di chuyển</span>
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="truncate">{el.meta?.title || plotSpec?.title || "Mô phỏng tương tác"}</span>
+            </div>
+            <div className="flex items-center gap-1 shrink-0 ml-2" onPointerDown={(e) => e.stopPropagation()}>
+              <button
+                onClick={() => setExpandedSimId(isExpanded ? null : el.id)}
+                className="p-1 rounded hover:bg-slate-500/20"
+                title={isExpanded ? "Thu nhỏ về bảng (Esc)" : "Phóng to toàn màn hình"}
+              >
+                {isExpanded ? <Minimize2 size={13} /> : <Maximize2 size={12} />}
+              </button>
+              {isExpanded ? (
+                <button
+                  onClick={() => setExpandedSimId(null)}
+                  className="p-1 rounded hover:bg-slate-500/20"
+                  title="Đóng chế độ phóng to (Esc)"
+                >
+                  <X size={13} />
+                </button>
+              ) : (
+                !el.locked && (
+                  <button
+                    onClick={() => onDeleteElement(el.id)}
+                    className="p-1 rounded hover:bg-red-500/20 text-red-500"
+                    title="Xóa widget khỏi bảng"
+                  >
+                    <Trash2 size={12} />
+                  </button>
+                )
+              )}
+            </div>
           </div>
-          <div className="relative flex-1 w-full">
-            <iframe
-              src={el.content}
-              title={el.meta?.title || "simulation"}
-              className="w-full h-full border-0 bg-white"
-              sandbox="allow-scripts allow-same-origin"
-            />
+          <div className="relative flex-1 w-full min-h-0" onPointerDown={(e) => e.stopPropagation()}>
+            {plotSpec ? (
+              <Suspense fallback={<p className="p-3 text-sm" role="status">Đang tải đồ thị…</p>}>
+                <PlotWidget spec={plotSpec} dark={dark} />
+              </Suspense>
+            ) : nativeKey ? (
+              <div className="studio-native-host h-full">
+                <NativeWidgetRenderer
+                  key={JSON.stringify(el.meta?.simParams || {})}
+                  simKey={nativeKey}
+                  dark={dark}
+                  initialState={simStates?.[el.id] || el.meta?.simParams}
+                  externalState={simCommands?.[el.id]}
+                  onStateChange={(state) => onSimStateChange?.(el.id, { ...state, simKey: nativeKey })}
+                />
+              </div>
+            ) : (
+              <iframe
+                key={JSON.stringify(el.meta?.simParams || {})}
+                src={el.content}
+                title={el.meta?.title || "simulation"}
+                data-sim-id={el.id}
+                data-sim-key={el.meta?.simKey || ""}
+                onLoad={(event) => {
+                  const target = event.currentTarget.contentWindow;
+                  target?.postMessage({ type: "wb_sim_theme", theme: dark ? "dark" : "light" }, location.origin);
+                  const command = simCommands?.[el.id];
+                  const { _target, _issuedAt, ...latest } = command || {};
+                  const params = { ...el.meta?.simParams, ...latest };
+                  if (Object.keys(params).length) {
+                    target?.postMessage(
+                      { type: "wb_sim_action", target: _target || el.meta?.simKey, params }, location.origin
+                    );
+                  }
+                }}
+                className={`w-full h-full border-0 ${dark ? "bg-slate-950" : "bg-white"}`}
+                sandbox="allow-scripts allow-same-origin"
+              />
+            )}
             {shieldActive && <div className="absolute inset-0 z-10 bg-transparent" />}
           </div>
+          {!isExpanded && !el.locked && (
+            <div
+              onPointerDown={(e) => startElementResize(e, el, 320, 220)}
+              title="Kéo để đổi kích thước mô phỏng"
+              className="absolute right-0 bottom-0 w-4 h-4 cursor-nwse-resize z-20 flex items-end justify-end p-0.5 text-slate-400 hover:text-blue-500"
+            >
+              <svg width="10" height="10" viewBox="0 0 10 10">
+                <path d="M9 1L1 9M9 5L5 9" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+              </svg>
+            </div>
+          )}
         </div>
       );
+      if (isExpanded) {
+        return createPortal(
+          <div
+            className="fixed inset-0 z-[100] bg-black/45 backdrop-blur-[2px] flex items-center justify-center p-5"
+            onClick={() => setExpandedSimId(null)}
+          >
+            {card}
+          </div>,
+          document.body
+        );
+      }
+      return card;
     }
 
     return null;
@@ -824,12 +1179,14 @@ export const WhiteboardCanvas: React.FC<WhiteboardCanvasProps> = ({
   return (
     <div
       ref={canvasRef}
+      data-board-canvas
       className="relative flex-1 overflow-hidden touch-none"
       style={{ ...bgStyle, cursor }}
       onPointerDown={handlePointerDown}
       onPointerMove={handlePointerMove}
       onPointerUp={handlePointerUp}
       onPointerCancel={handlePointerUp}
+      onContextMenu={(e) => e.preventDefault()}
       onDragOver={(e) => e.preventDefault()}
       onDrop={(e) => {
         e.preventDefault();
@@ -838,6 +1195,7 @@ export const WhiteboardCanvas: React.FC<WhiteboardCanvasProps> = ({
     >
       {/* World transform layer */}
       <div
+        ref={worldRef}
         className="absolute inset-0 origin-top-left pointer-events-none"
         style={{ transform: `translate(${viewport.x}px, ${viewport.y}px) scale(${viewport.zoom})` }}
       >
@@ -918,7 +1276,7 @@ export const WhiteboardCanvas: React.FC<WhiteboardCanvasProps> = ({
             />
           )}
 
-          {selectionBox && (
+          {selectionBox && (selectedIds.length !== 1 || tool === "question_pen" || tool === "lasso") && (
             <rect
               x={selectionBox.x}
               y={selectionBox.y}
@@ -974,15 +1332,26 @@ export const WhiteboardCanvas: React.FC<WhiteboardCanvasProps> = ({
 
         {teacherPointer && teacherPointer.visible && (
           <div
-            className="absolute pointer-events-none flex items-center gap-1 transition-all duration-300"
+            className="absolute pointer-events-none flex items-start gap-1 ai-cursor-glide"
             style={{ left: teacherPointer.x, top: teacherPointer.y, zIndex: 9999 }}
           >
-            <div
-              className="w-3.5 h-3.5 rounded-full border-2 border-white shadow"
-              style={{ backgroundColor: teacherPointer.color || "#2563eb" }}
-            />
+            <div className="relative flex items-center justify-center">
+              <span
+                className="absolute -inset-1.5 rounded-full ai-cursor-pulse"
+                style={{ backgroundColor: teacherPointer.color || "#2563eb" }}
+              />
+              <svg width="20" height="20" viewBox="0 0 24 24" className="relative drop-shadow-md">
+                <path
+                  d="M4 3L20 10.5L13 13L10.5 20L4 3Z"
+                  fill={teacherPointer.color || "#2563eb"}
+                  stroke="#ffffff"
+                  strokeWidth="1.8"
+                  strokeLinejoin="round"
+                />
+              </svg>
+            </div>
             <span
-              className="px-1.5 py-0.5 rounded text-[10px] font-bold text-white shadow"
+              className="mt-2 px-2 py-0.5 rounded-full text-[11px] font-semibold text-white shadow-md whitespace-nowrap"
               style={{ backgroundColor: teacherPointer.color || "#2563eb" }}
             >
               {teacherPointer.label || "AI"}
@@ -993,9 +1362,8 @@ export const WhiteboardCanvas: React.FC<WhiteboardCanvasProps> = ({
 
       {/* Bottom-left Zoom & Fit controls */}
       <div
-        className={`absolute bottom-3 left-3 flex items-center gap-1 rounded-lg border px-1.5 py-1 shadow-sm z-20 ${
-          dark ? "bg-slate-900/90 border-slate-700 text-slate-200" : "bg-white/95 border-slate-200 text-slate-700"
-        }`}
+        data-board-controls
+        className="studio-zoom absolute bottom-3 left-3 flex items-center gap-1 rounded-lg px-1.5 py-1 z-20"
         onPointerDown={(e) => e.stopPropagation()}
       >
         <button
