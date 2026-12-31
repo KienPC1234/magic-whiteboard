@@ -11,12 +11,14 @@ import httpx
 import pytest
 
 from whiteboard import openai_agent
+from whiteboard.agent.budget import ExecutionBudget
 from whiteboard.agent.context_builder import (
     build_context_block,
     compute_board_revision,
     detect_board_revision_change,
     summarize_board_state,
 )
+from whiteboard.agent.provider import stream_turn
 from whiteboard.agent.streaming import (
     DeltaFlusher,
     SSEStreamAccumulator,
@@ -30,6 +32,7 @@ from whiteboard.agent.student_interaction import (
 )
 from whiteboard.db import WhiteboardDB
 from whiteboard.models import ElementCreate
+from whiteboard.pedagogy.intent import TeachingIntent
 
 
 def test_turn_separator_handles_boundaries_without_doubling_newlines() -> None:
@@ -83,11 +86,101 @@ def test_delta_flusher_coalesces_tokens() -> None:
     assert flusher.drain() == ""
 
 
+def test_compact_chat_events_keep_periodic_reconnect_snapshots() -> None:
+    flusher = DeltaFlusher()
+    content = ""
+    events = []
+    for index in range(10):
+        delta = f"Đoạn {index}. "
+        content += delta
+        events.append(flusher.event_fields(delta, content, compact=True))
+    assert [event["sequence"] for event in events if "content" in event] == [1, 9]
+    assert events[8]["content"] + events[9]["delta"] == content
+    assert flusher.event_fields("", content, compact=False)["content"] == content
+
+
 def _make_sse_response(chunks: list[dict[str, Any]]) -> httpx.Response:
     lines = [f"data: {json.dumps(chunk, ensure_ascii=False)}\n\n" for chunk in chunks]
     lines.append("data: [DONE]\n\n")
     return httpx.Response(200, text="".join(lines))
 
+
+@pytest.mark.parametrize("events_text", [
+    'data: {"error":{"message":"mock_failure"}}\n\ndata: [DONE]\n\n',
+    'data: {"choices":[],"usage":{"prompt_tokens":3}}\n\ndata: [DONE]\n\n',
+    "data: [DONE]\n\n",
+    "data: {not-json\n\ndata: [DONE]\n\n",
+    'data: {"choices":[{"delta":{"content":"Dở dang"},"finish_reason":"content_filter"}]}\n\n',
+    'data: {"choices":[{"delta":{},"finish_reason":"unsupported"}]}\n\n',
+    'data: {"choices":[{"delta":{"content":"Dở dang"}}]}\n\n',
+])
+def test_invalid_provider_stream_is_saved_as_error(tmp_path, monkeypatch, events_text):
+    db = WhiteboardDB(tmp_path / "provider.db")
+    session = db.ensure_default_session()
+    events = []
+    calls = 0
+
+    async def broadcast(event):
+        events.append(event)
+
+    def mock(_):
+        nonlocal calls
+        calls += 1
+        return httpx.Response(200, text=events_text)
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(mock))
+    monkeypatch.setattr(openai_agent.httpx, "AsyncClient", lambda **_: client)
+    monkeypatch.setattr(openai_agent, "load_llm_config", lambda: {"apiKey": "mock"})
+    monkeypatch.setattr(openai_agent, "resolve_api_key", lambda _: "mock")
+
+    async def run():
+        agent = openai_agent.OpenAICompatAgentSession(session.id, db, broadcast)
+        await agent.enqueue_message("Xin chào", context={"pageId": session.activePageId})
+        await agent._runner
+
+    asyncio.run(run())
+    assert calls == 1
+    assert db.list_chat_messages(session.id)[-1]["status"] == "error"
+    assert any(event["type"] == "chat_error" for event in events)
+    assert not any(event["type"] == "chat_done" for event in events)
+
+
+@pytest.mark.parametrize("failure", [429, 500, "timeout"])
+def test_provider_retries_without_replaying_text(failure):
+    requests = 0
+    tokens = []
+    metrics = {"llmRequests": 0}
+    budget = ExecutionBudget(1, retry_limit=1)
+
+    def mock(request):
+        nonlocal requests
+        requests += 1
+        if requests == 1:
+            if failure == "timeout":
+                raise httpx.ReadTimeout("fixture", request=request)
+            return httpx.Response(failure)
+        return _make_sse_response([
+            {"choices": [{"delta": {"content": "Chào bạn."}}]},
+            {"choices": [], "usage": {"prompt_tokens": 4, "completion_tokens": 3}},
+        ])
+
+    async def token(value):
+        tokens.append(value)
+
+    async def status(_):
+        pass
+
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(mock)) as client:
+            return await stream_turn(client, "http://localhost/v1/chat/completions", {}, {},
+                                     tools_allowed=False, budget=budget, metrics=metrics,
+                                     on_token=token, on_status=status)
+
+    result = asyncio.run(run())
+    assert result.content_text == "Chào bạn."
+    assert tokens == ["Chào bạn."]
+    assert metrics == {"llmRequests": 2, "inputTokens": 4, "outputTokens": 3}
+    assert budget.retries == 1
 
 def test_streaming_inserts_separator_between_tool_rounds_not_within_tokens(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -222,3 +315,17 @@ def test_student_resume_payload_keeps_visible_prompt_clean() -> None:
     assert skip_visible == "Mình xin bỏ qua câu hỏi này."
     assert skip_ctx["promptAction"] == "skip"
     assert "The learner skipped the question" in "\n".join(format_resume_context_lines(skip_ctx))
+
+
+def test_context_uses_relevant_learning_evidence_for_practice_only(tmp_path):
+    db = WhiteboardDB(tmp_path / "learner.sqlite")
+    session = db.create_session("Đại số", subject="Toán học")
+    db.save_learner_profile(preferred_style="Ưu tiên sơ đồ ngắn")
+    db.upsert_topic_mastery(subject="Toán học", topic="Phân số", level=2, evidence="Cộng tử khi mẫu khác nhau")
+    db.upsert_topic_mastery(subject="Vật lý", topic="Gia tốc", level=3, evidence="Giải bài chuyển động")
+    context = {"pageId": session.activePageId, "subject": "Toán học"}
+    practice = build_context_block(db, session.id, "Cho mình bài tập phân số.", context, intent=TeachingIntent.PRACTICE)
+    assert "Ưu tiên sơ đồ ngắn" in practice and "Cộng tử khi mẫu khác nhau" in practice
+    assert "Giải bài chuyển động" not in practice
+    quick = build_context_block(db, session.id, "Phân số là gì?", context, intent=TeachingIntent.QUICK_EXPLANATION)
+    assert "Cộng tử khi mẫu khác nhau" not in quick

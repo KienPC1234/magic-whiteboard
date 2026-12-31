@@ -6,6 +6,23 @@ from typing import Any
 
 VALID_RESUME_ACTIONS = ("skip", "answer", "board_submit")
 
+_CHECKPOINT_FIELDS = (
+    "lectureId", "currentStepId", "lessonWorkspace", "hintLevel", "resumeMode",
+    "withholdFinalAnswer", "originalGoal", "subject", "educationalLevel", "remainingRequirements",
+    "documentId", "taskEvidence",
+)
+
+
+def teaching_checkpoint(context: dict[str, Any], focus_ids: list[str]) -> dict[str, Any]:
+    """Store references and teaching policy without provider messages or images."""
+    return {
+        "version": 1,
+        **{key: context[key] for key in _CHECKPOINT_FIELDS if key in context},
+        "selectedIds": [value[:128] for value in focus_ids[:12]],
+        "documentScope": context.get("documentScope"),
+        "boardRevision": context.get("boardRevision"),
+    }
+
 
 def normalize_prompt_action(action: str | None) -> str:
     return str(action or "answer").strip().lower()
@@ -18,6 +35,10 @@ def format_resume_context_lines(context: dict[str, Any]) -> list[str]:
     lines = ["[RESUME AFTER PAUSE]"]
     if context.get("originalQuestion"):
         lines.append(f"- Previous question: {context['originalQuestion']}")
+    if context.get("originalGoal"):
+        lines.append(f"- Original learning goal: {context['originalGoal']}")
+    if context.get("remainingRequirements"):
+        lines.append(f"- Unfinished deliverables: {', '.join(context['remainingRequirements'])}")
     p_action = str(context.get("promptAction") or "answer")
     if p_action == "skip":
         lines.append("- The learner skipped the question. Briefly offer a hint or the next step and continue.")
@@ -37,9 +58,19 @@ def build_student_resume_payload(
     """Build ``(visible_student_prompt, continuation_context)`` for prompt resumption."""
     norm_action = normalize_prompt_action(action)
     clean_response = str(response or "").strip()
+    saved = (resolved_prompt.get("context") or {}).get("checkpoint") or {}
+    checkpoint = {key: saved[key] for key in (*_CHECKPOINT_FIELDS, "documentScope") if saved.get(key) is not None}
+    live = context or {}
+    same_page = live.get("pageId") in (None, resolved_prompt["pageId"])
+    live_scope = {
+        key: live[key] for key in ("selectedIds", "selectionBox", "viewport", "activeSimStates", "boardRevision")
+        if same_page and key in live
+    }
     cont_ctx: dict[str, Any] = {
-        **(context or {}),
-        "pageId": (context or {}).get("pageId") or resolved_prompt["pageId"],
+        "selectedIds": saved.get("selectedIds") or resolved_prompt.get("focusElementIds") or [],
+        **live_scope,
+        **checkpoint,
+        "pageId": resolved_prompt["pageId"],
         "resumedFromPromptId": resolved_prompt["id"],
         "promptAction": norm_action,
         "originalQuestion": str(resolved_prompt.get("question") or ""),

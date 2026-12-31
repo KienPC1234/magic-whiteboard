@@ -71,15 +71,15 @@ class LearningRepoMixin:
             conn.commit()
         return self.get_learner_profile()
 
-    def list_topic_mastery(self, subject: str | None = None) -> list[dict[str, Any]]:
+    def list_topic_mastery(self, subject: str | None = None, *, limit: int = -1) -> list[dict[str, Any]]:
         with self._lock, self._connect() as conn:
             if subject:
                 rows = conn.execute(
-                    "SELECT * FROM topic_mastery WHERE subject = ? ORDER BY updated_at DESC",
-                    (subject,),
+                    "SELECT * FROM topic_mastery WHERE subject = ? ORDER BY updated_at DESC LIMIT ?",
+                    (subject, limit),
                 ).fetchall()
             else:
-                rows = conn.execute("SELECT * FROM topic_mastery ORDER BY subject ASC, updated_at DESC").fetchall()
+                rows = conn.execute("SELECT * FROM topic_mastery ORDER BY subject ASC, updated_at DESC LIMIT ?", (limit,)).fetchall()
             return [
                 {
                     "id": r["id"],
@@ -263,16 +263,16 @@ class LearningRepoMixin:
             "updatedAt": r["updated_at"],
         }
 
-    def list_review_items(self, due_only: bool = False) -> list[dict[str, Any]]:
+    def list_review_items(self, due_only: bool = False, *, limit: int = -1) -> list[dict[str, Any]]:
         today = utc_now_iso()[:10]
         with self._lock, self._connect() as conn:
             if due_only:
                 rows = conn.execute(
-                    "SELECT * FROM review_items WHERE due_date <= ? ORDER BY due_date ASC",
-                    (today,),
+                    "SELECT * FROM review_items WHERE due_date <= ? ORDER BY due_date ASC LIMIT ?",
+                    (today, limit),
                 ).fetchall()
             else:
-                rows = conn.execute("SELECT * FROM review_items ORDER BY due_date ASC").fetchall()
+                rows = conn.execute("SELECT * FROM review_items ORDER BY due_date ASC LIMIT ?", (limit,)).fetchall()
             return [self._row_to_review(r) for r in rows]
 
     def upsert_review_item(

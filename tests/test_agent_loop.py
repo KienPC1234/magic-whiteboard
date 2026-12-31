@@ -4,11 +4,72 @@ import asyncio
 import json
 
 import httpx
+import pytest
 
 from whiteboard import openai_agent
 from whiteboard.agent_policy import available_tools, initial_tool_groups
 from whiteboard.db import WhiteboardDB
 from whiteboard.models import BBox, ElementCreate
+from whiteboard.pedagogy.intent import TeachingIntent, infer_teaching_intent
+
+
+@pytest.mark.parametrize(("prompt", "state", "intent", "groups"), [
+    ("Xin chào.", {}, TeachingIntent.QUICK_EXPLANATION, set()),
+    ("Đạo hàm là gì?", {}, TeachingIntent.QUICK_EXPLANATION, set()),
+    ("Dạy mình đạo hàm từ đầu, có đồ thị, ví dụ và bài tập.", {},
+     TeachingIntent.NEW_TOPIC, {"board", "lecture", "simulation", "study"}),
+    ("Vẽ y=x².", {}, TeachingIntent.VISUALIZE, {"board", "simulation"}),
+    ("Thêm đường tiếp tuyến tại x=2 vào hình vừa rồi.", {}, TeachingIntent.EDIT_BOARD, {"board", "simulation"}),
+    ("Tăng gấp đôi.", {"activeSimStates": {"el_test": {"simKey": "matter-scene"}}},
+     TeachingIntent.EDIT_BOARD, {"board", "simulation"}),
+    ("Mình chưa hiểu chỗ này.", {"lectureId": "lesson"}, TeachingIntent.CONCEPT_DEEP_DIVE, {"lecture"}),
+    ("Cho mình gợi ý thôi, đừng giải hết.", {}, TeachingIntent.CONCEPT_DEEP_DIVE, {"lecture"}),
+    ("2x.", {"resumedFromPromptId": "prompt"}, TeachingIntent.CONTINUE_LESSON, {"board", "lecture", "study", "compute"}),
+])
+def test_contextual_tutoring_routes(prompt, state, intent, groups):
+    assert infer_teaching_intent(prompt, state) == intent
+    assert groups <= initial_tool_groups(prompt, state, intent)
+
+
+def test_visual_goal_remains_partial_with_reusable_checkpoint(tmp_path, monkeypatch):
+    db = WhiteboardDB(tmp_path / "goals.sqlite")
+    session = db.ensure_default_session()
+    page_id = session.activePageId
+    request_payloads = []
+
+    async def broadcast(_):
+        pass
+
+    def stream(request):
+        request_payloads.append(json.loads(request.content))
+        if len(request_payloads) == 1:
+            choice = {"delta": {"tool_calls": [{"index": 0, "id": "create", "function": {
+                "name": "add_simulation", "arguments": '{"simKey":"function-plot"}',
+            }}]}, "finish_reason": "tool_calls"}
+        else:
+            choice = {"delta": {"content": "Mình đã lưu đồ thị."}, "finish_reason": "stop"}
+        return httpx.Response(200, text=f"data: {json.dumps({'choices': [choice]})}\n\ndata: [DONE]\n\n")
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(stream))
+    monkeypatch.setattr(openai_agent.httpx, "AsyncClient", lambda **_: client)
+    monkeypatch.setattr(openai_agent, "load_llm_config", lambda: {"apiKey": "mock"})
+    monkeypatch.setattr(openai_agent, "resolve_api_key", lambda _: "mock")
+
+    async def run():
+        agent = openai_agent.OpenAICompatAgentSession(session.id, db, broadcast)
+        await agent.enqueue_message("Vẽ đồ thị y=x².", context={"pageId": page_id})
+        await agent._runner
+
+    asyncio.run(run())
+    assert len(request_payloads) == 2
+    element, = db.get_elements(page_id)
+    message = db.list_chat_messages(session.id)[-1]
+    assert message["status"] == "partial"
+    followup = db.add_chat_message(session.id, "user", "Tiếp tục", request_id="next")
+    restored = WhiteboardDB(db.db_path).get_partial_checkpoint(session.id, page_id, followup["id"])
+    assert restored["originalGoal"] == "Vẽ đồ thị y=x²."
+    evidence, = restored["taskEvidence"].values()
+    assert evidence["persistedElements"] == [element.id]
 
 
 def test_adaptive_tools_expand_and_repeated_write_executes(tmp_path, monkeypatch):

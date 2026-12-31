@@ -151,6 +151,11 @@ def build_classroom_router(ctx: AppContext) -> APIRouter:
                 raise HTTPException(404, "Trang không thuộc bài học này.")
 
             context = {**payload.context, "pageId": pid}
+            for key in (
+                "taskEvidence", "taskCheckpoint", "originalGoal", "resumeMode", "documentScope",
+                "remainingRequirements", "withholdFinalAnswer", "resumedFromPromptId", "promptAction", "originalQuestion",
+            ):
+                context.pop(key, None)
             context["originalBoardTitle"] = sess.title if context.get("lessonWorkspace") and context.get("automaticTitle") is True else None
             context["folderPath"] = db.get_folder_path(sess.folderId) if context.get("lessonWorkspace") else []
             context.pop("lessonFolders", None)

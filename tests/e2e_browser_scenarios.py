@@ -650,8 +650,12 @@ def run_scenarios() -> dict[str, Any]:
                         check("E", "png_uploaded_and_rendered", has_png_el, f"elements={len(e_els_after_png)}")
 
                         # Upload PDF via real UI file input (creates dedicated pdf_page & activates it)
-                        file_input.set_input_files(str(pdf_path))
-                        page.wait_for_timeout(1200)
+                        with page.expect_response(lambda response: "/api/documents/import?" in response.url, timeout=20_000) as upload:
+                            file_input.set_input_files(str(pdf_path))
+                        imported = upload.value
+                        assert imported.ok, imported.text()
+                        imported_page = imported.json()["pages"][0]["id"]
+                        page.locator(f'[data-board-ready="{imported_page}"]').wait_for(timeout=15_000)
 
                         e_state = http_json("GET", f"{base_url}/api/state?session_id={e_sid}")
                         e_active_pid = e_state["activePageId"]

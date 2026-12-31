@@ -667,6 +667,8 @@ def test_provider_failure_after_resume_lands_in_error_without_resurrecting_promp
             {"id": "c1", "name": "ask_student", "arguments": {"question": "Câu hỏi trước lỗi"}}
         ]),
         (500, b'{"error":"internal server failure"}'),
+        (500, b'{"error":"internal server failure"}'),
+        (500, b'{"error":"internal server failure"}'),
     ]
     _patch_llm(monkeypatch, responses)
 
@@ -689,6 +691,37 @@ def test_provider_failure_after_resume_lands_in_error_without_resurrecting_promp
     assert saved_prompt is not None
     assert saved_prompt["status"] == "answered"
     assert any(ev.get("type") == "chat_error" for ev in events)
+
+
+def test_restart_recovers_only_unstarted_durable_continuation(tmp_path, monkeypatch):
+    path, db, session_id, page_id, events, _ = _setup_session(tmp_path, "durable_reply")
+    prompt = db.create_pending_prompt(
+        session_id=session_id, page_id=page_id, request_id="original", run_id="run_original",
+        question="Tính đạo hàm của x²?", hint="", focus_element_ids=[],
+        context={"checkpoint": {"version": 1, "originalGoal": "Ôn đạo hàm", "hintLevel": 2}},
+    )
+    row = {"id": "msg_reply", "requestId": "reply", "content": "2x", "context": {
+        "pageId": page_id, "resumedFromPromptId": prompt["id"], "originalGoal": "Ôn đạo hàm", "hintLevel": 2,
+    }}
+    assert db.resolve_pending_prompt(prompt["id"], "answered", "2x", session_id=session_id, continuation=row)
+    assert db.resolve_pending_prompt(prompt["id"], "answered", "2x", session_id=session_id, continuation=row) is None
+    captured = []
+    _patch_llm(monkeypatch, [_text_sse("Đúng, đạo hàm là 2x.")], captured)
+
+    async def broadcast(event):
+        events.append(event)
+
+    async def run():
+        restored_db = WhiteboardDB(path)
+        restored = openai_agent.OpenAICompatAgentSession(session_id, restored_db, broadcast)
+        assert await restored.ensure_started()
+        await restored._runner
+        assert len(captured) == 1
+        assert len([row for row in restored_db.list_chat_messages(session_id) if row["requestId"] == "reply"]) == 2
+        restarted = openai_agent.OpenAICompatAgentSession(session_id, WhiteboardDB(path), broadcast)
+        assert not restarted.queue
+
+    asyncio.run(run())
 
 
 def test_repeated_read_dedup_vs_legitimate_repeated_writes(

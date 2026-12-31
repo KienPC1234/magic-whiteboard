@@ -35,6 +35,9 @@ npm --prefix web run typecheck
 npm --prefix web run build
 uv run playwright install chromium
 uv run python tests/e2e_refactor_flows.py
+uv run python tests/e2e_render_readiness.py
+uv run python tests/e2e_pdf_lesson.py
+uv run python tests/e2e_board_widgets.py
 ```
 
 Pytest collects `tests/` and redirects default database, uploads, configuration and memory into temporary directories. The browser regression script needs a built frontend and runs a temporary localhost server. The smoke and scenario scripts in `tests/` use mocked providers. Their default screenshot locations live under `outputs/`.
@@ -45,6 +48,7 @@ Pytest collects `tests/` and redirects default database, uploads, configuration 
 uv run python scripts/benchmark_board_navigation.py
 uv run python scripts/benchmark_board_navigation.py --dist C:/path/to/another/build
 uv run python scripts/benchmark_whiteboard.py
+uv run python scripts/benchmark_tutor_runtime.py --repeat 5
 ```
 
 The browser benchmark uses standard Chromium at 1440×900, alternate page switches after two warm-up samples, and synthetic classroom status updates. It counts the initial JavaScript entry and module preloads and reports compressed and uncompressed byte sizes. The status sample uses the React DevTools commit hook to observe whether the canvas performed React work. It measures React commits rather than frame rendering time. Use the same dependencies, hardware and browser settings to compare consecutive runs.

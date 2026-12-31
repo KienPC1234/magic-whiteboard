@@ -773,7 +773,17 @@ export default function App() {
           break;
         case "chat_delta":
           setChatMessages((prev) =>
-            prev.map((m) => (m.id === msg.messageId ? { ...m, content: msg.content, status: "streaming" } : m))
+            prev.map((m) => {
+              if (m.id !== msg.messageId || m.status !== "streaming") return m;
+              const previous = m.streamSequence ?? 0;
+              const sequence = typeof msg.sequence === "number" ? msg.sequence : previous + 1;
+              if (sequence <= previous) return m;
+              if (typeof msg.content === "string") {
+                return { ...m, content: msg.content, streamSequence: sequence };
+              }
+              if (sequence !== previous + 1 || typeof msg.delta !== "string") return m;
+              return { ...m, content: m.content + msg.delta, streamSequence: sequence };
+            })
           );
           break;
         case "chat_done": {
@@ -1269,7 +1279,11 @@ export default function App() {
     const selectedSim = elements.some((element) => element.type === "simulation" && selectedIds.includes(element.id));
     const liveSimStates = Object.fromEntries(elements
       .filter((element) => !element.hidden && simStates[element.id] && (!selectedSim || selectedIds.includes(element.id)))
-      .map((element) => [element.id, simStates[element.id]]));
+      .slice(0, 8)
+      .map((element) => [element.id, Object.fromEntries(Object.entries(simStates[element.id])
+        .filter(([key, value]) => !key.startsWith("_") && ["string", "number", "boolean"].includes(typeof value))
+        .slice(0, 20)
+        .map(([key, value]) => [key, typeof value === "string" ? value.slice(0, 120) : value]))]));
     const typeLabel = (t: string) =>
       t === "formula" ? "Công thức"
       : t === "sticky" ? "Ghi chú"
@@ -1296,6 +1310,7 @@ export default function App() {
         context: {
           pageId: activePageId,
           clientId,
+          chatDeltaVersion: 1,
           selectedIds,
           selectionBox: contextBox,
           ...(attachedElements.length ? { attachedElements } : {}),

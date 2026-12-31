@@ -1779,6 +1779,7 @@ class WhiteboardDB(LectureRepoMixin, LearningRepoMixin):
         status: str | None = None,
         duration_seconds: float | None = None,
         error: str | None = None,
+        context: dict[str, Any] | None = None,
     ) -> dict[str, Any] | None:
         now = utc_now_iso()
         with self._lock, self._connect() as conn:
@@ -1787,7 +1788,7 @@ class WhiteboardDB(LectureRepoMixin, LearningRepoMixin):
                 return None
             conn.execute(
                 """
-                UPDATE chat_messages SET content=?, status=?, duration_seconds=?, error=?, updated_at=?
+                UPDATE chat_messages SET content=?, status=?, duration_seconds=?, error=?, context_json=?, updated_at=?
                 WHERE id=?
                 """,
                 (
@@ -1795,6 +1796,7 @@ class WhiteboardDB(LectureRepoMixin, LearningRepoMixin):
                     status if status is not None else cur["status"],
                     duration_seconds if duration_seconds is not None else cur["duration_seconds"],
                     error if error is not None else cur["error"],
+                    json.dumps(context, ensure_ascii=False) if context is not None else cur["context_json"],
                     now,
                     msg_id,
                 ),
@@ -1802,6 +1804,31 @@ class WhiteboardDB(LectureRepoMixin, LearningRepoMixin):
             conn.commit()
             r = conn.execute("SELECT * FROM chat_messages WHERE id = ?", (msg_id,)).fetchone()
             return self._row_to_chat(r)
+
+    def get_partial_checkpoint(self, session_id: str, page_id: str | None, user_message_id: str) -> dict[str, Any]:
+        with self._lock, self._connect() as conn:
+            row = conn.execute(
+                """
+                SELECT a.status, a.context_json
+                FROM chat_messages AS u JOIN chat_messages AS a
+                  ON a.session_id = u.session_id AND a.request_id = u.request_id
+                WHERE u.session_id = ? AND u.role = 'user' AND a.role = 'assistant'
+                  AND u.rowid < (SELECT rowid FROM chat_messages WHERE id = ?)
+                  AND json_extract(a.context_json, '$.pageId') IS ?
+                ORDER BY u.rowid DESC, a.rowid DESC LIMIT 1
+                """,
+                (session_id, user_message_id, page_id),
+            ).fetchone()
+        if row and row["status"] == "partial":
+            return json.loads(row["context_json"]).get("taskCheckpoint") or {}
+        return {}
+
+    def get_chat_message(self, session_id: str, message_id: str) -> dict[str, Any] | None:
+        with self._lock, self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM chat_messages WHERE session_id = ? AND id = ?", (session_id, message_id),
+            ).fetchone()
+        return self._row_to_chat(row) if row else None
 
     def clear_chat_messages(self, session_id: str) -> int:
         with self._lock, self._connect() as conn:
@@ -1916,6 +1943,7 @@ class WhiteboardDB(LectureRepoMixin, LearningRepoMixin):
         student_response: str | None = None,
         *,
         session_id: str | None = None,
+        continuation: dict[str, Any] | None = None,
     ) -> dict[str, Any] | None:
         now = utc_now_iso()
         with self._lock, self._connect() as conn:
@@ -1939,9 +1967,37 @@ class WhiteboardDB(LectureRepoMixin, LearningRepoMixin):
                 )
             if cur.rowcount == 0:
                 return None
+            if continuation is not None:
+                conn.execute(
+                    """
+                    INSERT INTO chat_messages (
+                        id, session_id, request_id, role, content, status, context_json, attachments_json, created_at, updated_at
+                    ) VALUES (?, ?, ?, 'user', ?, 'completed', ?, '[]', ?, ?)
+                    """,
+                    (continuation["id"], session_id, continuation["requestId"], continuation["content"],
+                     json.dumps(continuation["context"], ensure_ascii=False), now, now),
+                )
             conn.commit()
             row = conn.execute("SELECT * FROM pending_prompts WHERE id = ?", (prompt_id,)).fetchone()
             return self._row_to_pending_prompt(row) if row else None
+
+    def unstarted_prompt_continuations(self, session_id: str, limit: int) -> list[dict[str, Any]]:
+        with self._lock, self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT u.* FROM chat_messages AS u JOIN pending_prompts AS p
+                  ON p.session_id = u.session_id AND p.id = json_extract(u.context_json, '$.resumedFromPromptId')
+                WHERE u.session_id = ? AND u.role = 'user' AND u.status = 'completed'
+                  AND p.status IN ('answered', 'skipped')
+                  AND NOT EXISTS (
+                      SELECT 1 FROM chat_messages AS a WHERE a.session_id = u.session_id
+                        AND a.request_id = u.request_id AND a.role = 'assistant'
+                  )
+                ORDER BY u.rowid LIMIT ?
+                """,
+                (session_id, limit),
+            ).fetchall()
+        return [self._row_to_chat(row) for row in rows]
 
     def delete_session(self, session_id: str) -> bool:
         with self._lock, self._connect() as conn:

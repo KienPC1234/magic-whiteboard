@@ -3,13 +3,22 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import math
 from typing import TYPE_CHECKING, Any
 
+from whiteboard.agent.render_wait import broadcast_board_render_events
 from whiteboard.db import UPLOADS_DIR
 from whiteboard.figure_renderer import render_python_figure
-from whiteboard.models import BBox, ElementCreate, ElementPatch, ElementStyle, new_id
+from whiteboard.models import (
+    BBox,
+    BoardElement,
+    ElementCreate,
+    ElementStyle,
+    new_id,
+)
 from whiteboard.registry import find_simulation_entry, load_simulation_registry
+from whiteboard.simulation_params import merge_simulation_params
 
 if TYPE_CHECKING:
     from .executor import ToolCall
@@ -118,8 +127,10 @@ async def add_simulation(call: ToolCall) -> dict[str, Any]:
     widget_key = str(entry.get("widgetKey") or entry.get("id") or sim_key)
     title = str(args.get("title") or entry.get("title") or sim_key)
     default_params = entry.get("defaultParams") if isinstance(entry.get("defaultParams"), dict) else {}
-    override_params = args.get("params") if isinstance(args.get("params"), dict) else {}
-    sim_params = {**default_params, **override_params}
+    try:
+        sim_params = merge_simulation_params(entry, default_params, args.get("params", {}))
+    except ValueError as error:
+        return {"ok": False, "error": str(error)}
     content_url = f"native://{widget_key}" if renderer == "native" else str(entry.get("url") or f"native://{widget_key}")
     existing = agent.db.get_elements(pid)
     px, py = agent._place_board_block(existing, 700, 440, context)
@@ -152,18 +163,51 @@ async def add_simulation(call: ToolCall) -> dict[str, Any]:
     return {"ok": True, "elementId": saved.id, "simKey": entry.get("id"), "renderer": renderer, **ack}
 
 
+def _simulation_element(call: ToolCall) -> BoardElement | None:
+    element = call.agent.db.get_element(call.args.get("elementId", ""))
+    if (element and element.sessionId == call.session.id and element.pageId == call.page_id
+            and element.type == "simulation" and not element.hidden):
+        return element
+    return None
+
+
+async def get_simulation_state(call: ToolCall) -> dict[str, Any]:
+    element = _simulation_element(call)
+    if element is None:
+        return {"ok": False, "errorCode": "MISSING_ELEMENT", "error": "Không thấy mô phỏng trên trang đang mở."}
+    params: dict[str, Any] = {}
+    omitted = []
+    remaining = 6500
+    for key, value in (element.meta.get("simParams") or {}).items():
+        size = len(json.dumps({key: value}, ensure_ascii=False))
+        if size > remaining:
+            omitted.append(key)
+        else:
+            params[key] = value
+            remaining -= size
+    live = (call.turn.get("activeSimStates") or {}).get(element.id) or {}
+    controls = {
+        key[:50]: value[:120] if isinstance(value, str) else value for key, value in list(live.items())[:20]
+        if not key.startswith("_") and type(value) in (str, bool, int, float)
+    }
+    return {
+        "ok": True, "elementId": element.id, "revision": element.revision,
+        "simKey": element.meta.get("simKey"), "params": params, "omittedParams": omitted,
+        "clientReportedControls": controls, "locked": element.locked,
+    }
+
+
 async def set_simulation_params(call: ToolCall) -> dict[str, Any]:
     agent = call.agent
     args = call.args
     context = call.turn
-    name = call.name
-    sess = call.session
-    pid = call.page_id
     element_id = str(args.get("elementId") or "")
-    element = agent.db.get_element(element_id)
-    if (not element or element.sessionId != sess.id or element.pageId != pid
-            or element.type != "simulation" or element.hidden or element.locked):
+    element = _simulation_element(call)
+    if not element or element.locked:
         return {"ok": False, "error": "Không thấy mô phỏng này trên trang đang mở."}
+    if (expected := args.get("expectedRevision")) is not None and expected != element.revision:
+        return {"ok": False, "errorCode": "STALE_REVISION", "revision": element.revision,
+                "error": "Mô phỏng vừa thay đổi. Hãy đọc lại trạng thái trước khi sửa."}
     sim_key = str(element.meta.get("simKey") or element.content.removeprefix("native://"))
     entry = find_simulation_entry(str(element.meta.get("registryId") or sim_key))
     if not entry:
@@ -171,32 +215,26 @@ async def set_simulation_params(call: ToolCall) -> dict[str, Any]:
             (candidate for candidate in load_simulation_registry()["components"] if candidate.get("url") == element.content),
             None,
         )
-    if entry and not element.meta.get("simKey"):
-        sim_key = str(entry.get("widgetKey") or entry["id"])
     if not entry:
         return {"ok": False, "error": "Mô phỏng chưa đăng ký tham số trong danh mục."}
     params = args.get("params")
     allowed = set(entry.get("parameters", ()))
-    if not isinstance(params, dict) or not params or not params.keys() <= allowed:
+    if not params:
         return {"ok": False, "error": "Tham số không hợp lệ.", "allowed": sorted(allowed)}
-    if any(
-        type(value) not in (int, float, str, bool)
-        or (isinstance(value, float) and not math.isfinite(value))
-        or (isinstance(value, str) and len(value) > 120)
-        for value in params.values()
-    ):
-        return {"ok": False, "error": "Giá trị tham số phải là số, chữ hoặc boolean."}
-    saved = agent.db.update_element(
-        element_id,
-        ElementPatch(meta={"simParams": {**(element.meta.get("simParams") or {}), **params}}),
-        author="agent",
+    try:
+        merged = merge_simulation_params(entry, element.meta.get("simParams") or {}, params)
+    except ValueError as error:
+        return {"ok": False, "error": str(error), "allowed": sorted(allowed)}
+    batch = agent.db.apply_batch_atomic(
+        agent.session_id, call.page_id, [{
+            "op": "update", "id": element_id, "expectedRevision": element.revision,
+            "patch": {"meta": {"simParams": merged}},
+        }], label="Cập nhật mô phỏng",
     )
-    await agent.broadcast({
-        "type": "simulation_action", "sessionId": sess.id, "pageId": pid,
-        "elementId": element_id, "target": sim_key, "params": params,
-    })
-    ack = await agent._broadcast_element_and_wait("element_updated", saved, tool_name=name, context=context)
-    return {"ok": True, "elementId": element_id, "params": params, **ack}
+    ack = await broadcast_board_render_events(
+        agent.hub, agent.broadcast, batch["events"], run_id=context.get("_run_id"), client_id=context.get("clientId"),
+    )
+    return {"ok": True, "elementId": element_id, "revision": batch["results"][0]["element"]["revision"], "params": params, **ack}
 
 
 async def add_python_figure(call: ToolCall) -> dict[str, Any]:
@@ -236,6 +274,7 @@ async def add_python_figure(call: ToolCall) -> dict[str, Any]:
 HANDLERS = {
     "add_plot": add_plot,
     "get_simulation_catalog": get_simulation_catalog,
+    "get_simulation_state": get_simulation_state,
     "add_simulation": add_simulation,
     "set_simulation_params": set_simulation_params,
     "add_python_figure": add_python_figure,

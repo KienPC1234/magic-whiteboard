@@ -41,6 +41,7 @@ See [Architecture and extension points](docs/architecture.md) and [Database and 
 ## Testing & Development
 
 See [Development and verification](docs/development.md) for isolated environments, browser checks and benchmarks.
+See [Classroom agent runtime](docs/agent-runtime.md) for tool outcomes, budgets and resumable teaching.
 
 ```powershell
 # Lint and backend tests

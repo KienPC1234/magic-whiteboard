@@ -5,7 +5,10 @@ from __future__ import annotations
 import asyncio
 from typing import TYPE_CHECKING, Any
 
-from whiteboard.agent.student_interaction import format_pending_prompt_event
+from whiteboard.agent.student_interaction import (
+    format_pending_prompt_event,
+    teaching_checkpoint,
+)
 from whiteboard.context import MEMORY_FILES
 from whiteboard.learning_sync import read_memory, sync_memory_markdown, write_memory
 from whiteboard.models import new_id
@@ -69,12 +72,16 @@ async def record_mastery(call: ToolCall) -> dict[str, Any]:
     agent = call.agent
     args = call.args
     sess = call.session
+    level = int(args.get("level") or 0)
+    evidence = str(args.get("evidence") or "").strip()
+    if level > 0 and not evidence:
+        return {"ok": False, "error": "Cần ghi rõ bằng chứng từ câu trả lời hoặc bài làm của người học."}
 
     item = agent.db.upsert_topic_mastery(
         subject=str(args.get("subject") or sess.subject or "Toán học"),
         topic=str(args.get("topic") or sess.title),
-        level=int(args.get("level") or 0),
-        evidence=str(args.get("evidence") or ""),
+        level=level,
+        evidence=evidence[:2000],
         last_session_id=agent.session_id,
     )
     await asyncio.to_thread(sync_memory_markdown, agent.db)
@@ -98,8 +105,7 @@ async def ask_student(call: ToolCall) -> dict[str, Any]:
     )
     prompt_id = new_id("prm")
     prompt_ctx = {
-        "messages_tail": context.get("_messages_tail") or [],
-        "tool_call_id": context.get("_tool_call_id") or "",
+        "checkpoint": teaching_checkpoint(context, focus_ids or context.get("selectedIds") or []),
         "skipped_tools": context.get("_skipped_tools") or [],
     }
     agent.db.create_pending_prompt(

@@ -10,6 +10,8 @@ To recover from a verified backup, stop every browser or desktop backend that ha
 
 Future board events record revision information and the effective element changes produced by undo and redo. Existing event rows remain available through `/api/changes`. Page replay reconstructs up to 5,000 relevant events from a consistent SQLite read. When legacy events miss the effects of an undo or redo, reconstruction differs from the saved board, or the page exceeds the event limit, the UI offers the saved board and explains the reduced history.
 
+The agent runtime stores checkpoints in the existing prompt and chat JSON columns. This update does not change the SQLite schema version. Older waiting prompts still resume using their saved question, page and focus IDs.
+
 ## Learning Markdown
 
 The five existing `memory/*.md` files retain their paths and remain editable. On the first synchronization, their existing bytes become the freeform notes. The application appends a marked, fingerprinted projection of the structured SQLite records. Later synchronizations replace the last intact projection. An externally edited projection is preserved as freeform content on the next export. AI, REST and MCP note writes use the same writer and retain the current intact projection. Whole-note replacement remains the behavior of an explicit `memory_update` or `PUT /api/memory/{filename}` call.

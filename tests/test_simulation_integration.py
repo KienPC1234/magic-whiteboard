@@ -3,6 +3,8 @@
 import asyncio
 from pathlib import Path
 
+import pytest
+
 from whiteboard.agent_manager import PersistentAgentSession
 from whiteboard.db import WhiteboardDB
 from whiteboard.openai_agent import OpenAICompatAgentSession
@@ -42,5 +44,64 @@ def test_native_presets_can_be_inserted_and_live_controls_reach_both_agents(tmp_
             assert 'el_projectile' in prompt and '"gravity": 6.4' in prompt
             assert 'el_vectors' in prompt and '"amplitude": 2.1' in prompt
             assert "_issuedAt" not in prompt
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(("key", "params", "invalid"), [
+    ("matter-scene", {
+        "bodies": [{"id": "b1", "shape": "circle", "x": 40, "y": 60, "mass": 2}],
+        "constraints": [{"bodyA": "b1", "pointB": [80, 100], "kind": "spring"}],
+    }, {"bodies": [{"shape": "circle", "x": 0, "y": False}]}),
+    ("mafs-scene", {
+        "curves": [{"fn": "x^2"}], "points": [{"x": 1, "y": 2}],
+        "vectors": [{"to": [1, 2]}], "segments": [{"from": [0, 0], "to": [1, 2]}],
+        "circles": [{"center": [1, 2], "radius": 3}], "viewBox": {"x": [-9, 9]},
+    }, {"viewBox": {"y": [9, -9]}}),
+    ("function-plot", {
+        "data": [{"fn": "x^2", "derivative": {"fn": "2*x", "x0": 2}}],
+        "xDomain": [-3, 3], "yDomain": [0, 9], "annotations": [{"x": 2, "text": "Tiếp tuyến"}],
+    }, {"data": [{"fn": "x +"}]}),
+    ("plotly-chart", {
+        "data": [{"type": "heatmap", "z": [[1, 2], [3, 4]]}], "layout": {"title": "Nhiệt độ"},
+    }, {"data": [{"type": "heatmap", "z": [[1], [3, 4]]}]}),
+])
+def test_structured_simulation_update_survives_database_reopen(tmp_path, key, params, invalid):
+    path = tmp_path / "widgets.db"
+    db = WhiteboardDB(path)
+    session = db.ensure_default_session()
+    events = []
+
+    async def broadcast(event):
+        events.append(event)
+
+    async def run():
+        agent = OpenAICompatAgentSession(session.id, db, broadcast)
+        context = {"pageId": session.activePageId}
+        rejected = await agent._execute_tool("add_simulation", {"simKey": key, "params": invalid}, context)
+        assert rejected["ok"] is False
+        created = await agent._execute_tool("add_simulation", {"simKey": key}, context)
+        element_id = created["elementId"]
+        initial = db.get_element(element_id)
+        result = await agent._execute_tool("set_simulation_params", {
+            "elementId": element_id, "expectedRevision": initial.revision, "params": params,
+        }, context)
+        assert result["ok"] and result["persisted"] and not result["rendered"]
+        rejected = await agent._execute_tool("set_simulation_params", {"elementId": element_id, "params": invalid}, context)
+        assert rejected["ok"] is False
+        stale = await agent._execute_tool("set_simulation_params", {
+            "elementId": element_id, "expectedRevision": initial.revision, "params": params,
+        }, context)
+        assert stale["errorCode"] == "STALE_REVISION"
+        saved = WhiteboardDB(path).get_element(element_id)
+        stored = saved.meta["simParams"]
+        assert saved.revision == initial.revision + 1
+        assert stored["title"] == initial.meta["simParams"]["title"]
+        for name, value in params.items():
+            if name == "viewBox":
+                assert stored[name] == {"x": [-9, 9], "y": [-4, 4]}
+            else:
+                assert stored[name] == value
+        assert [event["type"] for event in events].count("element_updated") == 1
 
     asyncio.run(run())
