@@ -333,13 +333,15 @@ def check_board_journeys(page: Page, base_url: str, shots: Path, baseline: bool,
         middle_x = original_position["x"] + original_position["width"] / 2
         middle_y = original_position["y"] + original_position["height"] / 2
         with page.expect_response(
-            lambda response: response.request.method == "PATCH" and f"/api/elements/{eid}" in response.url,
+            lambda response: response.request.method == "POST" and response.url.endswith("/api/batch"),
         ) as move:
             page.mouse.move(middle_x, middle_y)
             page.mouse.down()
             page.mouse.move(middle_x + 65, middle_y + 24, steps=6)
             page.mouse.up()
-        assert move.value.ok and move.value.json()["x"] > 270
+        assert move.value.ok
+        (edit,) = move.value.json()["results"]
+        assert edit["id"] == eid and edit["element"]["x"] > 270
         expect(page.get_by_label("Câu hỏi của bạn")).to_be_visible()
         page.wait_for_function(
             "([id, x]) => document.querySelector(`[data-el-id=\"${id}\"]`)?.getBoundingClientRect().x > x",
