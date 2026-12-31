@@ -1137,6 +1137,8 @@ export const WhiteboardCanvas = React.memo(function WhiteboardCanvas({
       const plotSpec = el.type === "graph" ? (el.meta?.plot as PlotSpec | undefined) : undefined;
       const nativeKey = plotSpec || mermaidSource ? null : hasNativeWidget(el.meta?.simKey, el.content);
       const savedParams = el.meta?.simParams ?? el.meta?.state;
+      const savedParamsKey = nativeKey ? JSON.stringify(savedParams || {}) : "";
+      const cachedSimState = simStates?.[el.id];
       const shieldActive = !nativeKey && !plotSpec && Boolean(draggingEl || resizingEl || panning || spaceDown);
       const containerStyle: React.CSSProperties = isExpanded
         ? { width: "min(96vw, 1180px)", height: "min(92dvh, 820px)" }
@@ -1226,14 +1228,15 @@ export const WhiteboardCanvas = React.memo(function WhiteboardCanvas({
             ) : nativeKey ? (
               <div className="studio-native-host h-full">
                 <NativeWidgetRenderer
-                  key={JSON.stringify(savedParams || {})}
+                  key={savedParamsKey}
                   simKey={nativeKey}
                   dark={dark}
-                  initialState={simStates?.[el.id] || savedParams}
+                  initialState={cachedSimState?._savedParamsKey === savedParamsKey ? cachedSimState : savedParams}
                   externalState={simCommands?.[el.id]}
                   revision={el.revision}
                   onRendered={() => reportRenderStatus(el, "rendered")}
-                  onStateChange={(state) => onSimStateChange?.(el.id, { ...state, simKey: nativeKey })}
+                  onFailed={(error) => reportRenderStatus(el, "failed", error)}
+                  onStateChange={(state) => onSimStateChange?.(el.id, { ...state, simKey: nativeKey, _savedParamsKey: savedParamsKey })}
                 />
               </div>
             ) : (
