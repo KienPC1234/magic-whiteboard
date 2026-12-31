@@ -19,7 +19,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any
 
-from .agent_protocol import AgentSessionProtocol
+from .agent_protocol import MAX_QUEUED_REQUESTS, AgentQueueFull, AgentSessionProtocol
 from .db import WORKSPACE_ROOT, WhiteboardDB
 from .models import new_id, utc_now_iso
 
@@ -428,6 +428,8 @@ class PersistentAgentSession:
         rid = request_id or new_id("req")
         if rid in self.seen_request_ids:
             return {"ok": True, "deduplicated": True, "requestId": rid, "agent": self.snapshot()}
+        if len(self.queue) >= MAX_QUEUED_REQUESTS:
+            raise AgentQueueFull
         self.seen_request_ids[rid] = None
         if len(self.seen_request_ids) > self._max_seen_request_ids:
             self.seen_request_ids.popitem(last=False)

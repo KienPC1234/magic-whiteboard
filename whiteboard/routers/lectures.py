@@ -11,7 +11,6 @@ from ..lecture_export import (
     export_lecture_html,
     export_lecture_markdown,
 )
-from ..raw_pdf_export import export_via_local_frontend_pdf
 from ..models import (
     ExplanationBlock,
     LectureSelection,
@@ -19,6 +18,7 @@ from ..models import (
     LectureStepPatch,
     QuestionCreate,
 )
+from ..raw_pdf_export import export_via_local_frontend_pdf
 
 
 def build_lectures_router(ctx: AppContext) -> APIRouter:
@@ -36,11 +36,7 @@ def build_lectures_router(ctx: AppContext) -> APIRouter:
     async def get_active_lecture(session_id: str | None = None, page_id: str | None = None) -> dict[str, Any]:
         sess = db.get_session(session_id)
         pid = page_id or sess.activePageId
-        lec = db.get_active_lecture(sess.id, pid)
-        if not lec:
-            return {"lecture": None, "steps": []}
-        steps = db.list_lecture_steps(lec.id)
-        return {"lecture": lec.model_dump(), "steps": [s.model_dump() for s in steps]}
+        return db.active_lecture_content(sess.id, pid)
 
     @router.post("/api/lectures")
     async def create_lecture(payload: dict[str, Any]) -> dict[str, Any]:
@@ -213,7 +209,7 @@ def build_lectures_router(ctx: AppContext) -> APIRouter:
         if fmt == "markdown" or fmt == "md":
             path = export_lecture_markdown(lec, steps, elements, pages)
         elif fmt == "html":
-            path = export_lecture_html(lec, steps, elements, pages)
+            path = export_lecture_html(lec, steps, elements, pages, for_file_uri=False)
         else:
             try:
                 path = await export_via_local_frontend_pdf(
@@ -225,7 +221,7 @@ def build_lectures_router(ctx: AppContext) -> APIRouter:
                     lecture_first=True,
                     output_name=f"lecture_{lec.id}_{fmt}.pdf",
                 )
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 raise HTTPException(503, f"Không xuất được PDF bài giảng qua trình duyệt nội bộ: {exc}") from exc
         return {"ok": True, "format": fmt, "path": str(path), "url": f"/files/exports/{path.name}", "filename": path.name}
 

@@ -22,6 +22,9 @@ class RecordingWebSocket:
     def __init__(self) -> None:
         self.messages: list[dict[str, Any]] = []
 
+    async def accept(self) -> None:
+        return None
+
     async def send_text(self, raw: str) -> None:
         self.messages.append(json.loads(raw))
 
@@ -145,16 +148,40 @@ def test_hub_acks_bounded_and_broadcast_event_id() -> None:
         assert f"el_{MAX_STORED_ACKS + 24}" in hub.element_acks
 
         ws = RecordingWebSocket()
-        hub._connections.add(ws)  # type: ignore[arg-type]
+        await hub.connect(ws)  # type: ignore[arg-type]
         await hub.broadcast({"type": "element_added", "element": {"id": "a"}})
         await hub.broadcast({"type": "element_updated", "element": {"id": "a"}})
         await hub.broadcast({"type": "element_added", "eventId": "custom_1", "element": {"id": "b"}})
         await hub.broadcast({"type": "laser", "x": 1, "y": 2})
+        await asyncio.sleep(0)
 
         assert ws.messages[0]["eventId"] == "evt_1"
         assert ws.messages[1]["eventId"] == "evt_2"
         assert ws.messages[2]["eventId"] == "custom_1"
         assert "eventId" not in ws.messages[3]
+
+    asyncio.run(run())
+
+
+def test_slow_socket_does_not_delay_healthy_client() -> None:
+    class SlowSocket(RecordingWebSocket):
+        async def send_text(self, raw: str) -> None:
+            await asyncio.Event().wait()
+
+    async def run() -> None:
+        hub = ConnectionHub()
+        slow = SlowSocket()
+        fast = RecordingWebSocket()
+        slow_sender = await hub.connect(slow)  # type: ignore[arg-type]
+        fast_sender = await hub.connect(fast)  # type: ignore[arg-type]
+        for index in range(600):
+            await hub.broadcast({"type": "element_updated", "element": {"id": str(index)}})
+            await asyncio.sleep(0)
+        assert [event["element"]["id"] for event in fast.messages] == [str(index) for index in range(600)]
+        assert slow_sender.cancelled()
+        assert hub.client_count == 1
+        hub.disconnect(fast)  # type: ignore[arg-type]
+        await asyncio.gather(fast_sender, return_exceptions=True)
 
     asyncio.run(run())
 
@@ -166,13 +193,13 @@ def test_api_batch_atomic_commit_rollback_and_dedup(tmp_path) -> None:
     assert pid is not None
 
     events: list[dict[str, Any]] = []
-    orig_broadcast = ctx.hub.broadcast
+    orig_broadcast = ctx.hub.broadcast_batch
 
-    async def capture_broadcast(msg: dict[str, Any]) -> None:
-        events.append(msg)
-        await orig_broadcast(msg)
+    async def capture_broadcast(messages: list[dict[str, Any]]) -> None:
+        events.extend(messages)
+        await orig_broadcast(messages)
 
-    ctx.hub.broadcast = capture_broadcast  # type: ignore[method-assign]
+    ctx.hub.broadcast_batch = capture_broadcast  # type: ignore[method-assign]
 
     with TestClient(app) as client:
         # 1. Atomic commit succeeds and broadcasts events
@@ -261,10 +288,10 @@ def test_api_batch_broadcast_failure_returns_warning(tmp_path) -> None:
     pid = sess.activePageId
     assert pid is not None
 
-    async def failing_broadcast(_: dict[str, Any]) -> None:
+    async def failing_broadcast(_: list[dict[str, Any]]) -> None:
         raise RuntimeError("socket exploded")
 
-    ctx.hub.broadcast = failing_broadcast  # type: ignore[method-assign]
+    ctx.hub.broadcast_batch = failing_broadcast  # type: ignore[method-assign]
 
     with TestClient(app) as client:
         resp = client.post(
@@ -282,6 +309,38 @@ def test_api_batch_broadcast_failure_returns_warning(tmp_path) -> None:
         assert "broadcastWarning" in body
         assert "socket exploded" in body["broadcastWarning"]
         assert len(ctx.db.get_elements(pid)) == 1
+
+
+def test_batch_rejects_cross_session_add_and_stale_group_edit_atomically(tmp_path):
+    app, ctx = _make_test_app(tmp_path)
+    first = ctx.db.get_session()
+    second = ctx.db.create_session("Another session")
+    assert first.activePageId and second.activePageId
+    with TestClient(app) as client:
+        response = client.post("/api/batch", json={
+            "sessionId": first.id, "pageId": first.activePageId,
+            "actions": [
+                {"op": "add", "element": {"id": "valid", "type": "text"}},
+                {"op": "add", "element": {"id": "foreign", "type": "text", "pageId": second.activePageId}},
+            ],
+        })
+        assert response.status_code == 404
+        assert ctx.db.get_elements(first.activePageId) == ctx.db.get_elements(second.activePageId) == []
+
+        added = client.post("/api/batch", json={
+            "sessionId": first.id, "pageId": first.activePageId, "author": "student",
+            "actions": [{"op": "add", "element": {"id": f"text_{i}", "type": "text", "x": i}} for i in (1, 2)],
+        })
+        assert added.status_code == 200
+        edited = client.post("/api/batch", json={
+            "sessionId": first.id, "pageId": first.activePageId, "author": "student",
+            "actions": [
+                {"op": "update", "id": "text_1", "expectedRevision": 1, "patch": {"x": 20}},
+                {"op": "update", "id": "text_2", "expectedRevision": 0, "patch": {"x": 30}},
+            ],
+        })
+        assert edited.status_code == 400
+        assert {element.id: element.x for element in ctx.db.get_elements(first.activePageId)} == {"text_1": 1, "text_2": 2}
 
 
 def test_classroom_prompts_list_and_respond(tmp_path, monkeypatch) -> None:

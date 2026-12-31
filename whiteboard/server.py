@@ -33,6 +33,7 @@ from .db import (
     WhiteboardDB,
     ensure_data_dirs,
 )
+from .documents import PdfImportService
 from .routers.board import build_board_router
 from .routers.classroom import build_classroom_router
 from .routers.core import build_core_router
@@ -48,11 +49,17 @@ def create_app() -> FastAPI:
     hub = ConnectionHub()
     agent_mgr = AgentSessionManager(db, hub.broadcast, hub=hub)
     ctx = AppContext(db=db, hub=hub, agent_mgr=agent_mgr)
+    pdf_importer = PdfImportService(db, UPLOADS_DIR)
 
     @asynccontextmanager
     async def lifespan(_: FastAPI):
-        yield
-        await agent_mgr.stop_all()
+        try:
+            yield
+        finally:
+            try:
+                await agent_mgr.stop_all()
+            finally:
+                await pdf_importer.close()
 
     app = FastAPI(title="AI Learning Whiteboard", version="0.2.0", lifespan=lifespan)
 
@@ -68,7 +75,7 @@ def create_app() -> FastAPI:
     app.include_router(build_board_router(ctx))
     app.include_router(build_lectures_router(ctx))
     app.include_router(build_classroom_router(ctx))
-    app.include_router(build_files_router(ctx))
+    app.include_router(build_files_router(ctx, pdf_importer))
     app.include_router(build_learning_router(ctx))
     app.include_router(build_ws_router(ctx))
 

@@ -2,14 +2,17 @@
 
 from __future__ import annotations
 
+import logging
 import re
 from pathlib import Path
-from typing import Any
+from typing import TypedDict
 
 import pymupdf
 
 from .db import EXPORTS_DIR, UPLOADS_DIR
 from .models import BoardElement, new_id
+
+logger = logging.getLogger(__name__)
 
 _RGBA_RE = re.compile(
     r"^rgba?\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})(?:\s*,\s*([0-9]*\.?[0-9]+))?\s*\)$",
@@ -101,61 +104,59 @@ def parse_page_range(spec: str | None, total_pages: int, max_pages: int = 20) ->
     return ordered[:cap], truncated
 
 
-def import_pdf_to_images(
-    pdf_bytes: bytes,
-    filename: str,
-    dpi: int = 150,
-    *,
-    page_range: str | None = None,
-    max_pages: int = 20,
-) -> dict[str, Any]:
-    doc_id = new_id("doc")
-    doc_dir = UPLOADS_DIR / doc_id
-    doc_dir.mkdir(parents=True, exist_ok=True)
-    safe_name = Path(filename).name
-    pdf_path = doc_dir / safe_name
-    pdf_path.write_bytes(pdf_bytes)
+class PdfPageImage(TypedDict):
+    pageNumber: int
+    imageName: str
+    width: float
+    height: float
 
-    pdf = pymupdf.open(str(pdf_path))
-    total_pages = len(pdf)
-    selected_indices, truncated = parse_page_range(page_range, total_pages, max_pages=max_pages)
-    selected_set = set(selected_indices)
-    pages_meta: list[dict[str, Any]] = []
-    texts: list[str] = []
-    scale = dpi / 72.0
 
-    for idx in range(total_pages):
-        page = pdf[idx]
-        # Extract text from all pages so textbook search works across the entire PDF.
-        texts.append(page.get_text("text"))
-        if idx not in selected_set:
-            continue
-        pix = page.get_pixmap(matrix=pymupdf.Matrix(scale, scale), alpha=False)
-        img_name = f"page_{idx + 1}.png"
-        img_path = doc_dir / img_name
-        pix.save(str(img_path))
-        pages_meta.append(
-            {
-                "pageNumber": idx + 1,
-                "imageUrl": f"/files/uploads/{doc_id}/{img_name}",
-                "width": float(page.rect.width) * 1.25,
-                "height": float(page.rect.height) * 1.25,
-                "pdfWidth": float(page.rect.width),
-                "pdfHeight": float(page.rect.height),
-            }
-        )
-    pdf.close()
+class PreparedPdf(TypedDict):
+    pageCount: int
+    truncated: bool
+    pages: list[PdfPageImage]
+    extractedText: list[str]
 
-    return {
-        "docId": doc_id,
-        "filename": safe_name,
-        "storedPath": str(pdf_path),
-        "pageCount": total_pages,
-        "importedPages": len(pages_meta),
-        "truncated": truncated,
-        "pages": pages_meta,
-        "extractedText": texts,
-    }
+
+class InvalidPdf(ValueError):
+    pass
+
+
+def prepare_pdf_images(pdf_path: Path, page_range: str | None, max_pages: int) -> PreparedPdf:
+    """Render selected pages and extract searchable text in an isolated worker process."""
+    try:
+        # Failed path opens can leave a file handle open on Windows. Keep the bounded PDF bytes in the worker.
+        pdf = pymupdf.open(stream=pdf_path.read_bytes(), filetype="pdf")
+    except (pymupdf.EmptyFileError, pymupdf.FileDataError) as exc:
+        raise InvalidPdf("Không thể đọc tệp PDF.") from exc
+    with pdf:
+        if pdf.needs_pass or not len(pdf):
+            raise InvalidPdf("PDF không có trang hoặc được bảo vệ bằng mật khẩu.")
+        total_pages = len(pdf)
+        selected_indices, truncated = parse_page_range(page_range, total_pages, max_pages=max_pages)
+        if not selected_indices:
+            raise InvalidPdf("Không có trang PDF phù hợp.")
+        images: list[PdfPageImage] = []
+        for index in selected_indices:
+            page = pdf[index]
+            rect = page.rect
+            # Preserve the standard resolution for normal pages and bound unusually large raster images.
+            scale = min(150 / 72, 4096 / max(rect.width, rect.height, 1.0))
+            pixmap = page.get_pixmap(matrix=pymupdf.Matrix(scale, scale), alpha=False)
+            image_name = f"page_{index + 1}.png"
+            pixmap.save(str(pdf_path.parent / image_name))
+            images.append({
+                "pageNumber": index + 1,
+                "imageName": image_name,
+                "width": float(rect.width) * 1.25,
+                "height": float(rect.height) * 1.25,
+            })
+        return {
+            "pageCount": total_pages,
+            "truncated": truncated,
+            "pages": images,
+            "extractedText": [page.get_text("text") for page in pdf],
+        }
 
 
 def _insert_textbox_safe(
@@ -330,12 +331,12 @@ def _export_flow_page_pymupdf(
                 try:
                     page.insert_image(rect, filename=str(img_path), keep_proportion=True)
                     y += draw_h + 12.0
-                except Exception:  # noqa: BLE001
+                except (RuntimeError, ValueError, OSError):
                     draw_text_block(f"[Hình ảnh: {img_path.name}]", fontsize=9.5, color=(0.35, 0.4, 0.5))
         elif el.type in ("simulation", "graph"):
             label = str((el.meta or {}).get("title") or ("Đồ thị tương tác" if el.type == "graph" else "Mô phỏng tương tác"))
             sub = (el.meta or {}).get("mermaid")
-            body = f"[{label}]" + (f"\n(Sơ đồ Mermaid - dùng nút In / Lưu PDF trên trình duyệt để xuất đồ họa sắc nét)\n{str(sub)}" if isinstance(sub, str) else "")
+            body = f"[{label}]" + (f"\n(Sơ đồ Mermaid - dùng nút In / Lưu PDF trên trình duyệt để xuất đồ họa sắc nét)\n{sub!s}" if isinstance(sub, str) else "")
             draw_text_block(body, fontsize=9.5, color=(0.15, 0.22, 0.35), pad_bg=(0.96, 0.97, 0.99), border=(0.72, 0.78, 0.86))
         else:
             draw_text_block(el.content or el.mathSource or "", fontsize=10.5)
@@ -459,8 +460,8 @@ def export_page_annotations_to_pdf(
                         rect = pymupdf.Rect(tx(el.x), ty(el.y), tx(el.x + max(el.width, 40)), ty(el.y + max(el.height, 40)))
                         try:
                             page.insert_image(rect, filename=str(img_path), keep_proportion=True)
-                        except Exception:  # noqa: BLE001 - corrupt/unsupported image should not abort PDF export
-                            pass
+                        except (RuntimeError, ValueError, OSError):
+                            logger.debug("PDF export could not embed an image", exc_info=True)
             elif el.type in ("simulation", "graph"):
                 rect = pymupdf.Rect(tx(el.x), ty(el.y), tx(el.x + max(el.width, 120)), ty(el.y + max(el.height, 60)))
                 shape = page.new_shape()

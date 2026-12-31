@@ -13,7 +13,7 @@ from .db import DATA_DIR, WORKSPACE_ROOT
 logger = logging.getLogger(__name__)
 
 LLM_CONFIG_PATH: Path = DATA_DIR / "llm_config.json"
-ENV_FILE_PATH: Path = WORKSPACE_ROOT / ".env"
+ENV_FILE_PATH = Path(os.environ.get("WHITEBOARD_ENV_FILE") or WORKSPACE_ROOT / ".env").resolve()
 RESPONSE_LANGUAGES = ("auto", "vi", "en")
 
 DEFAULT_LLM_CONFIG: dict[str, Any] = {

@@ -9,7 +9,12 @@ from pathlib import Path
 import pytest
 
 from whiteboard.db import WhiteboardDB
-from whiteboard.models import BatchActionItem, ElementCreate, ElementPatch, QuestionCreate
+from whiteboard.models import (
+    BatchActionItem,
+    ElementCreate,
+    ElementPatch,
+    QuestionCreate,
+)
 
 
 def _read_raw_element(db_path: Path, element_id: str) -> tuple[int, int, dict]:

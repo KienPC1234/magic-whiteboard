@@ -241,10 +241,12 @@ def export_lecture_html(
     steps: list[LectureStep],
     elements: list[BoardElement],
     pages: list[PageInfo] | None = None,
+    *,
+    for_file_uri: bool = True,
 ) -> Path:
     EXPORTS_DIR.mkdir(parents=True, exist_ok=True)
     out = EXPORTS_DIR / f"lecture_{lecture.id}_{new_id('html')}.html"
-    doc = _render_lecture_html_doc(lecture, steps, elements, pages, for_file_uri=False)
+    doc = _render_lecture_html_doc(lecture, steps, elements, pages, for_file_uri=for_file_uri)
     out.write_text(doc, encoding="utf-8")
     return out
 
@@ -509,6 +511,7 @@ async def export_lecture_pdf(
     )
 
     try:
+        from playwright.async_api import TimeoutError as PlaywrightTimeout
         from playwright.async_api import async_playwright
 
         async with async_playwright() as p:
@@ -518,8 +521,8 @@ async def export_lecture_pdf(
                 await page.goto(tmp_html.as_uri(), wait_until="load", timeout=20000)
                 try:
                     await page.wait_for_function("() => window.__katexReady === true", timeout=5000)
-                except Exception:  # noqa: BLE001 - offline/CDN timeout should not abort PDF export
-                    pass
+                except PlaywrightTimeout:
+                    logger.debug("KaTeX was unavailable before the PDF export deadline")
                 await page.evaluate("() => document.fonts ? document.fonts.ready : Promise.resolve()")
                 await page.pdf(
                     path=str(pdf_out),
@@ -536,7 +539,7 @@ async def export_lecture_pdf(
             finally:
                 await browser.close()
         return pdf_out
-    except Exception as exc:  # noqa: BLE001 - Playwright launch/render errors vary by platform and browser install
+    except Exception as exc:  # noqa: BLE001 - Playwright launch/render errors vary by platform and browser install.
         logger.warning("Playwright lecture PDF export failed, falling back to PyMuPDF: %s", exc)
     finally:
         try:

@@ -7,6 +7,7 @@ from typing import Any
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
+from ..agent_protocol import AgentQueueFull
 from ..context import AppContext
 from ..llm_config import (
     RESPONSE_LANGUAGES,
@@ -188,12 +189,15 @@ def build_classroom_router(ctx: AppContext) -> APIRouter:
                     context["mathSources"] = [element.mathSource for element in elements if element.mathSource]
                 if elements and "selectionBox" not in context and sess.selectionBox:
                     context["selectionBox"] = sess.selectionBox.model_dump()
-            return await agent_mgr.get(sess.id).enqueue_message(
-                prompt,
-                request_id=payload.requestId,
-                context=context,
-                attachments=payload.attachments,
-            )
+            try:
+                return await agent_mgr.get(sess.id).enqueue_message(
+                    prompt,
+                    request_id=payload.requestId,
+                    context=context,
+                    attachments=payload.attachments,
+                )
+            except AgentQueueFull as exc:
+                raise HTTPException(429, "Hàng đợi AI đã đầy. Vui lòng đợi một câu hỏi hoàn tất rồi thử lại.") from exc
 
     @router.post("/api/classroom/status")
     async def classroom_set_status_api(payload: dict[str, Any]) -> dict[str, Any]:

@@ -25,6 +25,7 @@ from whiteboard.tools import (
     validate_registry,
     validate_tool_args,
 )
+from whiteboard.tools.executor import TOOL_HANDLERS, build_handler_registry
 
 
 def test_no_duplicate_tool_names_in_schemas() -> None:
@@ -36,6 +37,15 @@ def test_no_duplicate_tool_names_in_schemas() -> None:
 def test_validate_registry_passes_for_default_config() -> None:
     validate_registry()
     assert len(TOOL_REGISTRY) == len(TOOL_SCHEMAS)
+
+
+def test_executable_catalog_matches_the_schema_registry() -> None:
+    assert TOOL_HANDLERS.keys() == {spec.name for spec in TOOL_REGISTRY}
+    name, handler = next(iter(TOOL_HANDLERS.items()))
+    with pytest.raises(ValueError, match="Duplicate tool handler"):
+        build_handler_registry(TOOL_HANDLERS, {name: handler})
+    with pytest.raises(ValueError, match="Missing"):
+        build_handler_registry({name: handler})
 
 
 def test_validate_registry_rejects_duplicate_schema() -> None:

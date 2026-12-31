@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from typing import Any
 
 from .models import (
     ExplanationBlock,
@@ -92,6 +93,13 @@ class LectureRepoMixin:
             return lectures[0]
         all_in_session = self.list_lectures(session_id=session_id)
         return all_in_session[0] if all_in_session else None
+
+    def active_lecture_content(self, session_id: str, page_id: str | None) -> dict[str, Any]:
+        lecture = self.get_active_lecture(session_id, page_id)
+        return {
+            "lecture": lecture.model_dump() if lecture else None,
+            "steps": [step.model_dump() for step in self.list_lecture_steps(lecture.id)] if lecture else [],
+        }
 
     def create_lecture(
         self,

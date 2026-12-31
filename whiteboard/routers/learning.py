@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -63,7 +64,7 @@ def build_learning_router(ctx: AppContext) -> APIRouter:
             subjects=[str(s).strip() for s in subjects if str(s).strip()] if isinstance(subjects, list) else None,
             mark_onboarded=bool(payload.get("markOnboarded", True)),
         )
-        sync_memory_markdown(db)
+        await asyncio.to_thread(sync_memory_markdown, db)
         return {"ok": True, "profile": profile}
 
     @router.get("/api/learning/mastery")
@@ -79,7 +80,7 @@ def build_learning_router(ctx: AppContext) -> APIRouter:
             evidence=str(payload.get("evidence") or ""),
             last_session_id=payload.get("lastSessionId"),
         )
-        sync_memory_markdown(db)
+        await asyncio.to_thread(sync_memory_markdown, db)
         return {"ok": True, "item": item}
 
     @router.get("/api/learning/exercises")
@@ -201,7 +202,7 @@ def build_learning_router(ctx: AppContext) -> APIRouter:
             item = db.complete_review_item(review_id, quality)
         except KeyError as exc:
             raise HTTPException(404, str(exc)) from exc
-        sync_memory_markdown(db)
+        await asyncio.to_thread(sync_memory_markdown, db)
         return {"ok": True, "item": item}
 
     @router.post("/api/learning/sessions/{session_id}/wrapup")
@@ -262,7 +263,7 @@ def build_learning_router(ctx: AppContext) -> APIRouter:
             mistake_notes=auto_mistakes,
             topic_id=mastery["id"],
         )
-        sync_memory_markdown(db)
+        await asyncio.to_thread(sync_memory_markdown, db)
         return {
             "ok": True,
             "summary": {

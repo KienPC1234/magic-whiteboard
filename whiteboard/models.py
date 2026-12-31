@@ -200,6 +200,15 @@ class QuestionRecord(BaseModel):
     updatedAt: str = Field(default_factory=utc_now_iso)
 
 
+def merge_element_patch(previous: dict[str, Any], patch: dict[str, Any]) -> dict[str, Any]:
+    updated = {**previous, **patch}
+    for field in ("style", "meta"):
+        value = patch.get(field)
+        if isinstance(value, dict):
+            updated[field] = {**(previous.get(field) or {}), **value}
+    return updated
+
+
 class BatchActionItem(BaseModel):
     model_config = ConfigDict(extra="allow")
 
@@ -207,6 +216,7 @@ class BatchActionItem(BaseModel):
     element: ElementCreate | None = None
     id: str | None = None
     patch: ElementPatch | None = None
+    expectedRevision: int | None = Field(default=None, ge=0)
     x: float | None = None
     y: float | None = None
     width: float | None = None

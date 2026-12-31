@@ -13,7 +13,7 @@ from urllib.parse import urlencode
 
 import httpx
 
-from .config import DEFAULT_BASE_URL
+from .config import DB_PATH, DEFAULT_BASE_URL
 
 BASE_URL = DEFAULT_BASE_URL
 ROOT = Path(__file__).resolve().parent.parent
@@ -105,7 +105,7 @@ def cmd_doctor(_: argparse.Namespace) -> int:
         "llm_supports_vision": bool(cfg.get("supportsVision")),
         "registry_simulations": len(reg.get("components") or []),
         "web_dist_exists": (ROOT / "web" / "dist" / "index.html").exists(),
-        "db_exists": (ROOT / "data" / "whiteboard.db").exists(),
+        "db_exists": DB_PATH.exists(),
     }
     try:
         with httpx.Client(base_url=BASE_URL, timeout=2.0) as c:

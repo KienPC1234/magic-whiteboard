@@ -8,8 +8,10 @@ import threading
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
+from . import config
+from .db_schema import initialize_schema
 from .models import (
     AuthorType,
     BBox,
@@ -23,13 +25,17 @@ from .models import (
     QuestionRecord,
     SessionInfo,
     Viewport,
+    merge_element_patch,
     new_id,
     utc_now_iso,
 )
 
-WORKSPACE_ROOT = Path(__file__).resolve().parent.parent
-DATA_DIR = WORKSPACE_ROOT / "data"
-DB_PATH = DATA_DIR / "whiteboard.db"
+if TYPE_CHECKING:
+    from .pdf_service import PreparedPdf
+
+WORKSPACE_ROOT = config.WORKSPACE_ROOT
+DATA_DIR = config.DATA_DIR
+DB_PATH = config.DB_PATH
 UPLOADS_DIR = DATA_DIR / "uploads"
 SCREENSHOTS_DIR = DATA_DIR / "screenshots"
 EXPORTS_DIR = DATA_DIR / "exports"
@@ -65,262 +71,7 @@ class WhiteboardDB(LectureRepoMixin, LearningRepoMixin):
 
     def _init_schema(self) -> None:
         with self._lock, self._connect() as conn:
-            conn.executescript(
-                """
-                CREATE TABLE IF NOT EXISTS folders (
-                    id TEXT PRIMARY KEY,
-                    name TEXT NOT NULL,
-                    parent_id TEXT,
-                    color TEXT NOT NULL DEFAULT '#2563eb',
-                    sort_order INTEGER NOT NULL DEFAULT 0,
-                    created_at TEXT NOT NULL,
-                    updated_at TEXT NOT NULL
-                );
-                CREATE INDEX IF NOT EXISTS idx_folders_parent ON folders(parent_id, sort_order);
-
-                CREATE TABLE IF NOT EXISTS sessions (
-                    id TEXT PRIMARY KEY,
-                    title TEXT NOT NULL,
-                    subject TEXT NOT NULL DEFAULT 'Toán học',
-                    folder_id TEXT,
-                    active_page_id TEXT,
-                    viewport_json TEXT NOT NULL,
-                    selection_ids_json TEXT NOT NULL DEFAULT '[]',
-                    selection_box_json TEXT,
-                    theme TEXT NOT NULL DEFAULT 'light',
-                    created_at TEXT NOT NULL,
-                    updated_at TEXT NOT NULL
-                );
-
-                CREATE TABLE IF NOT EXISTS pages (
-                    id TEXT PRIMARY KEY,
-                    session_id TEXT NOT NULL,
-                    title TEXT NOT NULL,
-                    index_order INTEGER NOT NULL DEFAULT 0,
-                    background TEXT NOT NULL DEFAULT 'grid',
-                    document_id TEXT,
-                    document_page INTEGER,
-                    created_at TEXT NOT NULL,
-                    FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE
-                );
-
-                CREATE TABLE IF NOT EXISTS elements (
-                    id TEXT PRIMARY KEY,
-                    session_id TEXT NOT NULL,
-                    page_id TEXT NOT NULL,
-                    type TEXT NOT NULL,
-                    author TEXT NOT NULL,
-                    z_index INTEGER NOT NULL DEFAULT 1,
-                    data_json TEXT NOT NULL,
-                    revision INTEGER NOT NULL DEFAULT 1,
-                    transaction_id TEXT,
-                    deleted INTEGER NOT NULL DEFAULT 0,
-                    created_at TEXT NOT NULL,
-                    updated_at TEXT NOT NULL,
-                    FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE,
-                    FOREIGN KEY (page_id) REFERENCES pages(id) ON DELETE CASCADE
-                );
-                CREATE INDEX IF NOT EXISTS idx_elements_page ON elements(page_id, deleted, z_index);
-
-                CREATE TABLE IF NOT EXISTS transactions (
-                    id TEXT PRIMARY KEY,
-                    session_id TEXT NOT NULL,
-                    page_id TEXT NOT NULL,
-                    author TEXT NOT NULL,
-                    label TEXT NOT NULL,
-                    snapshot_json TEXT NOT NULL,
-                    changed_fields_json TEXT,
-                    undone INTEGER NOT NULL DEFAULT 0,
-                    created_at TEXT NOT NULL
-                );
-
-                CREATE TABLE IF NOT EXISTS pending_prompts (
-                    id TEXT PRIMARY KEY,
-                    session_id TEXT NOT NULL,
-                    page_id TEXT NOT NULL,
-                    request_id TEXT NOT NULL,
-                    run_id TEXT NOT NULL,
-                    question TEXT NOT NULL,
-                    hint TEXT NOT NULL DEFAULT '',
-                    focus_element_ids_json TEXT NOT NULL DEFAULT '[]',
-                    status TEXT NOT NULL DEFAULT 'waiting',
-                    student_response TEXT,
-                    context_json TEXT NOT NULL DEFAULT '{}',
-                    created_at TEXT NOT NULL,
-                    updated_at TEXT NOT NULL,
-                    FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE
-                );
-                CREATE INDEX IF NOT EXISTS idx_pending_prompts_session ON pending_prompts(session_id, status, created_at);
-                CREATE INDEX IF NOT EXISTS idx_transactions_lookup ON transactions(session_id, undone, page_id, author);
-
-                CREATE TABLE IF NOT EXISTS events (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    session_id TEXT NOT NULL,
-                    page_id TEXT NOT NULL,
-                    author TEXT NOT NULL,
-                    event_type TEXT NOT NULL,
-                    transaction_id TEXT,
-                    element_id TEXT,
-                    payload_json TEXT NOT NULL,
-                    created_at TEXT NOT NULL
-                );
-                CREATE INDEX IF NOT EXISTS idx_events_session ON events(session_id, id);
-
-                CREATE TABLE IF NOT EXISTS questions (
-                    id TEXT PRIMARY KEY,
-                    session_id TEXT NOT NULL,
-                    page_id TEXT NOT NULL,
-                    prompt TEXT NOT NULL,
-                    action_type TEXT NOT NULL DEFAULT 'ask',
-                    status TEXT NOT NULL DEFAULT 'pending',
-                    element_ids_json TEXT NOT NULL DEFAULT '[]',
-                    bbox_json TEXT,
-                    screenshot_path TEXT,
-                    context_text TEXT NOT NULL DEFAULT '',
-                    math_sources_json TEXT NOT NULL DEFAULT '[]',
-                    agent_response TEXT,
-                    created_at TEXT NOT NULL,
-                    updated_at TEXT NOT NULL
-                );
-
-                CREATE TABLE IF NOT EXISTS documents (
-                    id TEXT PRIMARY KEY,
-                    session_id TEXT NOT NULL,
-                    filename TEXT NOT NULL,
-                    stored_path TEXT NOT NULL,
-                    mime_type TEXT NOT NULL,
-                    page_count INTEGER NOT NULL DEFAULT 1,
-                    extracted_text_json TEXT NOT NULL DEFAULT '[]',
-                    created_at TEXT NOT NULL
-                );
-
-                CREATE TABLE IF NOT EXISTS lectures (
-                    id TEXT PRIMARY KEY,
-                    session_id TEXT NOT NULL,
-                    page_id TEXT NOT NULL,
-                    title TEXT NOT NULL,
-                    subject TEXT NOT NULL DEFAULT 'Toán học',
-                    summary TEXT NOT NULL DEFAULT '',
-                    current_step_id TEXT,
-                    reading_mode TEXT NOT NULL DEFAULT 'all',
-                    scroll_y REAL NOT NULL DEFAULT 0.0,
-                    last_selection_json TEXT,
-                    created_at TEXT NOT NULL,
-                    updated_at TEXT NOT NULL
-                );
-
-                CREATE TABLE IF NOT EXISTS lecture_steps (
-                    id TEXT PRIMARY KEY,
-                    lecture_id TEXT NOT NULL,
-                    step_id TEXT NOT NULL,
-                    index_order INTEGER NOT NULL DEFAULT 0,
-                    data_json TEXT NOT NULL,
-                    status TEXT NOT NULL DEFAULT 'unread',
-                    bookmarked INTEGER NOT NULL DEFAULT 0,
-                    created_at TEXT NOT NULL,
-                    updated_at TEXT NOT NULL,
-                    FOREIGN KEY (lecture_id) REFERENCES lectures(id) ON DELETE CASCADE
-                );
-                CREATE INDEX IF NOT EXISTS idx_lecture_steps ON lecture_steps(lecture_id, index_order);
-
-                CREATE TABLE IF NOT EXISTS classroom_agents (
-                    session_id TEXT PRIMARY KEY,
-                    conversation_id TEXT,
-                    workspace_path TEXT NOT NULL,
-                    pid INTEGER,
-                    status TEXT NOT NULL DEFAULT 'IDLE',
-                    status_message TEXT NOT NULL DEFAULT '',
-                    context_summary TEXT NOT NULL DEFAULT '',
-                    last_activity TEXT NOT NULL,
-                    updated_at TEXT NOT NULL
-                );
-
-                CREATE TABLE IF NOT EXISTS chat_messages (
-                    id TEXT PRIMARY KEY,
-                    session_id TEXT NOT NULL,
-                    request_id TEXT,
-                    role TEXT NOT NULL,
-                    content TEXT NOT NULL,
-                    status TEXT NOT NULL DEFAULT 'completed',
-                    context_json TEXT NOT NULL DEFAULT '{}',
-                    attachments_json TEXT NOT NULL DEFAULT '[]',
-                    duration_seconds REAL,
-                    error TEXT,
-                    created_at TEXT NOT NULL,
-                    updated_at TEXT NOT NULL
-                );
-                CREATE INDEX IF NOT EXISTS idx_chat_session ON chat_messages(session_id, created_at);
-                CREATE INDEX IF NOT EXISTS idx_chat_req_role_status ON chat_messages(session_id, request_id, role, status);
-
-                CREATE TABLE IF NOT EXISTS learner_profile (
-                    id INTEGER PRIMARY KEY CHECK (id = 1),
-                    goals_json TEXT NOT NULL DEFAULT '[]',
-                    preferred_style TEXT NOT NULL DEFAULT 'Trực giác trước, công thức sau',
-                    subjects_json TEXT NOT NULL DEFAULT '["Toán học", "Vật lý", "Xác suất Thống kê"]',
-                    onboarded_at TEXT,
-                    updated_at TEXT NOT NULL
-                );
-
-                CREATE TABLE IF NOT EXISTS topic_mastery (
-                    id TEXT PRIMARY KEY,
-                    subject TEXT NOT NULL,
-                    topic TEXT NOT NULL,
-                    level INTEGER NOT NULL DEFAULT 0,
-                    evidence TEXT NOT NULL DEFAULT '',
-                    last_session_id TEXT,
-                    updated_at TEXT NOT NULL,
-                    UNIQUE(subject, topic)
-                );
-                CREATE INDEX IF NOT EXISTS idx_mastery_subject ON topic_mastery(subject, level);
-
-                CREATE TABLE IF NOT EXISTS exercises (
-                    id TEXT PRIMARY KEY,
-                    session_id TEXT NOT NULL,
-                    topic_id TEXT,
-                    subject TEXT NOT NULL DEFAULT 'Toán học',
-                    topic TEXT NOT NULL DEFAULT '',
-                    bloom_level TEXT NOT NULL DEFAULT 'apply',
-                    prompt_md TEXT NOT NULL,
-                    hints_json TEXT NOT NULL DEFAULT '[]',
-                    expected_solution TEXT NOT NULL DEFAULT '',
-                    verify_code TEXT NOT NULL DEFAULT '',
-                    student_answer TEXT NOT NULL DEFAULT '',
-                    student_method TEXT NOT NULL DEFAULT '',
-                    verdict TEXT NOT NULL DEFAULT 'pending',
-                    feedback TEXT NOT NULL DEFAULT '',
-                    verified_by_python INTEGER NOT NULL DEFAULT 0,
-                    created_at TEXT NOT NULL,
-                    updated_at TEXT NOT NULL
-                );
-                CREATE INDEX IF NOT EXISTS idx_exercises_session ON exercises(session_id, created_at);
-
-                CREATE TABLE IF NOT EXISTS review_items (
-                    id TEXT PRIMARY KEY,
-                    topic_id TEXT,
-                    subject TEXT NOT NULL,
-                    topic TEXT NOT NULL,
-                    due_date TEXT NOT NULL,
-                    interval_days INTEGER NOT NULL DEFAULT 1,
-                    last_result TEXT NOT NULL DEFAULT 'new',
-                    mistake_notes TEXT NOT NULL DEFAULT '',
-                    updated_at TEXT NOT NULL,
-                    UNIQUE(subject, topic)
-                );
-                CREATE INDEX IF NOT EXISTS idx_review_due ON review_items(due_date);
-                """
-            )
-            try:
-                conn.execute("ALTER TABLE sessions ADD COLUMN folder_id TEXT")
-            except sqlite3.OperationalError:
-                pass
-            try:
-                conn.execute("ALTER TABLE transactions ADD COLUMN changed_fields_json TEXT")
-            except sqlite3.OperationalError:
-                pass
-            exercise_columns = {row[1] for row in conn.execute("PRAGMA table_info(exercises)")}
-            if "student_method" not in exercise_columns:
-                conn.execute("ALTER TABLE exercises ADD COLUMN student_method TEXT NOT NULL DEFAULT ''")
-            conn.commit()
+            initialize_schema(conn, self.db_path)
 
     # ------------------------------------------------------------------
     # Sessions & Pages
@@ -338,7 +89,7 @@ class WhiteboardDB(LectureRepoMixin, LearningRepoMixin):
 
     def _row_to_session(self, row: sqlite3.Row) -> SessionInfo:
         sel_box = json.loads(row["selection_box_json"]) if row["selection_box_json"] else None
-        folder_id = row["folder_id"] if "folder_id" in row.keys() else None  # noqa: SIM118 - sqlite3.Row __contains__ checks values
+        folder_id = row["folder_id"] if "folder_id" in row.keys() else None  # noqa: SIM118 - sqlite3.Row iterates values.
         return SessionInfo(
             id=row["id"],
             title=row["title"],
@@ -505,7 +256,7 @@ class WhiteboardDB(LectureRepoMixin, LearningRepoMixin):
                 raise KeyError(f"Page not found: {active_page_id}")
             new_title = title if title is not None else row["title"]
             new_subject = subject if subject is not None else row["subject"]
-            new_folder = folder_id if set_folder_id else (row["folder_id"] if "folder_id" in row.keys() else None)  # noqa: SIM118 - sqlite3.Row __contains__ checks values
+            new_folder = folder_id if set_folder_id else (row["folder_id"] if "folder_id" in row.keys() else None)  # noqa: SIM118
             new_page = active_page_id if active_page_id is not None else row["active_page_id"]
             new_vp = json.dumps(viewport.model_dump()) if viewport is not None else row["viewport_json"]
             new_sel = json.dumps(selection_ids) if selection_ids is not None else row["selection_ids_json"]
@@ -642,29 +393,42 @@ class WhiteboardDB(LectureRepoMixin, LearningRepoMixin):
         document_page: int | None = None,
         activate: bool = True,
     ) -> PageInfo:
+        with self._lock, self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            return self._create_page_tx(conn, session_id, title, background, document_id, document_page, activate)
+
+    def _create_page_tx(
+        self,
+        conn: sqlite3.Connection,
+        session_id: str,
+        title: str | None,
+        background: str,
+        document_id: str | None,
+        document_page: int | None,
+        activate: bool,
+    ) -> PageInfo:
         now = utc_now_iso()
         page_id = new_id("page")
-        with self._lock, self._connect() as conn:
-            existing = conn.execute("SELECT title FROM pages WHERE session_id = ?", (session_id,)).fetchall()
-            cnt = len(existing)
-            taken = {row["title"] for row in existing}
-            number = cnt + 1
-            while f"Trang {number}" in taken:
-                number += 1
-            page_title = title or f"Trang {number}"
-            conn.execute(
-                """
-                INSERT INTO pages (id, session_id, title, index_order, background, document_id, document_page, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (page_id, session_id, page_title, cnt, background, document_id, document_page, now),
-            )
-            if activate:
-                conn.execute("UPDATE sessions SET active_page_id=?, updated_at=? WHERE id=?", (page_id, now, session_id))
-            self._append_event_tx(conn, session_id, page_id, "system", "page_created", None, None, {"title": page_title})
-            conn.commit()
-            row = conn.execute("SELECT * FROM pages WHERE id = ?", (page_id,)).fetchone()
-            return self._row_to_page(row)
+        existing = conn.execute("SELECT title FROM pages WHERE session_id = ?", (session_id,)).fetchall()
+        cnt = len(existing)
+        taken = {row["title"] for row in existing}
+        number = cnt + 1
+        while f"Trang {number}" in taken:
+            number += 1
+        page_title = title or f"Trang {number}"
+        conn.execute(
+            """
+            INSERT INTO pages (id, session_id, title, index_order, background, document_id, document_page, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (page_id, session_id, page_title, cnt, background, document_id, document_page, now),
+        )
+        if activate:
+            conn.execute("UPDATE sessions SET active_page_id=?, updated_at=? WHERE id=?", (page_id, now, session_id))
+        self._append_event_tx(conn, session_id, page_id, "system", "page_created", None, None, {"title": page_title})
+        row = conn.execute("SELECT * FROM pages WHERE id = ?", (page_id,)).fetchone()
+        return self._row_to_page(row)
+
 
     def update_page(
         self, page_id: str, *, title: str | None = None, background: str | None = None, session_id: str | None = None,
@@ -787,7 +551,7 @@ class WhiteboardDB(LectureRepoMixin, LearningRepoMixin):
         return deleted
 
     def _next_revision(self, row: sqlite3.Row, data: dict[str, Any]) -> int:
-        col_rev = int(row["revision"] or 0) if "revision" in row.keys() else 0  # noqa: SIM118 - sqlite3.Row __contains__ checks values
+        col_rev = int(row["revision"] or 0) if "revision" in row.keys() else 0  # noqa: SIM118
         data_rev = int(data.get("revision", 0) or 0)
         return max(col_rev, data_rev) + 1
 
@@ -858,68 +622,82 @@ class WhiteboardDB(LectureRepoMixin, LearningRepoMixin):
         transaction_id: str | None = None,
         record_transaction: bool = True,
     ) -> BoardElement:
+        with self._lock, self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            return self._add_element_tx(conn, session_id, page_id, payload, transaction_id, record_transaction)
+
+    def _add_element_tx(
+        self,
+        conn: sqlite3.Connection,
+        session_id: str,
+        page_id: str,
+        payload: ElementCreate,
+        transaction_id: str | None = None,
+        record_transaction: bool = True,
+    ) -> BoardElement:
+        if not conn.execute("SELECT 1 FROM pages WHERE id = ? AND session_id = ?", (page_id, session_id)).fetchone():
+            raise KeyError(f"Page not found in session: {page_id}")
         now = utc_now_iso()
         tx_id = transaction_id or (new_id("tx") if record_transaction else None)
-        with self._lock, self._connect() as conn:
-            el_id = payload.id or new_id("el")
-            z = payload.zIndex if payload.zIndex is not None else self._next_z(conn, page_id)
-            el = BoardElement(
-                id=el_id,
-                pageId=page_id,
-                sessionId=session_id,
-                type=payload.type,
-                author=payload.author,
-                x=payload.x,
-                y=payload.y,
-                width=payload.width,
-                height=payload.height,
-                rotation=payload.rotation,
-                zIndex=z,
-                content=payload.content,
-                mathSource=payload.mathSource,
-                shapeType=payload.shapeType,
-                points=payload.points,
-                style=payload.style,
-                meta=payload.meta,
-                parentId=payload.parentId,
-                relatedElementIds=payload.relatedElementIds,
-                locked=payload.locked,
-                hidden=payload.hidden,
-                revision=1,
-                transactionId=tx_id,
-                createdAt=now,
-                updatedAt=now,
-            )
-            snapshot = [{"id": el.id, "before": None, "beforeDeleted": True, "after": el.model_dump(), "afterDeleted": False, "changedFields": list(self._TRACKED_ELEMENT_FIELDS)}]
+        el_id = payload.id or new_id("el")
+        z = payload.zIndex if payload.zIndex is not None else self._next_z(conn, page_id)
+        el = BoardElement(
+            id=el_id,
+            pageId=page_id,
+            sessionId=session_id,
+            type=payload.type,
+            author=payload.author,
+            x=payload.x,
+            y=payload.y,
+            width=payload.width,
+            height=payload.height,
+            rotation=payload.rotation,
+            zIndex=z,
+            content=payload.content,
+            mathSource=payload.mathSource,
+            shapeType=payload.shapeType,
+            points=payload.points,
+            style=payload.style,
+            meta=payload.meta,
+            parentId=payload.parentId,
+            relatedElementIds=payload.relatedElementIds,
+            locked=payload.locked,
+            hidden=payload.hidden,
+            revision=1,
+            transactionId=tx_id,
+            createdAt=now,
+            updatedAt=now,
+        )
+        snapshot = [{"id": el.id, "before": None, "beforeDeleted": True, "after": el.model_dump(), "afterDeleted": False, "changedFields": list(self._TRACKED_ELEMENT_FIELDS)}]
+        conn.execute(
+            """
+            INSERT INTO elements (id, session_id, page_id, type, author, z_index, data_json, revision, transaction_id, deleted, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, 0, ?, ?)
+            """,
+            (el.id, session_id, page_id, el.type, el.author, el.zIndex, json.dumps(el.model_dump(), ensure_ascii=False), tx_id, now, now),
+        )
+        if record_transaction and tx_id:
+            self._invalidate_redo_branch(conn, session_id, page_id, el.author, [el.id])
             conn.execute(
                 """
-                INSERT INTO elements (id, session_id, page_id, type, author, z_index, data_json, revision, transaction_id, deleted, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, 0, ?, ?)
+                INSERT INTO transactions (id, session_id, page_id, author, label, snapshot_json, changed_fields_json, undone, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?)
                 """,
-                (el.id, session_id, page_id, el.type, el.author, el.zIndex, json.dumps(el.model_dump(), ensure_ascii=False), tx_id, now, now),
+                (
+                    tx_id,
+                    session_id,
+                    page_id,
+                    el.author,
+                    f"add:{el.type}",
+                    json.dumps(snapshot, ensure_ascii=False),
+                    json.dumps({el.id: list(self._TRACKED_ELEMENT_FIELDS)}, ensure_ascii=False),
+                    now,
+                ),
             )
-            if record_transaction and tx_id:
-                self._invalidate_redo_branch(conn, session_id, page_id, el.author, [el.id])
-                conn.execute(
-                    """
-                    INSERT INTO transactions (id, session_id, page_id, author, label, snapshot_json, changed_fields_json, undone, created_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?)
-                    """,
-                    (
-                        tx_id,
-                        session_id,
-                        page_id,
-                        el.author,
-                        f"add:{el.type}",
-                        json.dumps(snapshot, ensure_ascii=False),
-                        json.dumps({el.id: list(self._TRACKED_ELEMENT_FIELDS)}, ensure_ascii=False),
-                        now,
-                    ),
-                )
-            conn.execute("UPDATE sessions SET updated_at=? WHERE id=?", (now, session_id))
-            self._append_event_tx(conn, session_id, page_id, el.author, "element_added", tx_id, el.id, el.model_dump())
-            conn.commit()
-            return el
+        conn.execute("UPDATE sessions SET updated_at=? WHERE id=?", (now, session_id))
+        self._append_event_tx(conn, session_id, page_id, el.author, "element_added", tx_id, el.id, el.model_dump())
+        return el
+
 
     def update_element(
         self,
@@ -935,19 +713,8 @@ class WhiteboardDB(LectureRepoMixin, LearningRepoMixin):
             if not row:
                 raise KeyError(f"Element not found: {element_id}")
             before = json.loads(row["data_json"])
-            updated = dict(before)
             patch_dict = patch.model_dump(exclude_none=True)
-            for k, v in patch_dict.items():
-                if k == "style" and isinstance(v, dict):
-                    merged = dict(updated.get("style") or {})
-                    merged.update(v)
-                    updated["style"] = merged
-                elif k == "meta" and isinstance(v, dict):
-                    merged = dict(updated.get("meta") or {})
-                    merged.update(v)
-                    updated["meta"] = merged
-                else:
-                    updated[k] = v
+            updated = merge_element_patch(before, patch_dict)
             updated["revision"] = self._next_revision(row, before)
             updated["updatedAt"] = now
             tx_id = transaction_id or (new_id("tx") if record_transaction else None)
@@ -984,7 +751,9 @@ class WhiteboardDB(LectureRepoMixin, LearningRepoMixin):
                     ),
                 )
             conn.execute("UPDATE sessions SET updated_at=? WHERE id=?", (now, el.sessionId))
-            self._append_event_tx(conn, el.sessionId, el.pageId, author, "element_updated", tx_id, el.id, {"id": el.id, "patch": patch_dict})
+            self._append_event_tx(conn, el.sessionId, el.pageId, author, "element_updated", tx_id, el.id, {
+                "id": el.id, "patch": patch_dict, "revision": el.revision, "updatedAt": el.updatedAt,
+            })
             conn.commit()
             return el
 
@@ -1108,6 +877,9 @@ class WhiteboardDB(LectureRepoMixin, LearningRepoMixin):
                 conn.execute("PRAGMA journal_mode=WAL;")
                 conn.execute("PRAGMA foreign_keys=ON;")
                 conn.execute("BEGIN IMMEDIATE")
+                session_pages = {row[0] for row in conn.execute("SELECT id FROM pages WHERE session_id = ?", (session_id,))}
+                if page_id not in session_pages:
+                    raise KeyError(f"Page not found in session: {page_id}")
 
                 existing = conn.execute("SELECT id FROM transactions WHERE id = ?", (tx_id,)).fetchone()
                 if existing:
@@ -1138,6 +910,8 @@ class WhiteboardDB(LectureRepoMixin, LearningRepoMixin):
                             raise ValueError("Batch action 'add' requires 'element'")
                         el_payload = ElementCreate(**raw_el) if isinstance(raw_el, dict) else raw_el
                         target_page = el_payload.pageId or page_id
+                        if target_page not in session_pages:
+                            raise KeyError(f"Page not found in session: {target_page}")
                         el_id = el_payload.id or new_id("el")
                         z = el_payload.zIndex if el_payload.zIndex is not None else self._next_z(conn, target_page)
                         el = BoardElement(
@@ -1196,7 +970,6 @@ class WhiteboardDB(LectureRepoMixin, LearningRepoMixin):
                         if act.get("expectedRevision") is not None and row["revision"] != act["expectedRevision"]:
                             raise ValueError(f"Element changed during layout: {target_id}")
                         before = json.loads(row["data_json"])
-                        updated = dict(before)
                         raw_patch = act.get("patch")
                         patch_dict: dict[str, Any] = {}
                         if isinstance(raw_patch, ElementPatch):
@@ -1207,17 +980,7 @@ class WhiteboardDB(LectureRepoMixin, LearningRepoMixin):
                             for k in ("x", "y", "width", "height"):
                                 if act.get(k) is not None:
                                     patch_dict[k] = act[k]
-                        for k, v in patch_dict.items():
-                            if k == "style" and isinstance(v, dict):
-                                merged = dict(updated.get("style") or {})
-                                merged.update(v)
-                                updated["style"] = merged
-                            elif k == "meta" and isinstance(v, dict):
-                                merged = dict(updated.get("meta") or {})
-                                merged.update(v)
-                                updated["meta"] = merged
-                            else:
-                                updated[k] = v
+                        updated = merge_element_patch(before, patch_dict)
                         updated["revision"] = self._next_revision(row, before)
                         updated["updatedAt"] = now
                         updated["transactionId"] = tx_id
@@ -1231,7 +994,9 @@ class WhiteboardDB(LectureRepoMixin, LearningRepoMixin):
                         snapshot.append({"id": target_id, "before": before, "beforeDeleted": False, "after": after_dump, "afterDeleted": False, "changedFields": cf})
                         changed_map[target_id] = list(dict.fromkeys([*changed_map.get(target_id, []), *cf]))
                         touched_ids.append(target_id)
-                        self._append_event_tx(conn, session_id, el.pageId, act_author, "element_updated", tx_id, target_id, {"id": target_id, "patch": patch_dict})
+                        self._append_event_tx(conn, session_id, el.pageId, act_author, "element_updated", tx_id, target_id, {
+                            "id": target_id, "patch": patch_dict, "revision": el.revision, "updatedAt": el.updatedAt,
+                        })
                         results.append({"op": op, "id": target_id, "ok": True, "element": after_dump})
                         broadcast_events.append({"type": "element_updated", "pageId": el.pageId, "element": after_dump})
 
@@ -1520,20 +1285,15 @@ class WhiteboardDB(LectureRepoMixin, LearningRepoMixin):
                         skipped_ids.append(el_id)
 
             conn.execute("UPDATE transactions SET undone=1 WHERE id=?", (tx["id"],))
-            self._append_event_tx(
-                conn,
-                session_id,
-                tx["page_id"],
-                tx["author"],
-                "transaction_undone",
-                tx["id"],
-                None,
-                {"label": tx["label"], "affectedIds": affected_ids, "conflicts": conflicts, "skippedIds": skipped_ids},
+            affected_pages = self._record_history_transition(
+                conn, tx, "transaction_undone", affected_ids,
+                {"conflicts": conflicts, "skippedIds": skipped_ids},
             )
             conn.commit()
             return {
                 "transactionId": tx["id"],
                 "pageId": tx["page_id"],
+                "affectedPageIds": affected_pages,
                 "author": tx["author"],
                 "label": tx["label"],
                 "affectedIds": affected_ids,
@@ -1645,22 +1405,56 @@ class WhiteboardDB(LectureRepoMixin, LearningRepoMixin):
                         ),
                     )
             conn.execute("UPDATE transactions SET undone=0 WHERE id=?", (tx["id"],))
-            self._append_event_tx(
-                conn,
-                session_id,
-                tx["page_id"],
-                tx["author"],
-                "transaction_redone",
-                tx["id"],
-                None,
-                {"label": tx["label"], "affectedIds": affected_ids},
-            )
+            affected_pages = self._record_history_transition(conn, tx, "transaction_redone", affected_ids, {})
             conn.commit()
-            return {"transactionId": tx["id"], "pageId": tx["page_id"], "author": tx["author"], "label": tx["label"], "affectedIds": affected_ids}
+            return {"transactionId": tx["id"], "pageId": tx["page_id"], "author": tx["author"], "label": tx["label"],
+                    "affectedIds": affected_ids, "affectedPageIds": affected_pages}
 
     # ------------------------------------------------------------------
     # Events & Questions
     # ------------------------------------------------------------------
+    def _record_history_transition(
+        self, conn: sqlite3.Connection, tx: sqlite3.Row, event_type: str, ids: list[str], details: dict[str, Any],
+    ) -> list[str]:
+        changes: dict[str, dict[str, Any]] = {tx["page_id"]: {}}
+        rows = conn.execute(
+            "SELECT id, page_id, data_json, deleted FROM elements WHERE session_id = ? AND id IN (SELECT value FROM json_each(?)) ORDER BY id",
+            (tx["session_id"], json.dumps(ids)),
+        )
+        for row in rows:
+            changes.setdefault(row["page_id"], {})[row["id"]] = None if row["deleted"] else json.loads(row["data_json"])
+        for page_id, elements in changes.items():
+            self._append_event_tx(conn, tx["session_id"], page_id, tx["author"], event_type, tx["id"], None, {
+                "label": tx["label"], "affectedIds": ids if page_id == tx["page_id"] else list(elements),
+                "elementChanges": elements, **details,
+            })
+        return list(changes)
+
+    def read_page_replay(self, session_id: str, page_id: str, limit: int) -> tuple[list[BoardEvent], list[BoardElement]]:
+        with self._connect() as conn:
+            conn.execute("BEGIN")
+            page = conn.execute("SELECT 1 FROM pages WHERE id = ? AND session_id = ?", (page_id, session_id)).fetchone()
+            if not page:
+                raise KeyError(page_id)
+            event_rows = conn.execute(
+                """SELECT * FROM events WHERE session_id = ? AND page_id = ? AND event_type IN
+                   ('element_added', 'element_updated', 'element_deleted', 'transaction_undone', 'transaction_redone')
+                   ORDER BY id LIMIT ?""",
+                (session_id, page_id, limit),
+            ).fetchall()
+            element_rows = conn.execute(
+                "SELECT data_json FROM elements WHERE page_id = ? AND deleted = 0 ORDER BY z_index", (page_id,),
+            ).fetchall()
+        return [self._row_to_event(row) for row in event_rows], [self._row_to_element(row) for row in element_rows]
+
+    @staticmethod
+    def _row_to_event(row: sqlite3.Row) -> BoardEvent:
+        return BoardEvent(
+            id=row["id"], sessionId=row["session_id"], pageId=row["page_id"], author=row["author"],
+            eventType=row["event_type"], transactionId=row["transaction_id"], elementId=row["element_id"],
+            payload=json.loads(row["payload_json"]), createdAt=row["created_at"],
+        )
+
     def get_student_board_revision(self, session_id: str, page_id: str) -> int:
         """Return a cheap revision cursor for edits made outside the running tutor."""
         with self._lock, self._connect() as conn:
@@ -1687,20 +1481,7 @@ class WhiteboardDB(LectureRepoMixin, LearningRepoMixin):
                     (session_id, limit),
                 ).fetchall()
                 rows = list(reversed(rows))
-            return [
-                BoardEvent(
-                    id=r["id"],
-                    sessionId=r["session_id"],
-                    pageId=r["page_id"],
-                    author=r["author"],
-                    eventType=r["event_type"],
-                    transactionId=r["transaction_id"],
-                    elementId=r["element_id"],
-                    payload=json.loads(r["payload_json"]),
-                    createdAt=r["created_at"],
-                )
-                for r in rows
-            ]
+            return [self._row_to_event(row) for row in rows]
 
     def _row_to_question(self, row: sqlite3.Row) -> QuestionRecord:
         bbox = json.loads(row["bbox_json"]) if row["bbox_json"] else None
@@ -1795,16 +1576,28 @@ class WhiteboardDB(LectureRepoMixin, LearningRepoMixin):
         page_count: int,
         extracted_text: list[str],
     ) -> dict[str, Any]:
-        now = utc_now_iso()
         with self._lock, self._connect() as conn:
-            conn.execute(
-                """
-                INSERT INTO documents (id, session_id, filename, stored_path, mime_type, page_count, extracted_text_json, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (doc_id, session_id, filename, stored_path, mime_type, page_count, json.dumps(extracted_text, ensure_ascii=False), now),
-            )
-            conn.commit()
+            return self._save_document_meta_tx(conn, doc_id, session_id, filename, stored_path, mime_type, page_count, extracted_text)
+
+    @staticmethod
+    def _save_document_meta_tx(
+        conn: sqlite3.Connection,
+        doc_id: str,
+        session_id: str,
+        filename: str,
+        stored_path: str,
+        mime_type: str,
+        page_count: int,
+        extracted_text: list[str],
+    ) -> dict[str, Any]:
+        now = utc_now_iso()
+        conn.execute(
+            """
+            INSERT INTO documents (id, session_id, filename, stored_path, mime_type, page_count, extracted_text_json, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (doc_id, session_id, filename, stored_path, mime_type, page_count, json.dumps(extracted_text, ensure_ascii=False), now),
+        )
         return {
             "id": doc_id,
             "sessionId": session_id,
@@ -1814,6 +1607,28 @@ class WhiteboardDB(LectureRepoMixin, LearningRepoMixin):
             "pageCount": page_count,
             "createdAt": now,
         }
+
+    def save_pdf_import(self, session_id: str, doc_id: str, path: Path, pdf: PreparedPdf) -> list[PageInfo]:
+        pages = []
+        with self._lock, self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            self._save_document_meta_tx(
+                conn, doc_id, session_id, path.name, str(path), "application/pdf", pdf["pageCount"], pdf["extractedText"],
+            )
+            for item in pdf["pages"]:
+                page_number = item["pageNumber"]
+                page = self._create_page_tx(
+                    conn, session_id, f"{path.name} - Tr.{page_number}", "blank", doc_id, page_number, not pages,
+                )
+                background = ElementCreate(
+                    type="pdf_page", author="system", x=60.0, y=40.0,
+                    width=item["width"], height=item["height"], zIndex=0, locked=True,
+                    content=f"/files/uploads/{doc_id}/{item['imageName']}",
+                    meta={"documentId": doc_id, "pageNumber": page_number},
+                )
+                self._add_element_tx(conn, session_id, page.id, background, record_transaction=False)
+                pages.append(page)
+        return pages
 
     def list_documents(self, session_id: str) -> list[dict[str, Any]]:
         with self._lock, self._connect() as conn:

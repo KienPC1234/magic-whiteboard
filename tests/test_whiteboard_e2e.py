@@ -140,12 +140,13 @@ def _isolated_server(data_dir: Path, db_path: Path, port: int | None = None) -> 
 def run_cli(base_url: str, *args: str) -> subprocess.CompletedProcess[str]:
     env = os.environ.copy()
     env["WHITEBOARD_URL"] = base_url
+    env["PYTHONIOENCODING"] = "utf-8"
     return subprocess.run(
         [sys.executable, str(ROOT / "tools" / "board.py"), *args],
         cwd=str(ROOT),
         env=env,
         capture_output=True,
-        text=True,
+        encoding="utf-8",
         check=True,
     )
 

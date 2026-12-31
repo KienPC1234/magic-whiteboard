@@ -98,7 +98,11 @@ def build_core_router(ctx: AppContext) -> APIRouter:
         return {"ok": True, "deleted": folder_id}
 
     @router.get("/api/state")
-    async def get_state(session_id: str | None = Query(default=None), page_id: str | None = Query(default=None)) -> dict[str, Any]:
+    async def get_state(
+        session_id: str | None = Query(default=None),
+        page_id: str | None = Query(default=None),
+        include_lecture: bool = False,
+    ) -> dict[str, Any]:
         sess = db.get_session(session_id)
         pages = db.list_pages(sess.id)
         if not pages:
@@ -109,7 +113,7 @@ def build_core_router(ctx: AppContext) -> APIRouter:
         elements = db.get_elements(active_pid)
         questions = db.list_questions(sess.id)
         docs = db.list_documents(sess.id)
-        return {
+        state = {
             "session": sess.model_dump(),
             "pages": [p.model_dump() for p in pages],
             "activePageId": active_pid,
@@ -119,6 +123,9 @@ def build_core_router(ctx: AppContext) -> APIRouter:
             "agentStatus": hub.agent_status,
             "agentBridgeSeenAt": hub.agent_bridge_seen_at,
         }
+        if include_lecture:
+            state["activeLecture"] = db.active_lecture_content(sess.id, active_pid)
+        return state
 
     @router.patch("/api/sessions/{session_id}")
     async def patch_session(session_id: str, payload: dict[str, Any]) -> dict[str, Any]:

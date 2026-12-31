@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 from pathlib import Path
-from typing import Any
+from typing import Any, Self
 
 import httpx
 import pytest
@@ -56,10 +56,10 @@ class _FakeAsyncClient:
         self._responses = responses
         self._captured = captured_payloads
 
-    async def __aenter__(self) -> _FakeAsyncClient:
+    async def __aenter__(self) -> Self:
         return self
 
-    async def __aexit__(self, *exc: Any) -> None:
+    async def __aexit__(self, *exc: object) -> None:
         return None
 
     def stream(self, method: str, url: str, headers: dict[str, str] | None = None, json: dict[str, Any] | None = None):
@@ -75,10 +75,10 @@ class _FakeStreamResponse:
         self._body = body
         self.status_code = status_code
 
-    async def __aenter__(self) -> _FakeStreamResponse:
+    async def __aenter__(self) -> Self:
         return self
 
-    async def __aexit__(self, *exc: Any) -> None:
+    async def __aexit__(self, *exc: object) -> None:
         return None
 
     async def aread(self) -> bytes:

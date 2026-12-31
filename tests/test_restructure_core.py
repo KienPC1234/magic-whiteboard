@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 from pathlib import Path
 
 import pytest
@@ -11,6 +12,7 @@ from fastapi.testclient import TestClient
 from whiteboard.context import SIMULATIONS_DIR
 from whiteboard.db import WhiteboardDB
 from whiteboard.math_sandbox import run_math_sandbox, validate_sandbox_code
+from whiteboard.openai_agent import OpenAICompatAgentSession
 from whiteboard.registry import find_simulation_entry, load_simulation_registry
 from whiteboard.server import create_app
 
@@ -46,14 +48,23 @@ def test_unified_simulation_registry_integrity():
     assert generic_matter is not None
 
     # Every iframe entry must point to an existing HTML file under simulations/
+    registry_source = (SIMULATIONS_DIR.parent / "web/src/components/widgets/WidgetRegistry.tsx").read_text(encoding="utf-8")
+    widget_map = registry_source.split("const widgets = {", 1)[1].split("\n};", 1)[0]
+    native_widgets = set(re.findall(r'^\s*"([^"\n]+)"\s*:', widget_map, re.MULTILINE))
+    assert len({item["id"] for item in comps}) == len(comps)
     for item in comps:
         assert item.get("id")
+        assert item.get("title")
+        assert isinstance(item.get("defaultParams", {}), dict)
+        assert all(isinstance(parameter, str) for parameter in item.get("parameters", []))
         assert item.get("renderer") in ("native", "iframe")
         if item["renderer"] == "iframe":
             url = str(item.get("url") or "")
             assert url.startswith("/simulations/")
             fname = url.removeprefix("/simulations/")
             assert (SIMULATIONS_DIR / fname).is_file(), f"Missing simulation file: {fname}"
+        else:
+            assert item.get("widgetKey", item["url"].removeprefix("native://")) in native_widgets
 
 
 def test_learning_loop_endpoints_and_memory_sync(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
@@ -97,6 +108,16 @@ def test_learning_loop_endpoints_and_memory_sync(tmp_path: Path, monkeypatch: py
     assert r_ex.status_code == 200
     ex_id = r_ex.json()["exercise"]["id"]
 
+    review_note = "Ghi chú riêng: ôn đạo hàm bằng đồ thị."
+    assert client.put("/api/memory/learning-progress.md", json={"content": review_note}).status_code == 200
+    ai_note = "Kiểm tra dấu trước khi đạo hàm."
+
+    async def broadcast(_event):
+        return None
+
+    agent = OpenAICompatAgentSession(sess_id, test_db, broadcast)
+    assert asyncio.run(agent._execute_tool("memory_update", {"filename": "mistakes.md", "content": ai_note}, {}))["ok"]
+
     # 3. Submit wrong answer, then right equivalent answer
     r_wrong = client.post(f"/api/learning/exercises/{ex_id}/submit", json={"answer": "2*x"})
     assert r_wrong.status_code == 200
@@ -130,4 +151,7 @@ def test_learning_loop_endpoints_and_memory_sync(tmp_path: Path, monkeypatch: py
     assert dash["stats"]["totalTopics"] == 1
     assert dash["stats"]["correctExercises"] == 1
     assert (test_mem / "review-schedule.md").is_file()
-    assert "Đạo hàm cơ bản" in (test_mem / "learning-progress.md").read_text(encoding="utf-8")
+    progress = (test_mem / "learning-progress.md").read_text(encoding="utf-8")
+    assert "Đạo hàm cơ bản" in progress
+    assert review_note in progress
+    assert ai_note in (test_mem / "mistakes.md").read_text(encoding="utf-8")

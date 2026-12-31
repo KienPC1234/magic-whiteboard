@@ -25,6 +25,7 @@ from ..models import (
     TeacherPointer,
     new_id,
 )
+from ..replay import page_replay, restored_board_events
 from ..screenshot import capture_live_screenshot, render_elements_fallback_png
 
 logger = logging.getLogger(__name__)
@@ -62,7 +63,10 @@ def build_board_router(ctx: AppContext) -> APIRouter:
             raise HTTPException(400, "No active page")
         if el.author == "agent":
             hub.mark_agent_seen("processing")
-        created = db.add_element(sess.id, pid, el)
+        try:
+            created = db.add_element(sess.id, pid, el)
+        except KeyError as exc:
+            raise HTTPException(404, str(exc)) from exc
         await hub.broadcast({"type": "element_added", "element": created.model_dump()})
         return created.model_dump()
 
@@ -132,14 +136,6 @@ def build_board_router(ctx: AppContext) -> APIRouter:
         if req.author == "agent":
             hub.mark_agent_seen("idle")
 
-        broadcast_errors: list[str] = []
-        for ev in result.get("events", []):
-            try:
-                await hub.broadcast(ev)
-            except Exception as exc:
-                logger.exception("Failed to broadcast batch event %s", ev.get("type"))
-                broadcast_errors.append(str(exc))
-
         response: dict[str, Any] = {
             "ok": True,
             "deduplicated": False,
@@ -147,8 +143,11 @@ def build_board_router(ctx: AppContext) -> APIRouter:
             "pageId": result["pageId"],
             "results": result["results"],
         }
-        if broadcast_errors:
-            response["broadcastWarning"] = "; ".join(broadcast_errors)
+        try:
+            await hub.broadcast_batch(result["events"])
+        except (RuntimeError, TypeError, ValueError) as exc:
+            logger.exception("Failed to broadcast committed transaction %s", result["transactionId"])
+            response["broadcastWarning"] = str(exc)
         return response
 
     @router.post("/api/undo")
@@ -157,8 +156,7 @@ def build_board_router(ctx: AppContext) -> APIRouter:
         res = db.undo_last(sess.id, author=author, page_id=page_id)
         if not res:
             return {"ok": False, "message": "Không còn thao tác để hoàn tác"}
-        elements = [e.model_dump() for e in db.get_elements(res["pageId"])]
-        await hub.broadcast({"type": "page_elements_replaced", "pageId": res["pageId"], "elements": elements, "reason": "undo", "author": res["author"]})
+        await hub.broadcast_batch(restored_board_events(db, sess.id, res, "undo"))
         return {"ok": True, **res, "conflicts": res.get("conflicts", []), "skippedIds": res.get("skippedIds", [])}
 
     @router.post("/api/redo")
@@ -167,8 +165,7 @@ def build_board_router(ctx: AppContext) -> APIRouter:
         res = db.redo_last(sess.id, author=author, page_id=page_id)
         if not res:
             return {"ok": False, "message": "Không còn thao tác để làm lại"}
-        elements = [e.model_dump() for e in db.get_elements(res["pageId"])]
-        await hub.broadcast({"type": "page_elements_replaced", "pageId": res["pageId"], "elements": elements, "reason": "redo", "author": res["author"]})
+        await hub.broadcast_batch(restored_board_events(db, sess.id, res, "redo"))
         return {"ok": True, **res, "conflicts": res.get("conflicts", []), "skippedIds": res.get("skippedIds", [])}
 
     @router.get("/api/selection")
@@ -198,6 +195,13 @@ def build_board_router(ctx: AppContext) -> APIRouter:
         sess = db.get_session(session_id)
         events = db.get_events(sess.id, limit=min(limit, 500), since_id=since_id)
         return {"sessionId": sess.id, "events": [e.model_dump() for e in events]}
+
+    @router.get("/api/sessions/{session_id}/pages/{page_id}/replay")
+    def get_replay(session_id: str, page_id: str) -> dict[str, Any]:
+        try:
+            return page_replay(db, session_id, page_id)
+        except KeyError as exc:
+            raise HTTPException(404, "Không tìm thấy trang.") from exc
 
     @router.post("/api/pointer")
     async def move_pointer(ptr: TeacherPointer) -> dict[str, Any]:

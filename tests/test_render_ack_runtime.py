@@ -30,6 +30,9 @@ class DummyWebSocket:
         self.sent: list[dict[str, Any]] = []
         self._on_send = on_send
 
+    async def accept(self) -> None:
+        return None
+
     async def send_text(self, raw: str) -> None:
         msg = json.loads(raw)
         self.sent.append(msg)
@@ -65,7 +68,7 @@ def test_pre_registration_before_broadcast_prevents_race() -> None:
             )
 
         ws = DummyWebSocket(on_send=ack_immediately)
-        hub._connections.add(ws)  # type: ignore[arg-type]
+        await hub.connect(ws)  # type: ignore[arg-type]
 
         exp = hub.register_render_expectation(
             "el_race",
@@ -102,12 +105,15 @@ def test_board_batch_waits_for_the_requesting_tab_and_event() -> None:
             item = msg["element"]
             observed_ids.append(msg["eventId"])
             matching = {"revision": item["revision"], "sessionId": msg["sessionId"], "pageId": msg["pageId"]}
+            pending = hub.pending_waiter_count
+            assert pending >= 1
             hub.record_element_ack(item["id"], "rendered", eventId=msg["eventId"], clientId="other-tab", **matching)
             hub.record_element_ack(item["id"], "rendered", eventId="older-event", clientId="requesting-tab", **matching)
-            assert hub.pending_waiter_count == 1
+            assert hub.pending_waiter_count == pending
             hub.record_element_ack(item["id"], "rendered", eventId=msg["eventId"], clientId="requesting-tab", **matching)
+            assert hub.pending_waiter_count == pending - 1
 
-        hub._connections.add(DummyWebSocket(on_send=acknowledge))  # type: ignore[arg-type]
+        await hub.connect(DummyWebSocket(on_send=acknowledge))  # type: ignore[arg-type]
         result = await broadcast_board_render_events(
             hub,
             hub.broadcast,
@@ -166,7 +172,7 @@ def test_failure_reaches_waiter_immediately_with_error() -> None:
     async def run() -> None:
         hub = ConnectionHub()
         ws = DummyWebSocket()
-        hub._connections.add(ws)  # type: ignore[arg-type]
+        await hub.connect(ws)  # type: ignore[arg-type]
 
         async def send_fail() -> None:
             hub.record_element_ack(
@@ -345,7 +351,7 @@ def test_timeout_returns_timeout_and_cleans_up() -> None:
     async def run() -> None:
         hub = ConnectionHub()
         ws = DummyWebSocket()
-        hub._connections.add(ws)  # type: ignore[arg-type]
+        await hub.connect(ws)  # type: ignore[arg-type]
 
         res = await register_and_wait_for_render(
             hub,
@@ -374,7 +380,7 @@ def test_batch_wait_mixed_results_and_tool_heuristics() -> None:
     async def run() -> None:
         hub = ConnectionHub()
         ws = DummyWebSocket()
-        hub._connections.add(ws)  # type: ignore[arg-type]
+        await hub.connect(ws)  # type: ignore[arg-type]
 
         async def emit_acks() -> None:
             await asyncio.sleep(0.01)

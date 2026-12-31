@@ -33,6 +33,7 @@ desktop.ini
 
 # Whiteboard runtime data, temporary exports & frontend builds
 data/
+*.before-v1-*.backup
 outputs/
 web/node_modules/
 web/dist/

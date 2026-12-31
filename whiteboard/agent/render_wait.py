@@ -8,12 +8,12 @@ from dataclasses import dataclass
 from time import monotonic
 from typing import Any
 
-from whiteboard.context import (
+from whiteboard.models import new_id
+from whiteboard.realtime import (
     DEFAULT_EXPECTED_ACK_STATUSES,
     ConnectionHub,
     RenderExpectation,
 )
-from whiteboard.models import new_id
 
 DEFAULT_RENDER_TIMEOUT = 2.0
 MIN_RENDER_TIMEOUT = 0.05

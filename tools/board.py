@@ -23,10 +23,10 @@ WORKSPACE_ROOT = Path(__file__).resolve().parent.parent
 if str(WORKSPACE_ROOT) not in sys.path:
     sys.path.insert(0, str(WORKSPACE_ROOT))
 
-from whiteboard.config import DEFAULT_BASE_URL, DEFAULT_HOST, DEFAULT_PORT
+from whiteboard.config import DATA_DIR, DEFAULT_BASE_URL, DEFAULT_HOST, DEFAULT_PORT
 
 DEFAULT_URL = DEFAULT_BASE_URL
-PID_FILE = WORKSPACE_ROOT / "data" / "server.pid"
+PID_FILE = DATA_DIR / "server.pid"
 
 
 def _client() -> httpx.Client:
@@ -34,7 +34,12 @@ def _client() -> httpx.Client:
 
 
 def _print_json(data: Any) -> None:
-    print(json.dumps(data, ensure_ascii=False, indent=2))
+    output = json.dumps(data, ensure_ascii=False, indent=2)
+    try:
+        output.encode(sys.stdout.encoding or "utf-8")
+    except UnicodeEncodeError:
+        output = json.dumps(data, ensure_ascii=True, indent=2)
+    print(output)
 
 
 def cmd_start(args: argparse.Namespace) -> int:
@@ -51,7 +56,7 @@ def cmd_start(args: argparse.Namespace) -> int:
         pass
 
     PID_FILE.parent.mkdir(parents=True, exist_ok=True)
-    log_path = WORKSPACE_ROOT / "data" / "server.log"
+    log_path = DATA_DIR / "server.log"
     creationflags = subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP if sys.platform == "win32" else 0
     with log_path.open("ab") as log_file:
         proc = subprocess.Popen(

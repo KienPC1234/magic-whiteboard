@@ -4,6 +4,12 @@ from __future__ import annotations
 
 from typing import Any, Protocol
 
+MAX_QUEUED_REQUESTS = 32
+
+
+class AgentQueueFull(RuntimeError):
+    """A new classroom request must wait for an existing one to leave the queue."""
+
 
 class AgentSessionProtocol(Protocol):
     session_id: str
