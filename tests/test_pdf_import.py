@@ -38,7 +38,8 @@ def test_pdf_import_renders_selection_and_indexes_the_whole_document(tmp_path, m
             assert bad.status_code == 400
             assert not list(uploads.iterdir())
 
-            response = client.post("/api/documents/import", params={"session_id": session_id, "page_range": "2,4"},
+            opening_page = db.get_session(session_id).activePageId
+            response = client.post("/api/documents/import", params={"session_id": session_id, "page_range": "2,4", "activate": False},
                                    files={"file": ("sample.pdf", _pdf_bytes(64), "application/pdf")})
             assert response.status_code == 200, response.text
             payload = response.json()
@@ -46,6 +47,8 @@ def test_pdf_import_renders_selection_and_indexes_the_whole_document(tmp_path, m
             output = uploads / payload["documentId"]
             assert sorted(path.name for path in output.iterdir()) == ["page_2.png", "page_4.png", "sample.pdf"]
             assert [page.documentPage for page in db.list_pages(session_id)][1:] == [2, 4]
+            assert [page["title"] for page in payload["pages"]] == ["PDF · Trang 2", "PDF · Trang 4"]
+            assert db.get_session(session_id).activePageId == opening_page
             match = db.search_documents(session_id, "Searchable content on page 64")[0]["matches"][0]
             assert match["pageNumber"] == 64 and match["pageId"] is None
 

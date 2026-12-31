@@ -1608,17 +1608,23 @@ class WhiteboardDB(LectureRepoMixin, LearningRepoMixin):
             "createdAt": now,
         }
 
-    def save_pdf_import(self, session_id: str, doc_id: str, path: Path, pdf: PreparedPdf) -> list[PageInfo]:
+    def save_pdf_import(
+        self, session_id: str, doc_id: str, path: Path, pdf: PreparedPdf, *, activate: bool = True,
+    ) -> list[PageInfo]:
         pages = []
         with self._lock, self._connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
+            document_index = 1 + conn.execute(
+                "SELECT COUNT(*) FROM documents WHERE session_id = ? AND mime_type = 'application/pdf'", (session_id,),
+            ).fetchone()[0]
+            label = "PDF" if document_index == 1 else f"PDF {document_index}"
             self._save_document_meta_tx(
                 conn, doc_id, session_id, path.name, str(path), "application/pdf", pdf["pageCount"], pdf["extractedText"],
             )
             for item in pdf["pages"]:
                 page_number = item["pageNumber"]
                 page = self._create_page_tx(
-                    conn, session_id, f"{path.name} - Tr.{page_number}", "blank", doc_id, page_number, not pages,
+                    conn, session_id, f"{label} · Trang {page_number}", "blank", doc_id, page_number, activate and not pages,
                 )
                 background = ElementCreate(
                     type="pdf_page", author="system", x=60.0, y=40.0,
@@ -1983,7 +1989,7 @@ class WhiteboardDB(LectureRepoMixin, LearningRepoMixin):
             return [self._row_to_chat(r) for r in reversed(rows)]
 
     def get_chat_history_before(self, session_id: str, user_message_id: str, limit: int = 6) -> list[tuple[str, str]]:
-        """Return completed pairs before this queued user message, regardless of reply order."""
+        """Return finished responses and saved partial lessons before this queued user message."""
         with self._lock, self._connect() as conn:
             rows = conn.execute(
                 """
@@ -1992,7 +1998,7 @@ class WhiteboardDB(LectureRepoMixin, LearningRepoMixin):
                 JOIN chat_messages AS a ON a.rowid = (
                     SELECT rowid FROM chat_messages
                     WHERE session_id = u.session_id AND request_id = u.request_id
-                      AND role = 'assistant' AND status = 'completed'
+                      AND role = 'assistant' AND status IN ('completed', 'partial')
                     ORDER BY rowid DESC LIMIT 1
                 )
                 WHERE u.session_id = ? AND u.role = 'user' AND u.status <> 'cancelled'

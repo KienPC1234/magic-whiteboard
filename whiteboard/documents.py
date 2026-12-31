@@ -48,11 +48,11 @@ class PdfImportService:
         self._slot = asyncio.Semaphore(1)
         self._executor: ProcessPoolExecutor | None = None
 
-    def _publish(self, session_id: str, doc_id: str, stored: Path, pdf: PreparedPdf) -> dict[str, Any]:
+    def _publish(self, session_id: str, doc_id: str, stored: Path, pdf: PreparedPdf, *, activate: bool) -> dict[str, Any]:
         target = self._uploads / doc_id
         stored.parent.rename(target)
         try:
-            pages = self._db.save_pdf_import(session_id, doc_id, target / stored.name, pdf)
+            pages = self._db.save_pdf_import(session_id, doc_id, target / stored.name, pdf, activate=activate)
         except BaseException:
             target.rename(stored.parent)
             raise
@@ -63,6 +63,7 @@ class PdfImportService:
 
     async def import_pdf(
         self, session_id: str, stream: BinaryIO, filename: str, page_range: str | None, max_pages: int,
+        *, activate: bool = True,
     ) -> dict[str, Any]:
         async with self._slot:
             doc_id = new_id("doc")
@@ -76,7 +77,9 @@ class PdfImportService:
                 pdf = await _finish_before_cleanup(asyncio.get_running_loop().run_in_executor(
                     self._executor, prepare_pdf_images, stored, page_range, max_pages,
                 ))
-                return await _finish_before_cleanup(asyncio.to_thread(self._publish, session_id, doc_id, stored, pdf))
+                return await _finish_before_cleanup(asyncio.to_thread(
+                    self._publish, session_id, doc_id, stored, pdf, activate=activate,
+                ))
 
     async def close(self) -> None:
         if self._executor is not None:

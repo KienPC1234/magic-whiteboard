@@ -204,6 +204,9 @@ export function ChatSidebar({
                   ? <RichText text={message.content} compact />
                   : message.content}
                 {message.status === "cancelled" && <p className="text-xs opacity-70">Đã dừng phản hồi</p>}
+                {message.status === "partial" && (
+                  <p className="text-xs opacity-70">Lượt giảng đã chạm giới hạn công cụ. Gửi “Tiếp tục” để nối bài.</p>
+                )}
                 {message.status === "error" && (
                   <div className="mt-1 space-y-1.5">
                     <p className="text-xs text-red-700 dark:text-red-300">{message.error || "Không nhận được phản hồi."}</p>

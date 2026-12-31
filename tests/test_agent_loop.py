@@ -70,6 +70,71 @@ def test_earlier_completed_turn_survives_a_burst_of_queued_user_messages(tmp_pat
     assert db.get_chat_history_before(session_id, current["id"]) == [("Câu đầu", "Kết quả đầu")]
 
 
+def test_pdf_lesson_saves_partial_progress_and_continues_on_the_same_lecture(tmp_path, monkeypatch):
+    db = WhiteboardDB(tmp_path / "lesson.db")
+    session = db.create_session("Nguyên hàm, tích phân")
+    page_id = session.activePageId
+    assert page_id is not None
+    db.save_document_meta("doc_math", session.id, "sgk.pdf", str(tmp_path / "sgk.pdf"), "application/pdf", 2,
+                          ["Nguyên hàm của f trên một khoảng.", "Tích phân và định lý Newton–Leibniz."])
+    requests = []
+    events = []
+
+    async def broadcast(event):
+        events.append(event)
+
+    def stream(mock_request):
+        payload = json.loads(mock_request.content)
+        requests.append(payload)
+        number = len(requests)
+        tool = None
+        if number == 1:
+            tool = ("create_lecture", {"title": "Nguyên hàm và tích phân"})
+        elif number in {2, 4}:
+            lecture = db.get_active_lecture(session.id, page_id)
+            assert lecture is not None
+            tool = ("add_lecture_step", {
+                "lectureId": lecture.id,
+                "title": "Ví dụ nguyên hàm" if number == 2 else "Tích phân xác định",
+                "narration": "Lấy đạo hàm để kiểm tra." if number == 2 else "Lấy hiệu hai giá trị của nguyên hàm.",
+            })
+        if tool:
+            choice = {"delta": {"tool_calls": [{"index": 0, "id": f"call_{number}", "function": {
+                "name": tool[0], "arguments": json.dumps(tool[1], ensure_ascii=False),
+            }}]}, "finish_reason": "tool_calls"}
+        else:
+            content = "Phần kế tiếp là tích phân xác định." if number == 3 else "Đã nối sang tích phân."
+            choice = {"delta": {"content": content}, "finish_reason": "stop"}
+        return httpx.Response(200, text=f"data: {json.dumps({'choices': [choice]})}\n\ndata: [DONE]\n\n")
+
+    new_client = httpx.AsyncClient
+    monkeypatch.setattr(openai_agent.httpx, "AsyncClient", lambda **_: new_client(transport=httpx.MockTransport(stream)))
+    monkeypatch.setattr(openai_agent, "load_llm_config", lambda: {"apiKey": "mock", "maxSteps": 2, "adaptiveTools": True})
+    monkeypatch.setattr(openai_agent, "resolve_api_key", lambda _: "mock")
+
+    async def run():
+        agent = openai_agent.OpenAICompatAgentSession(session.id, db, broadcast)
+        await agent.enqueue_message("Tôi muốn học nguyên hàm, tích phân", context={
+            "pageId": page_id, "lessonWorkspace": True, "topic": "Nguyên hàm, tích phân", "documentId": "doc_math",
+        })
+        await agent._runner
+        lecture = db.get_active_lecture(session.id, page_id)
+        assert lecture is not None
+        assert db.list_chat_messages(session.id)[-1]["status"] == "partial"
+        assert "Ví dụ nguyên hàm" in [step.title for step in db.list_lecture_steps(lecture.id)]
+        await agent.enqueue_message("Tiếp tục", context={"pageId": page_id, "lectureId": lecture.id})
+        await agent._runner
+        assert db.list_chat_messages(session.id)[-1]["status"] == "completed"
+        assert [step.title for step in db.list_lecture_steps(lecture.id)] == ["Ví dụ nguyên hàm", "Tích phân xác định"]
+
+    asyncio.run(run())
+    assert "PDF page 2 (indexed excerpt)" in requests[0]["messages"][-1]["content"]
+    assert "tools" not in requests[2]
+    assert any(event.get("status") == "PARTIAL" for event in events if event["type"] == "chat_done")
+    assert "Latest saved steps" in requests[3]["messages"][-1]["content"]
+    assert any(message["content"] == "Phần kế tiếp là tích phân xác định." for message in requests[3]["messages"])
+
+
 def test_queue_waits_for_user_message_before_starting_its_response(tmp_path, monkeypatch):
     db = WhiteboardDB(tmp_path / "published-queue.db")
     session = db.ensure_default_session()

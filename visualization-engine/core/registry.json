@@ -6,6 +6,135 @@
   "description": "Unified registry of native React 60fps widgets and standalone HTML5 interactive simulations.",
   "components": [
     {
+      "id": "matter-scene",
+      "widgetKey": "matter-scene",
+      "renderer": "native",
+      "catalog": "foundation",
+      "category": "foundation/physics",
+      "subject": "Vật lý",
+      "title": "Cảnh cơ học 2D Matter.js",
+      "url": "native://matter-scene",
+      "defaultParams": {
+        "title": "Con lắc kép tương tác",
+        "gravity": 9.8,
+        "running": true,
+        "walls": true,
+        "showVectors": true,
+        "showEnergy": true,
+        "bodies": [
+          { "id": "b1", "shape": "circle", "x": 380, "y": 120, "radius": 18, "mass": 2, "color": "#2563eb", "label": "m1" },
+          { "id": "b2", "shape": "circle", "x": 460, "y": 170, "radius": 15, "mass": 1.2, "color": "#ea580c", "label": "m2" }
+        ],
+        "constraints": [
+          { "pointA": [320, 42], "bodyB": "b1", "kind": "rod", "stiffness": 0.99 },
+          { "bodyA": "b1", "bodyB": "b2", "kind": "rod", "stiffness": 0.99 }
+        ]
+      },
+      "parameters": ["title", "gravity", "running", "walls", "showVectors", "showEnergy", "bodies", "constraints"],
+      "parameterHelp": {
+        "bodies": "Array (max 32): {id?, shape: 'circle'|'rect'|'polygon', x, y, radius?|w?|h?|sides?, angle? (deg), mass?, friction?, frictionAir?, restitution?, vx?, vy?, isStatic?, color?, label?}. Logical canvas is 640x360.",
+        "constraints": "Array (max 24): {bodyA?, pointA?: [x,y], bodyB?, pointB?: [x,y], length?, stiffness?, damping?, kind?: 'rod'|'spring', color?}.",
+        "gravity": "0..20 m/s^2.",
+        "showVectors": "Draw velocity arrowheads.",
+        "showEnergy": "Show live KE, PE, total mechanical energy, and collision count."
+      },
+      "supportsPostMessage": false,
+      "goal": "JSON-driven 2D rigid-body physics sandbox with mouse dragging/throwing, inclined planes, springs, double pendulums, collision events, velocity arrows, and live energy readout."
+    },
+    {
+      "id": "mafs-scene",
+      "widgetKey": "mafs-scene",
+      "renderer": "native",
+      "catalog": "foundation",
+      "category": "foundation/math",
+      "subject": "Toán học",
+      "title": "Hệ tọa độ tương tác Mafs",
+      "url": "native://mafs-scene",
+      "defaultParams": {
+        "title": "Đồ thị và vector trên hệ tọa độ",
+        "caption": "Kéo điểm để khám phá",
+        "viewBox": { "x": [-5, 5], "y": [-4, 4] },
+        "curves": [{ "fn": "sin(x)", "color": "#2563eb" }],
+        "vectors": [{ "from": [0, 0], "to": [2, 1.5], "color": "#ea580c", "label": "v" }],
+        "points": [{ "x": 1, "y": 2, "color": "#059669", "label": "P", "movable": true }]
+      },
+      "parameters": ["title", "caption", "viewBox", "curves", "vectors", "points", "segments", "circles", "zoom"],
+      "parameterHelp": {
+        "curves": "[{fn, color?, style?: 'solid'|'dashed', weight?}]. Allowed: + - * / ^, sin/cos/tan/sqrt/abs/exp/log/pi/e.",
+        "vectors": "[{from?: [x,y], to: [x,y], color?, label?}].",
+        "points": "[{x, y, color?, label?, movable?: boolean}].",
+        "segments": "[{from: [x,y], to: [x,y], color?, style?}].",
+        "circles": "[{center: [x,y], radius, color?, fillOpacity?}].",
+        "viewBox": "{x: [min, max], y: [min, max]}."
+      },
+      "supportsPostMessage": false,
+      "goal": "Interactive Cartesian plane for continuous curves, vectors, geometry, and draggable points."
+    },
+    {
+      "id": "function-plot",
+      "widgetKey": "function-plot",
+      "renderer": "native",
+      "catalog": "foundation",
+      "category": "foundation/math",
+      "subject": "Toán học",
+      "title": "Đồ thị hàm số Function Plot",
+      "url": "native://function-plot",
+      "defaultParams": {
+        "title": "Hàm số và tiếp tuyến",
+        "xDomain": [-5, 5],
+        "yDomain": [-4, 4],
+        "grid": true,
+        "data": [
+          {
+            "fn": "x^2 - 1",
+            "derivative": { "fn": "2 * x", "updateOnMouseMove": true }
+          }
+        ]
+      },
+      "parameters": ["title", "xDomain", "yDomain", "xLabel", "yLabel", "grid", "disableZoom", "data", "annotations"],
+      "parameterHelp": {
+        "data": "function-plot traces: fn, fnType ('linear'|'implicit'|'parametric'|'polar'|'points'|'vector'), closed (shade), derivative ({fn, x0?, updateOnMouseMove?}), secants.",
+        "xDomain": "[min, max].",
+        "yDomain": "[min, max].",
+        "annotations": "[{x?, y?, text}]."
+      },
+      "supportsPostMessage": false,
+      "goal": "Accurate math graphing with automatic discontinuity/asymptote handling, implicit/parametric curves, live tangents, and deep zoom."
+    },
+    {
+      "id": "plotly-chart",
+      "widgetKey": "plotly-chart",
+      "renderer": "native",
+      "catalog": "foundation",
+      "category": "foundation/science",
+      "subject": "Khoa học",
+      "title": "Biểu đồ khoa học 2D/3D Plotly",
+      "url": "native://plotly-chart",
+      "defaultParams": {
+        "title": "Mặt 3D z = sin(x) * cos(y)",
+        "data": [
+          {
+            "type": "surface",
+            "z": [
+              [0, 0.5, 0.8, 0.5, 0],
+              [0.5, 0.8, 1, 0.8, 0.5],
+              [0.8, 1, 0.7, 1, 0.8],
+              [0.5, 0.8, 1, 0.8, 0.5],
+              [0, 0.5, 0.8, 0.5, 0]
+            ]
+          }
+        ],
+        "layout": {}
+      },
+      "parameters": ["title", "data", "layout"],
+      "parameterHelp": {
+        "data": "Plotly traces: surface (3D), scatter3d (WebGL 3D), heatmap, contour, scattergl (large data), histogram, box.",
+        "layout": "Optional Plotly layout object (auto-synced to light/dark theme)."
+      },
+      "supportsPostMessage": false,
+      "goal": "Interactive 2D/3D scientific plots, rotatable surfaces, contours, heatmaps, and WebGL large datasets."
+    },
+    {
       "id": "step-sequence",
       "widgetKey": "step-sequence",
       "renderer": "native",

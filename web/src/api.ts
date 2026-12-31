@@ -169,13 +169,14 @@ export const api = {
   importDocument: async (
     sessionId: string,
     file: File,
-    options?: { pageRange?: string; maxPages?: number }
+    options?: { pageRange?: string; maxPages?: number; activate?: boolean }
   ) => {
     const form = new FormData();
     form.append("file", file);
     const params = new URLSearchParams({ session_id: sessionId });
     if (options?.pageRange?.trim()) params.set("page_range", options.pageRange.trim());
     if (typeof options?.maxPages === "number") params.set("max_pages", String(options.maxPages));
+    if (options?.activate === false) params.set("activate", "false");
     const res = await fetch(`/api/documents/import?${params.toString()}`, {
       method: "POST",
       body: form,

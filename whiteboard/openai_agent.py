@@ -500,7 +500,8 @@ class OpenAICompatAgentSession:
                             {
                                 "role": "system",
                                 "content": (reason_for_final or "The tool-round limit was reached.")
-                                + " Summarize the available results and state what remains.",
+                                + " Summarize the saved result. If the lesson is unfinished, name the exact concept or worked example to start with next. "
+                                  "Do not ask the learner to choose the scope again if it is already clear.",
                             }
                         )
                     if cfg.get("thinkingEnabled") and "deepseek" in model.lower():
@@ -838,12 +839,17 @@ class OpenAICompatAgentSession:
                         highlightIds=pending_teaching_visuals,
                     ))
                     await self.broadcast({"type": "lecture_step_added", "lectureId": created_lecture_id, "step": step.model_dump()})
+            lesson_limited = hit_step_limit and (
+                bool(req.context.get("lessonWorkspace")) or intent in {
+                    TeachingIntent.NEW_TOPIC, TeachingIntent.FULL_LESSON, TeachingIntent.CONTINUE_LESSON,
+                }
+            )
             if not final_text and hit_step_limit:
-                final_text = "Đã đạt giới hạn bước gọi công cụ. Bạn hãy kiểm tra kết quả đã cập nhật trên bảng."
+                final_text = "Đã lưu phần làm được trên bảng. Bạn có thể gửi “Tiếp tục” để học tiếp."
             row = self.db.update_chat_message(
                 assistant_msg["id"],
                 content=final_text or "Đã hoàn thành.",
-                status="completed",
+                status="partial" if lesson_limited else "completed",
                 duration_seconds=dur,
             )
             await self.broadcast(
@@ -852,7 +858,7 @@ class OpenAICompatAgentSession:
                     "sessionId": self.session_id,
                     "message": row,
                     "requestId": req.request_id,
-                    "status": "SUCCESS",
+                    "status": "PARTIAL" if lesson_limited else "SUCCESS",
                     "durationSeconds": dur,
                 }
             )
@@ -860,8 +866,9 @@ class OpenAICompatAgentSession:
             if req_qid and req_qid not in answered_qids and final_text:
                 await self._answer_question(req_qid, final_text)
             self.last_error = None
-            metrics["status"] = "completed"
-            await self.set_status("IDLE", "Sẵn sàng.", run_id=run_id, request_id=req.request_id)
+            metrics["status"] = "partial" if lesson_limited else "completed"
+            message = "Đã lưu tiến độ. Gửi “Tiếp tục” để học phần kế tiếp." if lesson_limited else "Sẵn sàng."
+            await self.set_status("IDLE", message, run_id=run_id, request_id=req.request_id)
         except asyncio.CancelledError:
             metrics["status"] = "cancelled"
             self.db.update_chat_message(assistant_msg["id"], status="cancelled", content=self.active_text_buf)

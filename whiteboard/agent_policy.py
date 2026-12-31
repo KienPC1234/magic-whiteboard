@@ -40,7 +40,7 @@ LOAD_TOOLS = {
 INTENTS = {
     "board": r"\b(bang|board|khoanh|vung chon|chon doi tuong|anh|pdf|sgk|sach|tai lieu|giu nguyen net|viet len|ghi chu|so do|highlight|annotate)\b",
     "lecture": r"\b(bai giang|bai moi|giang bai|giang ve|lecture|buoi hoc|tiep tuc buoc)\b",
-    "simulation": r"\b(mo phong|thi nghiem ao|do thi|truc quan|simulation|matter|mafs|plot|graph|visualize|matplotlib|heatmap|ban do nhiet|duong dong muc|mat 3d)\b",
+    "simulation": r"\b(mo phong|thi nghiem ao|do thi|bieu do|truc quan|simulation|matter|mafs|plotly|function-plot|plot|graph|visualize|matplotlib|heatmap|ban do nhiet|duong dong muc|mat 3d|3d|vector|tiem can|tiep tuyen|ham an|ham so|ma tran|bang so sanh|flashcard|trac nghiem)\b",
     "compute": r"\b(tinh|giai|kiem chung|kiem tra|chung minh|dao ham|tich phan|xac suat|don vi|thuat toan|sympy|compute|verify|solve)\b",
     "study": r"\b(luyen tap|bai tap|cham bai|kiem tra kien thuc|quiz|exercise|practice)\b",
     "memory": r"\b(bo nho|ghi nho|nho giup|tien do|lo hong|memory|mastery)\b",

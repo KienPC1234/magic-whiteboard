@@ -12,6 +12,10 @@ const StepSequenceWidget = lazy(() => import("./StepSequenceWidget").then((modul
 const DataTableWidget = lazy(() => import("./DataTableWidget").then((module) => ({ default: module.DataTableWidget })));
 const RecallCardWidget = lazy(() => import("./RecallCardWidget").then((module) => ({ default: module.RecallCardWidget })));
 const FormulaExplorerWidget = lazy(() => import("./FormulaExplorerWidget").then((module) => ({ default: module.FormulaExplorerWidget })));
+const MafsSceneWidget = lazy(() => import("./MafsSceneWidget").then((module) => ({ default: module.MafsSceneWidget })));
+const FunctionPlotWidget = lazy(() => import("./FunctionPlotWidget").then((module) => ({ default: module.FunctionPlotWidget })));
+const PlotlyWidget = lazy(() => import("./PlotlyWidget").then((module) => ({ default: module.PlotlyWidget })));
+const MatterSceneWidget = lazy(() => import("./MatterSceneWidget").then((module) => ({ default: module.MatterSceneWidget })));
 
 const widgets = {
   "matter-physics": MatterPhysicsWidget,
@@ -25,6 +29,10 @@ const widgets = {
   "data-table": DataTableWidget,
   "recall-card": RecallCardWidget,
   "formula-explorer": FormulaExplorerWidget,
+  "mafs-scene": MafsSceneWidget,
+  "function-plot": FunctionPlotWidget,
+  "plotly-chart": PlotlyWidget,
+  "matter-scene": MatterSceneWidget,
 };
 
 type WidgetKey = keyof typeof widgets;

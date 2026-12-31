@@ -161,7 +161,7 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "add_plot",
-            "description": "Plot interactive y series against shared x coordinates.",
+            "description": "Plot discrete tabular/statistical data (bar, comparison series, time series, categorical charts) via Recharts. DO NOT overuse for continuous math functions, asymptotes, implicit curves, vectors, or 3D surfaces: prefer add_simulation with simKey 'mafs-scene' (vectors/draggable points/Cartesian geometry), 'function-plot' (continuous math, asymptotes, tangents, implicit/parametric curves), or 'plotly-chart' (3D surfaces, heatmaps, contours, WebGL scientific plots).",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -198,7 +198,7 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
                 "properties": {
                     "simKey": {
                         "type": "string",
-                        "description": "ID or widgetKey from get_simulation_catalog, e.g. derivative-tangent or heat-engine-flow.",
+                        "description": "Foundation simKey (matter-scene, mafs-scene, function-plot, plotly-chart, step-sequence, data-table, recall-card, formula-explorer) or preset ID from get_simulation_catalog.",
                     },
                     "title": {"type": "string"},
                     "params": {
@@ -765,7 +765,7 @@ TOOL_SCHEMAS.append({
     "type": "function",
     "function": {
         "name": "add_python_figure",
-        "description": "Render a numeric grid as a PNG heatmap, contour plot, or static 3D surface. Each cell is values[y][x]. Use add_plot for interactive 2D plots.",
+        "description": "Render a numeric grid as a static PNG heatmap, contour plot, or 3D surface. Prefer add_simulation with simKey 'plotly-chart' for interactive 3D/heatmap/contour, 'function-plot' or 'mafs-scene' for continuous math/vectors, and add_plot only for discrete tabular data.",
         "parameters": {
             "type": "object",
             "properties": {

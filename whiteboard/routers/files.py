@@ -46,6 +46,7 @@ def build_files_router(ctx: AppContext, pdf_importer: PdfImportService) -> APIRo
         session_id: str | None = None,
         page_range: str | None = Query(default=None),
         max_pages: int = Query(default=20, ge=1, le=50),
+        activate: bool = True,
     ) -> dict[str, Any]:
         sess = db.get_session(session_id)
         filename = Path(file.filename or "upload.bin").name
@@ -55,7 +56,7 @@ def build_files_router(ctx: AppContext, pdf_importer: PdfImportService) -> APIRo
 
         if ext == "pdf":
             try:
-                info = await pdf_importer.import_pdf(sess.id, file.file, filename, page_range, max_pages)
+                info = await pdf_importer.import_pdf(sess.id, file.file, filename, page_range, max_pages, activate=activate)
             except UploadTooLarge as exc:
                 raise HTTPException(413, str(exc)) from exc
             except InvalidPdf as exc:

@@ -1942,15 +1942,18 @@ export default function App() {
           setNewSessionFolderId(null);
           let targetPageId: string | undefined = res.pages?.[0]?.id;
           let importedAttachment: string | undefined;
+          let importedDocumentId: string | undefined;
           let importedImage: BoardElement | undefined;
           if (options.attachmentFile) {
             showToast(`Đang nhập ${options.attachmentFile.name}…`);
             try {
               const imp = await api.importDocument(res.session.id, options.attachmentFile, {
                 pageRange: options.pageRange,
+                activate: !options.prompt,
               });
-              targetPageId = imp.pages?.[0]?.id ?? targetPageId;
+              if (!options.prompt) targetPageId = imp.pages?.[0]?.id ?? targetPageId;
               importedAttachment = options.attachmentFile.name;
+              importedDocumentId = imp.documentId;
               importedImage = imp.element;
               if (imp.truncated) {
                 showToast(`Đã nhập ${imp.importedPages}/${imp.pageCount} trang từ ${options.attachmentFile.name}.`);
@@ -1974,6 +1977,7 @@ export default function App() {
                   context: {
                     pageId: targetPageId, clientId, subject: res.session.subject, topic: title, startLearning: true,
                     lessonWorkspace: true, organizeLesson, automaticTitle: !options.customTitle,
+                    ...(importedDocumentId ? { documentId: importedDocumentId } : {}),
                     ...(importedImage ? { selectedIds: [importedImage.id], selectionBox: getElementBBox(importedImage) } : {}),
                     educationalLevel: options.level || undefined,
                     additionalRequirements: options.goal || undefined,

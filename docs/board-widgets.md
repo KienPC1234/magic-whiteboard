@@ -1,121 +1,148 @@
-# Widget nền tảng của MagicBoard
+# MagicBoard Foundation Widgets
 
-Ưu tiên dùng **6 công cụ nền tảng** dưới đây thay vì tạo widget riêng cho từng bài học. Chỉ gọi preset chuyên biệt (qua `get_simulation_catalog`) khi cần mô phỏng vật lý/giải tích chuyên sâu đã có sẵn.
+Prefer these reusable JSON-driven **foundation primitives** over creating domain-specific widgets. Call specialized presets (via `get_simulation_catalog`) only when a built-in quantitative physics/calculus simulation is needed.
 
-## Bảng chọn nhanh
+## Quick Selection Matrix
 
-| Nhu cầu | Công cụ | Ngữ cảnh gia sư nhận được |
+| Need | Tool / `simKey` | Context Returned to Tutor |
 | --- | --- | --- |
-| Quy trình ngắn, cần chọn từng khối trên bảng | `add_flowchart` với `labels` | ID, nhãn từng khối và bước giảng |
-| Sơ đồ phân nhánh, luồng, trạng thái, class, ER, mindmap | `add_mermaid_diagram` (`title`, `source`) | Mã Mermaid (hỗ trợ `flowchart`, `graph`, `sequenceDiagram`, `stateDiagram-v2`, `classDiagram`, `erDiagram`, `mindmap`, tự theo theme sáng/tối) |
-| Đồ thị số liệu, hàm số, cột, miền, phân tán | `add_plot` | Tiêu đề, trục, series, `referenceLines` tùy chọn |
-| Trình diễn từng bước / giải thích từng pha / đoạn mã | `add_simulation` với `simKey: "step-sequence"` | Bước hiện tại, tiêu đề và nội dung đang mở |
-| Bảng so sánh, số liệu, bảng biến thiên hoặc ma trận | `add_simulation` với `simKey: "data-table"` | Hàng/cột đang chọn, số hàng và số cột |
-| Flashcard lật đáp án hoặc câu hỏi trắc nghiệm trên bảng | `add_simulation` với `simKey: "recall-card"` | Mục đang xem, phương án đã chọn và kết quả đúng/sai |
-| Khám phá công thức bất kỳ bằng thanh trượt tham số | `add_simulation` với `simKey: "formula-explorer"` | Giá trị hiện tại của từng tham số |
-| Mô phỏng chuyên biệt có sẵn (con lắc, ném xiên, tiếp tuyến, Riemann...) | `get_simulation_catalog`, rồi `add_simulation` | Trạng thái thực tế của mô phỏng |
+| Short editable flow with selectable blocks | `add_flowchart` (`nodes`, `edges`) | Block IDs, labels, linked lecture step |
+| Branching flows, sequence, state, class, ER, mindmap | `add_mermaid_diagram` (`title`, `source`) | Mermaid source (`flowchart`, `graph`, `sequenceDiagram`, `stateDiagram-v2`, `classDiagram`, `erDiagram`, `mindmap`; auto light/dark theme) |
+| Discrete data, bar charts, comparisons, time series | `add_plot` (Recharts) | Title, axes, series, optional `referenceLines` |
+| Custom 2D mechanics (inclined planes, springs, double pendulum, drag/throw, collisions) | `add_simulation("matter-scene")` | `bodies`, `constraints` (`rod`/`spring`), live energy & collision count |
+| Cartesian plane, vectors, draggable points, 2D geometry | `add_simulation("mafs-scene")` | `curves`, `vectors`, `points` (with `movable`), `segments`, `circles` |
+| Accurate continuous math, asymptotes (`1/x`, `tan`), implicit/parametric/polar, live tangents, deep zoom | `add_simulation("function-plot")` | `data` traces (`fn`, `fnType`, `closed`, `derivative`, `secants`) |
+| Interactive 3D surfaces, 3D scatter, contours, heatmaps, WebGL large datasets | `add_simulation("plotly-chart")` | `data` traces (`surface`, `scatter3d`, `heatmap`, `contour`, `scattergl`), `layout` |
+| Step-by-step walkthrough / algorithm trace | `add_simulation("step-sequence")` | Current step index, title, and body |
+| Comparison table, data grid, matrix | `add_simulation("data-table")` | Highlighted row/col/cells, dimensions |
+| Flashcard flip or multiple-choice quiz on board | `add_simulation("recall-card")` | Current item, selected answer, score |
+| Interactive formula with parameter sliders | `add_simulation("formula-explorer")` | Current slider values and computed outputs |
+| Built-in physics/calculus presets (pendulum, projectile, tangent, Riemann) | `get_simulation_catalog`, then `add_simulation` | Live simulation state |
 
-Tạo phần giải thích trước khi chèn hình liên quan. Khi bài có nhiều bước, truyền `lectureStepId` để người học bấm vào khối và mở đúng lời giảng. Dùng `highlightIds` khi một bước giải thích trực tiếp một phần tử đã có.
+Create the lecture explanation before inserting related visuals. Pass `lectureStepId` for multi-step lessons so clicking a block jumps to its step. Use `highlightIds` when a step explains an existing element.
 
-## Mẫu gọi JSON cho 4 widget nền tảng
+## Compact JSON Schemas
 
-### 1. `step-sequence` (theo bước)
+### 1. `mafs-scene` (Descartes plane / vectors / draggable points)
+
+```json
+{
+  "simKey": "mafs-scene",
+  "title": "Vector sum",
+  "params": {
+    "viewBox": {"x": [-5, 5], "y": [-4, 4]},
+    "curves": [{"fn": "sin(x)", "color": "#2563eb"}],
+    "vectors": [{"from": [0, 0], "to": [2, 1.5], "label": "v"}],
+    "points": [{"x": 1, "y": 2, "label": "P", "movable": true}]
+  }
+}
+```
+
+### 2. `function-plot` (D3 math plotter)
+
+```json
+{
+  "simKey": "function-plot",
+  "title": "Curve and tangent",
+  "params": {
+    "xDomain": [-5, 5],
+    "yDomain": [-4, 4],
+    "data": [{"fn": "1 / x"}, {"fn": "x^2 - 1", "derivative": {"fn": "2 * x", "updateOnMouseMove": true}}]
+  }
+}
+```
+
+### 3. `plotly-chart` (2D/3D WebGL scientific)
+
+```json
+{
+  "simKey": "plotly-chart",
+  "title": "3D Surface",
+  "params": {
+    "data": [{"type": "surface", "z": [[0, 0.5, 0], [0.5, 1, 0.5], [0, 0.5, 0]]}],
+    "layout": {}
+  }
+}
+```
+
+### 4. `step-sequence`
 
 ```json
 {
   "simKey": "step-sequence",
-  "title": "Các bước giải phương trình",
-  "lectureStepId": "<ID bước>",
+  "title": "Solving steps",
   "params": {
     "index": 0,
     "steps": [
-      {"title": "Đọc đầu vào", "body": "Xác định dữ liệu và điều kiện."},
-      {"title": "Biến đổi", "body": "Quan sát biểu thức sau phép biến đổi.", "code": "2x = 8 => x = 4"},
-      {"title": "Kiểm tra", "body": "Thay nghiệm ngược lại vào phương trình gốc."}
+      {"title": "Read input", "body": "Identify givens and constraints."},
+      {"title": "Transform", "body": "Isolate variable.", "code": "2x = 8 => x = 4"}
     ]
   }
 }
 ```
 
-Cập nhật bước từ bài giảng hoặc agent: `set_simulation_params(elementId, {"index": 1})`.
-
-### 2. `data-table` (bảng / so sánh / ma trận)
+### 5. `data-table`
 
 ```json
 {
   "simKey": "data-table",
-  "title": "So sánh tìm kiếm tuyến tính và nhị phân",
+  "title": "Search complexity",
   "params": {
     "mode": "compare",
-    "headers": ["Tiêu chí", "Tuyến tính", "Nhị phân"],
-    "rows": [
-      ["Điều kiện mảng", "Không cần sắp xếp", "Bắt buộc đã sắp xếp"],
-      ["Thời gian", "O(n)", "O(log n)"]
-    ],
+    "headers": ["Criterion", "Linear", "Binary"],
+    "rows": [["Sorted input?", "No", "Yes"], ["Time", "O(n)", "O(log n)"]],
     "highlightRow": 1,
-    "highlightCells": [{"row": 1, "col": 2, "color": "#10b981"}],
-    "caption": "Bấm vào hàng hoặc cột để làm nổi bật khi thảo luận."
+    "highlightCells": [{"row": 1, "col": 2, "color": "#10b981"}]
   }
 }
 ```
 
-Với ma trận, đặt `"mode": "matrix"`, bỏ `headers` và chỉ truyền `rows` (tối đa 40 hàng × 16 cột).
+For matrices, set `"mode": "matrix"`, omit `headers`, and pass `rows` (max 40 rows x 16 cols).
 
-### 3. `recall-card` (flashcard / trắc nghiệm)
-
-Chế độ trắc nghiệm (`"mode": "quiz"`):
+### 6. `recall-card`
 
 ```json
 {
   "simKey": "recall-card",
-  "title": "Kiểm tra nhanh đạo hàm",
+  "title": "Quick quiz",
   "params": {
     "mode": "quiz",
     "index": 0,
-    "items": [
-      {
-        "prompt": "Đạo hàm của f(x) = x³ là gì?",
-        "options": ["x²", "3x²", "3x", "x³/3"],
-        "answerIndex": 1,
-        "explanation": "Quy tắc lũy thừa: (xⁿ)' = n·xⁿ⁻¹."
-      }
-    ]
+    "items": [{"prompt": "d/dx (x^3) = ?", "options": ["x^2", "3x^2", "3x", "x^3/3"], "answerIndex": 1, "explanation": "Power rule."}]
   }
 }
 ```
 
-Chế độ flashcard (`"mode": "flashcard"`): dùng `{prompt, answer, hint?, explanation?, lang?}` (tối đa 32 mục). Có hỗ trợ đọc giọng nói trình duyệt nếu có `speechSynthesis`.
+For flashcards, set `"mode": "flashcard"` with `{prompt, answer, hint?, explanation?, lang?}` (max 32 items).
 
-### 4. `formula-explorer` (thanh trượt công thức tổng quát)
+### 7. `formula-explorer`
 
 ```json
 {
   "simKey": "formula-explorer",
-  "title": "Định luật Ôm",
+  "title": "Ohm's Law",
   "params": {
-    "formulaNote": "I = U / R, P = U² / R",
+    "formulaNote": "I = U / R, P = U^2 / R",
     "sliders": [
-      {"key": "U", "label": "Hiệu điện thế U", "min": 1, "max": 24, "step": 0.5, "value": 12, "unit": "V"},
-      {"key": "R", "label": "Điện trở R", "min": 1, "max": 20, "step": 0.5, "value": 4, "unit": "Ω"}
+      {"key": "U", "label": "Voltage U", "min": 1, "max": 24, "step": 0.5, "value": 12, "unit": "V"},
+      {"key": "R", "label": "Resistance R", "min": 1, "max": 20, "step": 0.5, "value": 4, "unit": "Ohm"}
     ],
     "outputs": [
-      {"label": "Cường độ dòng điện I", "expr": "U / R", "unit": "A", "digits": 2},
-      {"label": "Công suất P", "expr": "(U * U) / R", "unit": "W", "digits": 2}
+      {"label": "Current I", "expr": "U / R", "unit": "A", "digits": 2},
+      {"label": "Power P", "expr": "(U * U) / R", "unit": "W", "digits": 2}
     ]
   }
 }
 ```
 
-`expr` chỉ hỗ trợ `+ - * / ^`, ngoặc, hằng `pi`/`e`, các hàm `sin, cos, tan, asin, acos, atan, sqrt, abs, exp, log, log10, pow, min, max, floor, ceil, round`, và các `key` của `sliders`. Để đổi nhanh giá trị từ agent: `set_simulation_params(elementId, {"values": {"U": 6}})`.
+Safe expression evaluator supports `+ - * / ^`, parentheses, `pi`/`e`, `sin, cos, tan, asin, acos, atan, sqrt, abs, exp, log, log10, pow, min, max, floor, ceil, round`, and slider keys.
 
-## Quy tắc cập nhật trạng thái
+## State Update Rules
 
-- Mọi widget nền tảng đều dùng `useSimulationParams`: gửi patch nhỏ qua `set_simulation_params` sẽ **merge** vào trạng thái hiện tại, không làm mất dữ liệu cũ (`steps`, `rows`, `items`, `sliders`, `code`, `cards`).
-- `PlotWidget` hỗ trợ cả trục số lẫn trục phân loại (chuỗi), tự lọc điểm không hợp lệ trên `scatter`, bật/tắt series bằng click `Legend` (kể cả `bar`), và đường tham chiếu `referenceLines`.
-- `MermaidWidget` chặn directive `%%{` và giới hạn 8.000 ký tự vì lý do an toàn.
+- All foundation widgets use `useSimulationParams`: small `set_simulation_params` patches **merge** cleanly into existing state without wiping `steps`, `rows`, `items`, `sliders`, `curves`, or `data`.
+- `PlotWidget` (Recharts) handles numeric or categorical axes, filters non-finite scatter points, toggles series on legend click, and supports `referenceLines` / `referenceAreas`.
+- `MermaidWidget` rejects `%%{` directives and caps source at 8,000 chars.
 
-## Thêm widget mới trong repo
+## Adding New Widgets
 
-- Trước khi tạo widget mới, kiểm tra xem dữ liệu có thể biểu diễn bằng `step-sequence`, `data-table`, `recall-card`, `formula-explorer`, `add_plot` hoặc `add_mermaid_diagram` hay không.
-- Nếu thực sự cần tương tác vật lý/canvas riêng: dùng `useSimulationParams` (React) đăng ký lazy trong [WidgetRegistry.tsx](../web/src/components/widgets/WidgetRegistry.tsx), hoặc [SimSDK template](../visualization-engine/templates/sim-template.html) (HTML).
-- Khai báo mục mới trong [registry.json](../visualization-engine/core/registry.json) với `id` ổn định, `widgetKey`, `defaultParams`, `parameters` và `parameterHelp`. Preset chỉ dùng cho 1 bài học cụ thể gắn `catalog: "legacy"`.
+Check if `mafs-scene`, `function-plot`, `plotly-chart`, `step-sequence`, `data-table`, `recall-card`, `formula-explorer`, `add_plot`, or `add_mermaid_diagram` already covers the use case before adding a widget. If a custom simulation is required, register it lazily in [WidgetRegistry.tsx](../web/src/components/widgets/WidgetRegistry.tsx) using `useSimulationParams` and declare it in [registry.json](../visualization-engine/core/registry.json). Mark single-lesson presets with `catalog: "legacy"`.

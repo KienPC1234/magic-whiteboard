@@ -34,7 +34,14 @@ Use raw LaTeX in `add_formula` and `$...$` / `$$...$$` in Markdown text. Place a
 
 For an editable decision or split, call `add_flowchart` with `nodes: [{key, label}]` and `edges: [{from, to, label}]`. The edge label is optional. The board places nodes by dependency and keeps the connectors attached when they move. Use Mermaid for loops and larger diagrams. The **Sắp xếp lại bảng** button packs AI-authored blocks in reading order on the current page and keeps connected diagrams together.
 
-Prefer the **foundation primitives** documented in [board-widgets.md](board-widgets.md) before creating or picking niche presets: `step-sequence` (step-by-step walkthrough), `data-table` (table/comparison/matrix), `recall-card` (flashcard/quiz), `formula-explorer` (general parameter sliders), `add_plot` (charts with optional `referenceLines`), and `add_mermaid_diagram` (`flowchart`, `graph`, `sequenceDiagram`, `stateDiagram-v2`, `classDiagram`, `erDiagram`, `mindmap`).
+Prefer the **foundation primitives** documented in [board-widgets.md](board-widgets.md) before creating or picking niche presets: `step-sequence` (step-by-step walkthrough), `data-table` (table/comparison/matrix), `recall-card` (flashcard/quiz), `formula-explorer` (general parameter sliders), `add_mermaid_diagram` (`flowchart`, `graph`, `sequenceDiagram`, `stateDiagram-v2`, `classDiagram`, `erDiagram`, `mindmap`), and pick the **right visualization library** instead of overusing `add_plot` (Recharts):
+
+| Need | Tool / `simKey` | Why |
+| --- | --- | --- |
+| Discrete data, bar charts, time series, comparisons | `add_plot` (Recharts) | Best for tabular/statistical series |
+| Cartesian geometry, vectors, draggable points, continuous curves | `add_simulation("mafs-scene")` | Pure React declarative math + `MovablePoint` |
+| Accurate functions with asymptotes (`1/x`, `tan`), implicit/parametric curves, live tangents, deep zoom | `add_simulation("function-plot")` | D3 math plotter, handles discontinuities automatically |
+| 3D surfaces, 3D scatter, contours, heatmaps, heavy scientific data | `add_simulation("plotly-chart")` | WebGL 2D/3D interactive scientific rendering |
 
 Start from what the learner needs to observe: pick one working preset, one primary parameter, and one meaningful comparison. Use `add_simulation` with JSON parameters rather than generating full HTML/JS from scratch.
 
