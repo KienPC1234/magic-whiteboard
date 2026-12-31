@@ -10,6 +10,8 @@ See [Whiteboard Agent Guide](docs/whiteboard-agent.md) for reading board selecti
 
 ```powershell
 uv sync
+npm --prefix web ci
+npm --prefix web run build
 uv run classroom                 # Start server and open browser (http://127.0.0.1:8765)
 uv run classroom --desktop       # Launch native desktop window (pywebview)
 uv run classroom doctor          # Check environment, LLM config, registry, and web build
@@ -17,6 +19,8 @@ uv run classroom stop            # Stop server and agent
 ```
 
 ## Architecture
+
+See [Architecture and extension points](docs/architecture.md) and [Database and learning memory recovery](docs/migrations.md).
 
 | Component | Path | Role |
 | :--- | :--- | :--- |
@@ -26,7 +30,7 @@ uv run classroom stop            # Stop server and agent
 | Python Math Sandbox | `whiteboard/math_sandbox.py` | Isolated subprocess execution (`python -I`, AST import allowlist, POSIX `RLIMIT_AS`/`RLIMIT_CPU` caps) for SymPy/NumPy/SciPy/mpmath/Pint verification |
 | Unified Simulation Registry | `visualization-engine/core/registry.json`, `whiteboard/registry.py` | Shared catalog for native React widgets (`matter-physics`, `mafs-wave`, heat-engine widgets) and HTML5 simulations |
 | Frontend AI Classroom | `web/src/` | Whiteboard Canvas, Lecture Script, Practice panel, parallel AI Chat dock, textbook PDF/image import (with page range + clipboard paste), Learning Dashboard, and session wrap-up |
-| Learning Memory | `data/whiteboard.db` -> `memory/*.md` | SQLite is the source of truth (`learner_profile`, `topic_mastery`, `exercises`, `review_items`), synced to Markdown via `whiteboard/learning_sync.py` |
+| Learning Memory | `data/whiteboard.db`, `memory/*.md` | SQLite owns structured learning records. Markdown retains editable notes alongside generated views. |
 
 ## Document & Image Import
 
@@ -36,10 +40,12 @@ uv run classroom stop            # Stop server and agent
 
 ## Testing & Development
 
+See [Development and verification](docs/development.md) for isolated environments, browser checks and benchmarks.
+
 ```powershell
 # Lint and backend tests
 uv run ruff check whiteboard tools scripts tests
-uv run pytest tests/test_agent_loop.py tests/test_agent_tools.py tests/test_restructure_core.py tests/test_security_and_export.py tests/test_simulation_integration.py -q
+uv run pytest -q
 
 # Frontend typecheck and production build
 npm --prefix web run typecheck

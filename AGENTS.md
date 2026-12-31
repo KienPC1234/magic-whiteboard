@@ -135,3 +135,10 @@ Khi người học nói các câu như *"Xem bảng đi"*, *"Tôi khoanh rồi �
   - `memory/mistakes.md`: Lỗi sai thường gặp và cách tránh.
   - `memory/review-schedule.md`: Lịch ôn tập ngắt quãng.
 - Cập nhật `memory/` có chọn lọc sau các cột mốc học tập. Không lưu toàn bộ hội thoại. Không đánh dấu "đã thành thạo" khi chưa có bằng chứng người học tự làm đúng.
+
+## 11. Phát triển phần mềm Magic Whiteboard
+
+- Xem ranh giới module và điểm mở rộng trong [Architecture](docs/architecture.md). Dùng các lệnh trong [Development and verification](docs/development.md) để kiểm tra thay đổi.
+- Ghi thay đổi bảng và lịch sử trong cùng transaction SQLite. Chỉ phát sự kiện realtime sau commit. Khi cần chờ phản hồi render, đăng ký kỳ vọng ACK trước khi phát sự kiện.
+- Đăng ký công cụ AI bằng schema, nhóm chính sách và handler tương ứng. Giữ các tên tool, API và lệnh CLI hiện có khi sửa phần triển khai.
+- Dùng SQLite tạm và mock LLM cho kiểm thử. Bảo toàn nội dung học, cấu hình và tệp người dùng. Đọc [Database and learning memory recovery](docs/migrations.md) khi sửa schema hoặc luồng đồng bộ bộ nhớ.
