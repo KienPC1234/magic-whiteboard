@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
+from time import monotonic
 from typing import Any
 
 from whiteboard.context import (
@@ -12,6 +13,7 @@ from whiteboard.context import (
     ConnectionHub,
     RenderExpectation,
 )
+from whiteboard.models import new_id
 
 DEFAULT_RENDER_TIMEOUT = 2.0
 MIN_RENDER_TIMEOUT = 0.05
@@ -20,6 +22,14 @@ MAX_RENDER_TIMEOUT = 30.0
 RENDER_WAIT_ELEMENT_TYPES = frozenset(
     {
         "text",
+        "formula",
+        "sticky",
+        "image",
+        "pdf_page",
+        "stroke",
+        "highlight",
+        "step_group",
+        "question_marker",
         "latex",
         "markdown",
         "note",
@@ -77,6 +87,65 @@ RENDER_WAIT_TOOL_PREFIXES = (
     "whiteboard_batch",
     "whiteboard_insert",
 )
+
+
+async def broadcast_board_render_events(
+    hub: ConnectionHub | None,
+    broadcast: Callable[[dict[str, Any]], Awaitable[Any]],
+    events: Sequence[dict[str, Any]],
+    *,
+    run_id: str | None = None,
+    client_id: str | None = None,
+    timeout: float = DEFAULT_RENDER_TIMEOUT,
+) -> dict[str, Any]:
+    """Publish persisted board mutations and wait concurrently for their browser renders."""
+    if not events:
+        return {}
+    if hub is None or hub.client_count == 0:
+        for event in events:
+            await broadcast(event)
+        return {"persisted": True, "rendered": False, "renderStatus": "skipped", "renderReason": "no_clients"}
+
+    pending: list[RenderWaitItem] = []
+    started = monotonic()
+    try:
+        for event in events:
+            element = event["element"]
+            payload = dict(
+                event,
+                eventId=event.get("eventId") or new_id("evt"),
+                sessionId=element["sessionId"],
+                pageId=element["pageId"],
+            )
+            expectation = hub.register_render_expectation(
+                element["id"],
+                expected_revision=element["revision"],
+                session_id=payload["sessionId"],
+                page_id=payload["pageId"],
+                event_id=payload["eventId"],
+                client_id=client_id,
+                run_id=run_id,
+            )
+            pending.append(RenderWaitItem(element["id"], expectation=expectation))
+            await broadcast(payload)
+        batch = await wait_for_render_batch(hub, pending, timeout=timeout)
+    finally:
+        for item in pending:
+            if item.expectation and not item.expectation.future.done():
+                item.expectation.cancel()
+
+    results = batch["results"]
+    outcome = results[0] if len(results) == 1 else next(
+        (result for result in results if not result["rendered"]), results[0]
+    )
+    return {
+        "persisted": True,
+        "rendered": batch["allRendered"],
+        "renderStatus": outcome["status"],
+        "renderWaitMs": round((monotonic() - started) * 1000, 1),
+        **({"renderError": outcome["renderError"]} if outcome.get("renderError") else {}),
+        **({"renderReason": outcome["reason"]} if outcome.get("reason") else {}),
+    }
 
 
 def _clamp_timeout(timeout: float) -> float:

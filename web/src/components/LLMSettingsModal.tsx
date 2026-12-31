@@ -2,6 +2,8 @@ import React, { useEffect, useState } from "react";
 import { Check, KeyRound } from "lucide-react";
 import { Button, Input, Modal, Select } from "./ui";
 
+type ResponseLanguage = "auto" | "vi" | "en";
+
 export interface LLMConfig {
   provider: "agy" | "openai_compat";
   baseUrl: string;
@@ -13,6 +15,7 @@ export interface LLMConfig {
   temperature: number;
   maxSteps: number;
   adaptiveTools?: boolean;
+  responseLanguage?: ResponseLanguage;
   hasApiKey?: boolean;
   apiKeySource?: "config" | "env" | "none";
 }
@@ -141,6 +144,20 @@ export const LLMSettingsModal: React.FC<LLMSettingsModalProps> = ({ open, onClos
                 Antigravity CLI
               </Button>
             </div>
+          </div>
+
+          <div>
+            <span className="studio-form-label">Ngôn ngữ trả lời</span>
+            <Select<ResponseLanguage>
+              label="Ngôn ngữ trả lời"
+              value={cfg.responseLanguage ?? "vi"}
+              onValueChange={(responseLanguage) => setCfg((previous) => ({ ...previous, responseLanguage }))}
+              options={[
+                { value: "vi", label: "Tiếng Việt" },
+                { value: "en", label: "English" },
+                { value: "auto", label: "Theo ngôn ngữ câu hỏi" },
+              ]}
+            />
           </div>
 
           {cfg.provider === "openai_compat" && (

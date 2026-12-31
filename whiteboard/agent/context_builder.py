@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import hashlib
+import json
 from typing import Any
 
 from whiteboard.agent.student_interaction import format_resume_context_lines
+from whiteboard.agent_policy import LAYOUT_INTENTS, is_document_turn, short_text
 from whiteboard.db import WhiteboardDB
 from whiteboard.layout import element_bbox, find_free_spot
-from whiteboard.models import BoardElement
+from whiteboard.models import BoardElement, LectureStep
+from whiteboard.pedagogy.intent import TeachingIntent
 from whiteboard.registry import simulation_context_lines
 
 
@@ -152,71 +155,150 @@ def summarize_board_state(
     }
 
 
+def _step_description(step: LectureStep) -> str:
+    formulas = " ; ".join(short_text(formula, 160) for formula in step.formulas[:4])
+    return f"{step.stepId} — {step.title}: {short_text(step.narration, 420)}" + (f" | {formulas}" if formulas else "")
+
+
+def _lecture_context_lines(db: WhiteboardDB, session_id: str, context: dict[str, Any], page_id: str) -> list[str]:
+    try:
+        lecture = db.get_lecture(str(context["lectureId"])) if context.get("lectureId") else db.get_active_lecture(session_id, page_id)
+    except KeyError:
+        return []
+    if not lecture or lecture.sessionId != session_id:
+        return []
+
+    step_id = str(context.get("currentStepId") or lecture.currentStepId or "")
+    selected_ids = [str(element_id) for element_id in (context.get("selectedIds") or [])[:12]]
+    candidates = db.find_lecture_steps_for_elements(lecture.id, selected_ids) if selected_ids else []
+    lines = [f"- Lecture {lecture.id}: {lecture.title}"]
+    if lecture.summary:
+        lines.append(f"- Lecture summary: {short_text(lecture.summary, 270)}")
+    step = next((candidate for candidate in candidates if step_id in {candidate.stepId, candidate.id}), None)
+    if step is None and candidates:
+        if len(candidates) > 1:
+            labels = "; ".join(f"{candidate.stepId} ({candidate.title})" for candidate in candidates)
+            return [*lines, f"- The selection spans several steps: {labels}. Use the question to identify the relevant step."]
+        step = candidates[0]
+    if step is None and step_id and (lecture.pageId == page_id or context.get("lectureId")):
+        try:
+            step = db.get_lecture_step(lecture.id, step_id)
+        except KeyError:
+            return lines
+    if step is None:
+        return lines
+
+    label = "Step linked to selection" if candidates else "Active step"
+    lines.append(f"- {label}: {_step_description(step)}")
+    previous = db.get_previous_lecture_step(lecture.id, step.indexOrder)
+    if previous:
+        lines.append(f"- Previous step: {_step_description(previous)}")
+    related_ids = [element_id for element_id in step.elementIds if element_id not in selected_ids][:4]
+    if related_ids and candidates:
+        for el in db.get_visible_elements_by_ids(session_id, related_ids):
+            summary = _compact_element_summary(el)
+            lines.append(f"- Related element ({el.id}, {el.type}, page {el.pageId}): {summary['content']}")
+    return lines
+
+
+def _selected_context_lines(db: WhiteboardDB, session_id: str, context: dict[str, Any], page_id: str) -> list[str]:
+    selected = db.get_visible_elements_by_ids(session_id, (context.get("selectedIds") or [])[:12], page_id) if page_id else []
+    lines = []
+    for el in selected:
+        summary = _compact_element_summary(el, max_chars=220)
+        lines.append(f"- Selected element ({el.id}, {el.type}, revision {el.revision}): {summary['content']}")
+        if el.type == "image" and el.meta.get("figureKind"):
+            lines.append(f"- Scientific figure ({el.meta['figureKind']}): {short_text(str(el.meta.get('description') or ''), 360)}")
+        plot = el.meta.get("plot")
+        if el.type == "graph" and isinstance(plot, dict):
+            plot_context = {key: plot[key] for key in ("xLabel", "yLabel", "note", "series") if key in plot}
+            data = plot.get("data")
+            if isinstance(data, list) and data:
+                plot_context["samples"] = [data[index] for index in sorted({0, len(data) // 2, len(data) - 1})]
+            lines.append(f"- Graph state: {short_text(json.dumps(plot_context, ensure_ascii=False), 550)}")
+    if isinstance(context.get("selectionBox"), dict):
+        box = context["selectionBox"]
+        geometry = ", ".join(f"{key}={box[key]}" for key in ("x", "y", "width", "height") if key in box)
+        if geometry:
+            lines.append(f"- Selected region: {geometry}")
+    return lines
+
+
 def build_context_block(
     db: WhiteboardDB,
     session_id: str,
     user_prompt: str,
     context: dict[str, Any],
+    *,
+    intent: TeachingIntent | None = None,
 ) -> str:
     """Build the compact, board-aware context header prepended to the LLM user turn."""
-    summary = summarize_board_state(db, session_id, context)
+    design_context = intent is None or intent in LAYOUT_INTENTS or context.get("promptAction") == "board_submit"
+    summary = summarize_board_state(db, session_id, context) if design_context else {}
     lines = [
-        "[NGỮ CẢNH LỚP HỌC HIỆN TẠI]",
+        "[CLASSROOM CONTEXT]",
         f"- sessionId: {session_id}",
     ]
-    page_id = context.get("pageId") or summary.get("pageId")
+    page_id = str(context.get("pageId") or summary.get("pageId") or "")
     if page_id:
         page_label = f"{page_id} ({summary['pageTitle']})" if summary.get("pageTitle") else str(page_id)
         lines.append(f"- pageId: {page_label}")
-    if summary.get("boardRevision"):
-        lines.append(f"- boardRevision: {summary['boardRevision']}")
-    vp = summary.get("viewport")
-    if isinstance(vp, dict):
-        lines.append(f"- viewport: x={vp['x']}, y={vp['y']}, zoom={vp['zoom']}")
-    if context.get("lectureTitle"):
-        lines.append(f"- Bài giảng đang mở: {context['lectureTitle']}")
+    revision = summary.get("boardRevision") or context.get("boardRevision")
+    if revision:
+        lines.append(f"- boardRevision: {revision}")
+    vp = summary.get("viewport") or context.get("viewport")
+    if isinstance(vp, dict) and {"x", "y"}.issubset(vp):
+        lines.append(f"- viewport: x={vp['x']}, y={vp['y']}, zoom={vp.get('zoom', 1)}")
+    if intent not in {TeachingIntent.QUICK_EXPLANATION, TeachingIntent.NEW_TOPIC, TeachingIntent.FULL_LESSON} or context.get("selectedIds"):
+        lines.extend(_lecture_context_lines(db, session_id, context, page_id))
     if context.get("currentStepId"):
-        lines.append(f"- Bước hiện tại: {context['currentStepId']}")
+        lines.append(f"- Current step: {context['currentStepId']}")
     if context.get("selectedIds"):
-        lines.append(f"- Element IDs đang chọn: {', '.join(context['selectedIds'][:12])}")
+        lines.append(f"- Selected element IDs: {', '.join(context['selectedIds'][:12])}")
     if context.get("inlineBoard"):
-        lines.append("- Phản hồi hiện ngay cạnh vùng chọn. Trả lời gọn, dùng nội dung bên dưới trước khi đọc lại bảng.")
+        lines.append("- The answer appears next to the selection. Keep it brief and use the supplied context before reading the board again.")
         if context.get("selectedVisual") or (context.get("selectionBox") and not context.get("selectedIds")):
-            lines.append("- Dùng inspect_board_visual nếu cần đọc nét viết tay, ảnh hoặc phần tài liệu được khoanh.")
+            lines.append("- Use inspect_board_visual if you need to read handwriting, images, or a selected document region.")
         if context.get("actionType") == "solve_next":
-            lines.append("- Ghi bước giải tiếp bằng annotate_selection cạnh vùng chọn.")
+            lines.append("- Use annotate_selection to write the next solution step beside the selection.")
+    for key, label in (("subject", "Subject"), ("educationalLevel", "Learner's level"),
+                       ("additionalRequirements", "Additional requirements"), ("contextualFollowup", "Previous question about this selection")):
+        if context.get(key):
+            lines.append(f"- {label}: {short_text(str(context[key]), 350)}")
+    lines.extend(_selected_context_lines(db, session_id, context, page_id))
     for item in (context.get("selectedContent") or [])[:6]:
-        if isinstance(item, dict) and isinstance(item.get("text"), str):
-            lines.append(f"- Chữ trên bảng ({item.get('id', '')}): {item['text'][:240]}")
+        if isinstance(item, dict) and isinstance(item.get("text"), str) and not item.get("id"):
+            lines.append(f"- Board text ({item.get('id', '')}): {item['text'][:240]}")
     if context.get("mathSources"):
-        lines.append(f"- Công thức đang chọn: {' ; '.join(str(m)[:160] for m in context['mathSources'][:6])}")
+        lines.append(f"- Selected formulas: {' ; '.join(str(m)[:160] for m in context['mathSources'][:6])}")
     if context.get("highlightedText"):
-        lines.append(f"- Đoạn Lecture Script đang bôi đen: \"{str(context['highlightedText'])[:350]}\"")
+        lines.append(f"- Highlighted lecture text: \"{str(context['highlightedText'])[:350]}\"")
     if context.get("questionId"):
         lines.append(f"- questionId: {context['questionId']}")
 
     if summary.get("elementCount"):
-        trunc_note = " (đã rút gọn)" if summary.get("truncated") else ""
-        lines.append(f"- Phần tử đang hiển thị trên trang: {summary['elementCount']}{trunc_note}")
+        trunc_note = " (summary truncated)" if summary.get("truncated") else ""
+        lines.append(f"- Visible elements on this page: {summary['elementCount']}{trunc_note}")
         if summary.get("formulas"):
             formula_preview = " ; ".join(
                 f"{f['id']}: {f['content']}" for f in summary["formulas"][:4] if f.get("content")
             )
             if formula_preview:
-                lines.append(f"- Công thức trên bảng: {formula_preview}")
+                lines.append(f"- Board formulas: {formula_preview}")
         student_objs = summary.get("studentObjects") or []
         stroke_count = int(summary.get("studentStrokeCount") or 0)
         if student_objs or stroke_count:
             parts = [f"{o['id']}({o['type']}): {o['content']}" for o in student_objs[:4] if o.get("content")]
             if stroke_count:
-                parts.append(f"{stroke_count} nét vẽ tay")
+                parts.append(f"{stroke_count} pen strokes")
             if parts:
-                lines.append(f"- Bài làm/nét của học sinh: {' ; '.join(parts)}")
+                lines.append(f"- Learner's board work: {' ; '.join(parts)}")
         free_spot = summary.get("suggestedFreeSpot")
         if isinstance(free_spot, dict):
-            lines.append(f"- Vùng trống gợi ý để viết thêm: x={free_spot['x']}, y={free_spot['y']}")
+            lines.append(f"- Suggested free space: x={free_spot['x']}, y={free_spot['y']}")
 
     lines.extend(format_resume_context_lines(context))
+    lines.extend(learning_location_lines(context))
 
     if context.get("attachments"):
         att_labels = [
@@ -226,12 +308,25 @@ def build_context_block(
         ]
         att_labels = [x for x in att_labels if x]
         if att_labels:
-            lines.append(f"- Tệp đính kèm: {', '.join(att_labels[:6])}")
-    docs = db.list_documents(session_id)
+            lines.append(f"- Attachments: {', '.join(att_labels[:6])}")
+    docs = db.list_documents(session_id) if intent is None or is_document_turn(user_prompt, context) else []
     if docs:
         doc_desc = ", ".join(f"{d['filename']} ({d['pageCount']} trang)" for d in docs[:5])
-        lines.append(f"- Tài liệu PDF trong bài học (dùng `search_documents` để tra cứu): {doc_desc}")
+        lines.append(f"- Lesson PDFs (use search_documents): {doc_desc}")
     lines.extend(simulation_context_lines(context))
     lines.append("")
-    lines.append(f"[CÂU HỎI]\n{user_prompt}")
+    lines.append(f"[QUESTION]\n{user_prompt}")
     return "\n".join(lines)
+
+
+def learning_location_lines(context: dict[str, Any]) -> list[str]:
+    lines = []
+    if path := context.get("folderPath"):
+        lines.append("- Lesson folder: " + " / ".join(str(part)[:80] for part in path))
+    if context.get("lessonWorkspace"):
+        lines.append("- The learner is creating a standalone lesson. Save an explanation as part of the lecture and match the requested depth.")
+    if context.get("organizeLesson"):
+        lines.append("- Set subject to the appropriate discipline. Set folderId if a suitable existing folder is listed.")
+        if folders := context.get("lessonFolders"):
+            lines.append("- Existing folder tree (IDs and paths): " + json.dumps(folders, ensure_ascii=False))
+    return lines

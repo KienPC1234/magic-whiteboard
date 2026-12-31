@@ -1,5 +1,7 @@
 # Visualization Engine
 
+See [MagicBoard widget authoring](../docs/board-widgets.md) for the core tool choices, declarative step sequences, and registry conventions.
+
 Shared runtime for interactive simulations under `simulations/`, served by FastAPI at `/engine` (with the starter template at `/engine/templates/sim-template.html`).
 
 ## Core Files

@@ -118,6 +118,7 @@ export function useBoardSocket(
         try {
           const parsed = JSON.parse(ev.data) as BoardWSMessage;
           if (parsed.type === "pong") return;
+          if (parsed.type === "page_deletion_requested" && parsed.clientId !== clientIdRef.current) return;
           if (
             (parsed.type === "element_added" || parsed.type === "element_updated") &&
             parsed.element?.id &&

@@ -369,45 +369,52 @@ class PersistentAgentSession:
 
     def build_context_prompt(self, user_prompt: str, context: dict[str, Any], attachments: list[dict[str, Any]]) -> str:
         """Build a concise structured prompt injecting only relevant classroom context deltas."""
+        from .agent.context_builder import learning_location_lines
+        from .llm_config import load_llm_config
+        from .pedagogy.intent import build_intent_directive, infer_teaching_intent
+        from .pedagogy.teaching_prompt import teacher_guidance, writing_guidance
         from .registry import simulation_context_lines
 
+        intent = infer_teaching_intent(user_prompt, context)
         lines = [
-            "[NGỮ CẢNH LỚP HỌC HIỆN TẠI]",
+            writing_guidance(load_llm_config().get("responseLanguage", "vi")),
+            build_intent_directive(intent, user_prompt),
+            teacher_guidance(intent),
+            "[CLASSROOM CONTEXT]",
             f"- Whiteboard sessionId: {self.session_id}",
         ]
         if context.get("pageId"):
             lines.append(f"- Page ID: {context['pageId']}")
         if context.get("lectureTitle"):
-            lines.append(f"- Bài giảng hiện tại: {context['lectureTitle']}")
+            lines.append(f"- Current lecture: {context['lectureTitle']}")
         if context.get("currentStepId"):
-            lines.append(f"- Teaching Step hiện tại: {context['currentStepId']}")
+            lines.append(f"- Current step: {context['currentStepId']}")
         if context.get("selectedIds"):
-            lines.append(f"- Element IDs đang chọn: {', '.join(context['selectedIds'][:12])}")
+            lines.append(f"- Selected element IDs: {', '.join(context['selectedIds'][:12])}")
         for item in context.get("selectedContent", [])[:6]:
-            lines.append(f"- Chữ trên bảng ({item['id']}): {item['text']}")
+            lines.append(f"- Board text ({item['id']}): {item['text']}")
         if context.get("mathSources"):
-            lines.append(f"- Công thức đang chọn: {' ; '.join(str(m)[:120] for m in context['mathSources'][:6])}")
+            lines.append(f"- Selected formulas: {' ; '.join(str(m)[:120] for m in context['mathSources'][:6])}")
         if context.get("selectionBox"):
-            lines.append(f"- Vùng khoanh (bbox): {json.dumps(context['selectionBox'])}")
+            lines.append(f"- Selection bounds: {json.dumps(context['selectionBox'])}")
         if context.get("inlineBoard"):
-            lines.append("- Dùng các ID và vùng khoanh trong câu hỏi này. Phản hồi hiện ngay cạnh vùng chọn.")
+            lines.append("- Use the supplied IDs and selection. The reply appears beside the selection.")
             if context.get("actionType") == "solve_next":
-                lines.append("- Ghi bước giải tiếp lên bảng cạnh vùng khoanh.")
+                lines.append("- Write the next solution step beside the selection.")
         if context.get("highlightedText"):
-            lines.append(f"- Đoạn Lecture Script đang bôi đen: \"{str(context['highlightedText'])[:350]}\"")
+            lines.append(f"- Highlighted lecture excerpt: \"{str(context['highlightedText'])[:350]}\"")
         if attachments:
             paths = [a.get("path") or a.get("url") for a in attachments if a.get("path") or a.get("url")]
             if paths:
-                lines.append(f"- Tài liệu/ảnh đính kèm: {', '.join(paths)}")
+                lines.append(f"- Attached documents or images: {', '.join(paths)}")
         lines.append(
-            "- Hướng dẫn: Nếu câu hỏi là giải thích, chứng minh, gợi ý hoặc ví dụ cho công thức/đoạn văn ĐÃ CÓ SẴN ở trên "
-            "và học sinh không yêu cầu sửa bảng hay chạy mô phỏng, hãy trả lời ngay trực tiếp, KHÔNG gọi tool đọc lại bảng/file để phản hồi nhanh. "
-            "Chỉ dùng MCP `whiteboard_*` / `lecture_*` hoặc `uv run python tools/board.py` khi thực sự cần đọc dữ liệu còn thiếu hoặc ghi lên bảng. "
-            "Trả lời ngắn gọn, tự nhiên bằng tiếng Việt (có thể dùng Markdown và LaTeX KaTeX `$...$` / `$$...$$` trong chat vì giao diện đã hỗ trợ KaTeX)."
+            "- Answer directly when the supplied text or formula is enough. Use MCP whiteboard_* or lecture_* tools "
+            "or uv run python tools/board.py for missing data or requested edits. Use Markdown and KaTeX when helpful."
         )
         lines.extend(simulation_context_lines(context))
+        lines.extend(learning_location_lines(context))
         lines.append("")
-        lines.append(f"[CÂU HỎI HỌC SINH]\n{user_prompt}")
+        lines.append(f"[LEARNER QUESTION]\n{user_prompt}")
         return "\n".join(lines)
 
     async def enqueue_message(
@@ -501,17 +508,37 @@ class PersistentAgentSession:
         del prompt_id, action, response, context
         return {"ok": False, "ignored": True, "reason": "unsupported_backend"}
 
-    async def cancel_active(self) -> dict[str, Any]:
+    async def _cancel_queued_request(self, request: PendingRequest) -> None:
+        self.db.update_chat_message(request.user_msg_id, status="cancelled")
+        await self.broadcast({
+            "type": "chat_cancelled", "sessionId": self.session_id, "messageId": request.user_msg_id,
+            "requestId": request.request_id, "queued": True,
+        })
+
+    async def cancel_active(self, request_id: str | None = None) -> dict[str, Any]:
+        if request_id:
+            queued = next((item for item in self.queue if item.request_id == request_id), None)
+            if queued:
+                self.queue.remove(queued)
+                await self._cancel_queued_request(queued)
+                await self.broadcast({"type": "classroom_status", "agent": self.snapshot()})
+                return {"ok": True, "agent": self.snapshot()}
+            if not self.active_request or self.active_request.request_id != request_id:
+                return {"ok": False, "message": "Câu hỏi này đã kết thúc."}
         if not self.active_request and not self.queue:
             return {"ok": False, "message": "Không có tác vụ đang chạy."}
-        await self._stop_work()
+        await self._stop_work(preserve_queue=request_id is not None)
         await self.set_status("CANCELLED")
+        if request_id and self.queue:
+            await self._dispatch_next()
         return {"ok": True, "agent": self.snapshot()}
 
-    async def _stop_work(self) -> None:
+    async def _stop_work(self, *, preserve_queue: bool = False) -> None:
         proc, self._proc = self._proc, None
-        pending = list(self.queue)
-        self.queue.clear()
+        pending = []
+        if not preserve_queue:
+            pending = list(self.queue)
+            self.queue.clear()
         active, self.active_request = self.active_request, None
         message_id, self.active_assistant_msg_id = self.active_assistant_msg_id, None
         partial, self.active_text_buf = self.active_text_buf, ""
@@ -520,12 +547,14 @@ class PersistentAgentSession:
         if active:
             if message_id:
                 self.db.update_chat_message(message_id, status="cancelled", content=partial)
-                await self.broadcast({"type": "chat_cancelled", "sessionId": self.session_id, "messageId": message_id})
+                await self.broadcast({
+                    "type": "chat_cancelled", "sessionId": self.session_id, "messageId": message_id,
+                    "requestId": active.request_id,
+                })
             else:
                 pending.insert(0, active)
         for request in pending:
-            self.db.update_chat_message(request.user_msg_id, status="cancelled")
-            await self.broadcast({"type": "chat_cancelled", "sessionId": self.session_id, "messageId": request.user_msg_id})
+            await self._cancel_queued_request(request)
 
     @staticmethod
     def _terminate(proc: subprocess.Popen[str]) -> None:
@@ -543,6 +572,9 @@ class PersistentAgentSession:
     async def stop(self) -> None:
         await self._stop_work()
         await self.set_status("IDLE", "Đã dừng phiên agy.")
+
+    async def shutdown(self) -> None:
+        await self.stop()
 
 
 class AgentSessionManager:
@@ -585,4 +617,4 @@ class AgentSessionManager:
 
     async def stop_all(self) -> None:
         for sess in list(self._sessions.values()):
-            await sess.stop()
+            await sess.shutdown()

@@ -7,6 +7,26 @@ from dataclasses import dataclass, field
 from typing import Any
 
 
+def collect_token_usage(usage: dict[str, Any]) -> dict[str, int]:
+    metrics = {
+        target: usage[source]
+        for source, target in (
+            ("prompt_tokens", "inputTokens"),
+            ("completion_tokens", "outputTokens"),
+            ("prompt_cache_hit_tokens", "cachedInputTokens"),
+            ("prompt_cache_miss_tokens", "uncachedInputTokens"),
+        )
+        if isinstance(usage.get(source), int) and usage[source] >= 0
+    }
+    details = usage.get("prompt_tokens_details")
+    cached = details.get("cached_tokens") if isinstance(details, dict) else None
+    if isinstance(cached, int) and cached >= 0 and "cachedInputTokens" not in metrics:
+        metrics["cachedInputTokens"] = cached
+        if "inputTokens" in metrics:
+            metrics["uncachedInputTokens"] = max(0, metrics["inputTokens"] - cached)
+    return metrics
+
+
 def needs_turn_separator(prev_text: str, next_text: str) -> bool:
     """Return True when a separator is needed between two assistant turns.
 

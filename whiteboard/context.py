@@ -41,6 +41,7 @@ class RenderExpectation:
     session_id: str | None
     page_id: str | None
     event_id: str | None
+    client_id: str | None
     expected_status: tuple[str, ...]
     run_id: str | None
     future: asyncio.Future[dict[str, Any]]
@@ -123,12 +124,15 @@ class ConnectionHub:
         session_id: str | None = None,
         page_id: str | None = None,
         event_id: str | None = None,
+        client_id: str | None = None,
     ) -> bool:
         if session_id is not None and ack.get("sessionId") != session_id:
             return False
         if page_id is not None and ack.get("pageId") != page_id:
             return False
         if event_id is not None and ack.get("eventId") != event_id:
+            return False
+        if client_id is not None and ack.get("clientId") != client_id:
             return False
 
         status = _normalize_ack_status(ack.get("status"))
@@ -197,6 +201,7 @@ class ConnectionHub:
         session_id: str | None = None,
         page_id: str | None = None,
         event_id: str | None = None,
+        client_id: str | None = None,
         run_id: str | None = None,
         expected_status: tuple[str, ...] = DEFAULT_EXPECTED_ACK_STATUSES,
     ) -> RenderExpectation:
@@ -215,6 +220,7 @@ class ConnectionHub:
             session_id=session_id,
             page_id=page_id,
             event_id=event_id,
+            client_id=client_id,
             expected_status=norm_expected,
             run_id=run_id,
             future=fut,
@@ -229,6 +235,7 @@ class ConnectionHub:
             session_id=session_id,
             page_id=page_id,
             event_id=event_id,
+            client_id=client_id,
         ):
             status = _normalize_ack_status(existing.get("status"))
             fut.set_result({"ok": status not in TERMINAL_ACK_STATUSES, **existing})
@@ -292,6 +299,7 @@ class ConnectionHub:
                     session_id=exp.session_id,
                     page_id=exp.page_id,
                     event_id=exp.event_id,
+                    client_id=exp.client_id,
                 ):
                     exp.future.set_result(payload)
                     self._remove_expectation(exp)

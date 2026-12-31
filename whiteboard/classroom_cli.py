@@ -7,7 +7,9 @@ import json
 import shutil
 import subprocess
 import sys
+import webbrowser
 from pathlib import Path
+from urllib.parse import urlencode
 
 import httpx
 
@@ -31,7 +33,7 @@ def _ensure_server_and_agent(open_browser: bool = False) -> int:
             res = c.post("/api/classroom/start", json={"resume": True})
             res.raise_for_status()
             data = res.json()
-            agent = data.get("agent", {})
+            agent = data.get("agent") or {}
             print(
                 f"Classroom ready at {BASE_URL} | "
                 f"Agent status={agent.get('status')} | "
@@ -51,7 +53,19 @@ def cmd_start(args: argparse.Namespace) -> int:
 
 
 def cmd_resume(_: argparse.Namespace) -> int:
-    return _ensure_server_and_agent(open_browser=True)
+    rc = _ensure_server_and_agent()
+    if rc != 0:
+        return rc
+    with httpx.Client(base_url=BASE_URL, timeout=5.0) as client:
+        health = client.get("/api/health").json()
+    if session_id := health.get("activeSessionId"):
+        params = {"session_id": session_id}
+        if page_id := health.get("activePageId"):
+            params["page_id"] = page_id
+        webbrowser.open(f"{BASE_URL}/?{urlencode(params)}")
+    else:
+        webbrowser.open(BASE_URL)
+    return 0
 
 
 def cmd_status(_: argparse.Namespace) -> int:

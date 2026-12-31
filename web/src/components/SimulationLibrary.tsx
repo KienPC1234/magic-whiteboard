@@ -1,16 +1,17 @@
 import { useEffect, useRef, useState } from "react";
-import { Activity, BookOpen, ChartNoAxesCombined, Code2, Languages, Plus, Search, X } from "lucide-react";
+import { Activity, BookOpen, ChartNoAxesCombined, Code2, Layers, Languages, Plus, Search, X } from "lucide-react";
 import { api } from "../api";
 import { NativeWidgetRenderer, hasNativeWidget } from "./widgets/WidgetRegistry";
 
-type Subject = "Toán học" | "Vật lý" | "Thuật toán" | "Ngoại ngữ" | "Bài đọc";
-type Filter = "Tất cả" | Subject;
+type Subject = "Nền tảng" | "Toán học" | "Vật lý" | "Thuật toán" | "Ngoại ngữ" | "Bài đọc";
+type Filter = "Tất cả" | "Kho cũ" | Subject;
 export type EmbedSimulation = (title: string, url: string, key: string, initialState?: Record<string, unknown>, registryId?: string) => Promise<boolean>;
 
 interface SimulationEntry {
   id: string;
   widgetKey?: string;
   renderer?: "native" | "iframe";
+  catalog?: "foundation" | "legacy";
   title: string;
   url: string;
   subject: Subject;
@@ -18,8 +19,9 @@ interface SimulationEntry {
   goal?: string;
 }
 
-const filters: Filter[] = ["Tất cả", "Toán học", "Vật lý", "Thuật toán", "Ngoại ngữ", "Bài đọc"];
+const filters: Filter[] = ["Tất cả", "Nền tảng", "Toán học", "Vật lý", "Thuật toán", "Bài đọc", "Kho cũ"];
 const subjectIcons = {
+  "Nền tảng": Layers,
   "Toán học": ChartNoAxesCombined,
   "Vật lý": Activity,
   "Thuật toán": Code2,
@@ -59,7 +61,8 @@ export function SimulationLibrary({ visible, dark, onEmbed }: SimulationLibraryP
         ...registry.components.map((entry): SimulationEntry => ({
           ...entry,
           title: entry.title.replace(/ Native\)/, ")"),
-          subject: entry.category.startsWith("cs/")
+          subject: entry.catalog === "foundation" ? "Nền tảng"
+            : entry.category.startsWith("cs/")
             ? "Thuật toán"
             : entry.category.startsWith("language/")
             ? "Ngoại ngữ"
@@ -110,14 +113,15 @@ export function SimulationLibrary({ visible, dark, onEmbed }: SimulationLibraryP
   const needle = searchable(query.trim());
   const results = entries?.filter(
     (entry) =>
-      (filter === "Tất cả" || filter === entry.subject) &&
+      (filter === "Kho cũ" ? entry.catalog === "legacy" : entry.catalog !== "legacy" &&
+        (filter === "Tất cả" ? entry.subject !== "Bài đọc" : filter === entry.subject)) &&
       searchable(`${entry.title} ${entry.subject} ${entry.goal || ""}`).includes(needle)
   );
 
   return (
-    <section className={visible ? "studio-library" : "hidden"} aria-label="Thư viện mô phỏng">
+    <section className={visible ? "studio-library" : "hidden"} aria-label="Thư viện mô phỏng và widget">
       <div className="studio-library-header">
-        <h2>Thư viện mô phỏng</h2>
+        <h2>Widget và mô phỏng</h2>
         <label className="studio-search">
           <Search size={16} aria-hidden="true" />
           <input

@@ -1,0 +1,65 @@
+[
+  {
+    "id": "arithmetic_decimal_comma",
+    "subject": "Số học",
+    "prompt": "Tính nhanh 0,75 + 1,2 giúp mình, nói ngắn gọn thôi.",
+    "expected": ["Kết quả 1,95, giữ dấu phẩy thập phân.", "Tối đa hai câu, có thể chỉ ra 1,2 = 1,20.", "Không mở bài giảng hay tạo bài tập."]
+  },
+  {
+    "id": "fractions_beginner",
+    "subject": "Phân số",
+    "prompt": "Mình hơi mất gốc. Sao 1/2 + 1/3 không bằng 2/5? Giải bằng hình được không?",
+    "expected": ["Giải thích hai mẫu chia cùng một đơn vị thành các miếng khác cỡ.", "Dùng hai thanh cùng chiều dài chia thành sáu phần bằng nhau hoặc mô tả trực quan tương đương.", "Kết quả 5/6, không nhảy thẳng vào quy tắc quy đồng."]
+  },
+  {
+    "id": "algebra_contextual_why",
+    "subject": "Đại số",
+    "board_context": "Công thức đang chọn: x = 5 − 3. Bước ngay trước: x + 3 = 5.",
+    "prompt": "Tại sao chỗ này lại đổi dấu?",
+    "expected": ["Nêu phép trừ 3 ở cả hai vế và quá trình rút gọn vế trái.", "Dùng đúng cặp công thức sẵn có, không hỏi lại đề và không mở bài giảng mới."]
+  },
+  {
+    "id": "algebra_independent_notebook",
+    "subject": "Đại số",
+    "hint_level": 1,
+    "prompt": "Mình làm trên giấy. Đừng cho đáp án, chỉ gợi ý bước đầu với x² − 5x + 6 = 0.",
+    "expected": ["Gợi ý tìm hai số có tổng 5 và tích 6 hoặc xem xét phân tích thành nhân tử.", "Giữ lại hai nghiệm và phép phân tích hoàn chỉnh để người học tự làm."]
+  },
+  {
+    "id": "geometry_grade_8",
+    "subject": "Hình học",
+    "prompt": "Giải thích định lý Pythagore cho học sinh lớp 8 bằng hình vẽ.",
+    "expected": ["Nêu đúng điều kiện tam giác vuông và chỉ rõ cạnh huyền.", "Liên hệ diện tích các hình vuông dựng trên ba cạnh.", "Không dùng giải tích, không khẳng định số trang hay chương trình cụ thể."]
+  },
+  {
+    "id": "function_graph_only",
+    "subject": "Hàm số",
+    "prompt": "Vẽ đồ thị y = x² thôi.",
+    "expected": ["Nếu dùng được công cụ bảng, vẽ parabol mở lên, đỉnh tại gốc và có trục đọc được.", "Nếu chỉ đánh giá văn bản, mô tả đúng đồ thị với các điểm (0,0), (1,1) và (−1,1).", "Giữ phần lý thuyết ở mức tối thiểu."]
+  },
+  {
+    "id": "probability_concrete_example",
+    "subject": "Xác suất",
+    "prompt": "Mình vẫn chưa hiểu xác suất có điều kiện. Lấy ví dụ thực tế khác đi.",
+    "expected": ["Dùng ví dụ cụ thể với số lượng nhỏ và mẫu số trên nhóm đã biết điều kiện.", "Nêu được nhóm nào bị loại khỏi mẫu, phân biệt P(A|B) với P(B|A)."]
+  },
+  {
+    "id": "physics_quantity_and_units",
+    "subject": "Vật lý",
+    "prompt": "Một xe đi 150 m trong 30 s. Tốc độ trung bình là 5 m/s đúng chưa?",
+    "expected": ["Xác nhận 5 m/s vì lấy quãng đường chia thời gian.", "Giữ đơn vị m/s và tránh coi tốc độ trung bình là tốc độ tức thời."]
+  },
+  {
+    "id": "calculus_limit_why",
+    "subject": "Giải tích",
+    "board_context": "Đồ thị y = x², đường cát tuyến qua (1,1) và (1+h,(1+h)²). Người học đang xem h tiến về 0.",
+    "prompt": "Tại sao phải lấy giới hạn? Mình mới học đạo hàm.",
+    "expected": ["Giải thích hai điểm cần phân biệt để tính độ dốc cát tuyến. Thay h = 0 trực tiếp tạo 0/0.", "Liên hệ h nhỏ dần với độ dốc 2+h tiến đến 2 tại x = 1.", "Dùng đúng trạng thái đồ thị đang chọn, chưa cần định nghĩa epsilon-delta."]
+  },
+  {
+    "id": "university_linear_algebra",
+    "subject": "Đại số tuyến tính",
+    "prompt": "Mình học đại học năm nhất. Giải thích vì sao các vectơ riêng của hai trị riêng phân biệt độc lập tuyến tính.",
+    "expected": ["Cho chứng minh ngắn từ quan hệ tuyến tính, áp dụng toán tử A rồi trừ một bội của quan hệ gốc.", "Dùng vectơ riêng khác 0 và hai trị riêng phân biệt để kết luận từng hệ số bằng 0.", "Không đánh đồng với tính trực giao."]
+  }
+]

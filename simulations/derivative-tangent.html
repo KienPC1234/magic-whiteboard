@@ -4,10 +4,6 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Mô phỏng Đạo hàm và Tiếp tuyến chuyển động</title>
-  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" />
-  <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
-  <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js"
-          onload="renderMathInElement(document.body, {delimiters:[{left:'$$',right:'$$',display:true},{left:'$',right:'$',display:false}]});"></script>
   <style>
     :root {
       --bg: var(--sim-bg, #f8fafc);
@@ -42,17 +38,19 @@
     }
     canvas {
       width: 100%;
-      height: 480px;
+      height: clamp(220px, 50vh, 420px);
       display: block;
       border-radius: 8px;
       background: #ffffff;
       border: 1px solid var(--border);
       cursor: grab;
+      touch-action: none;
     }
     canvas:active { cursor: grabbing; }
     .toolbar { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
     .legend { display: flex; gap: 14px; flex-wrap: wrap; font-size: 0.86rem; color: var(--muted); }
     .legend span { display: inline-flex; align-items: center; gap: 6px; }
+    .legend span[hidden] { display: none; }
     .dot { width: 10px; height: 10px; border-radius: 50%; display: inline-block; }
     .control { margin-bottom: 12px; }
     .control label { display: flex; justify-content: space-between; font-size: 0.92rem; font-weight: 500; margin-bottom: 4px; }
@@ -92,18 +90,16 @@
     }
     .metric .k { font-size: 0.78rem; color: var(--muted); }
     .metric .v { font-size: 1.02rem; font-weight: 600; font-variant-numeric: tabular-nums; }
-    .formula-box {
-      background: #f1f5f9;
-      border-left: 3px solid var(--primary);
-      padding: 10px 12px;
-      border-radius: 6px;
-      margin: 10px 0;
-      font-size: 0.94rem;
-    }
     .note { font-size: 0.88rem; color: var(--muted); margin-top: 10px; }
     .check-row { display: flex; gap: 14px; flex-wrap: wrap; font-size: 0.88rem; margin: 8px 0; }
     .check-row label { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
-    @media (max-width: 900px) { .grid { grid-template-columns: 1fr; } canvas { height: 380px; } }
+    .experiment-compare { margin: 0 0 10px; }
+    .btn-row button[aria-pressed="true"] {
+      outline: 2px solid var(--primary);
+      outline-offset: -2px;
+    }
+    #observation { margin: 8px 0 12px; }
+    @media (max-width: 900px) { .grid { grid-template-columns: 1fr; } canvas { height: clamp(175px, 46vh, 380px); } }
   </style>
   <link id="experiment-theme" rel="stylesheet" href="/engine/core/sim-theme.css" />
   <script>
@@ -116,18 +112,24 @@
   <div class="container">
     <header>
       <h1>Tiếp tuyến và cát tuyến</h1>
-      <p>Quan sát độ dốc tức thời $f'(x_0)$ khi điểm $P(x_0, f(x_0))$ trượt dọc đồ thị và khi khoảng cách $h \to 0$.</p>
+      <p>Giữ P đứng yên rồi đưa Q lại gần. So sánh độ dốc của đường cam và đường xanh lá.</p>
     </header>
 
     <div class="grid">
       <div class="card">
+        <div class="btn-row experiment-compare">
+          <button id="compareFar" type="button">Đặt h = 1</button>
+          <button id="compareNear" type="button">Đặt h = 0,05</button>
+        </div>
+        <p id="observation" class="note" aria-live="polite"></p>
+        <p id="slopeDifference" class="note"></p>
         <canvas id="graphCanvas" role="img" aria-label="Đồ thị hàm số, đạo hàm, tiếp tuyến và cát tuyến"></canvas>
         <div class="toolbar">
           <div class="legend">
-            <span><i class="dot" style="background:#2563eb"></i>Đồ thị $y = f(x)$</span>
-            <span><i class="dot" style="background:#16a34a"></i>Tiếp tuyến tại $x_0$</span>
-            <span><i class="dot" style="background:#ea580c"></i>Cát tuyến qua $x_0$ và $x_0 + h$</span>
-            <span><i class="dot" style="background:#7c3aed"></i>Đồ thị đạo hàm $y = f'(x)$</span>
+            <span><i class="dot" style="background:#2563eb"></i>Đồ thị y = f(x)</span>
+            <span><i class="dot" style="background:#16a34a"></i>Tiếp tuyến tại P</span>
+            <span><i class="dot" style="background:#ea580c"></i>Cát tuyến qua P và Q</span>
+            <span id="derivativeLegend" hidden><i class="dot" style="background:#7c3aed"></i>Đồ thị y = f′(x)</span>
           </div>
           <div class="btn-row" style="margin:0">
             <button id="zoomInBtn">Phóng to</button>
@@ -135,13 +137,13 @@
             <button id="resetViewBtn">Đặt lại góc nhìn</button>
           </div>
         </div>
-        <p class="note">Mẹo thao tác: Kéo chuột trên đồ thị để di chuyển (Pan), cuộn con lăn chuột để phóng to/thu nhỏ (Zoom).</p>
+        <p class="note">Kéo điểm P hoặc Q để thay đổi vị trí. Kéo vùng trống để dịch góc nhìn.</p>
       </div>
 
       <div class="card">
         <h2 class="sim-controls-heading">Điều khiển</h2>
         <div class="control">
-          <label for="funcSelect">Chọn hàm số $f(x)$</label>
+          <label for="funcSelect">Chọn hàm số f(x)</label>
           <select id="funcSelect">
             <option value="cubic">f(x) = 0.25x³ − x</option>
             <option value="quadratic">f(x) = 0.5x² − 1</option>
@@ -152,58 +154,51 @@
         </div>
 
         <div class="control">
-          <label for="x0Slider"><span>Vị trí $x_0$</span><span id="x0Val">1.00</span></label>
+          <label for="x0Slider"><span>Vị trí x₀ của P</span><span id="x0Val">1.00</span></label>
           <input type="range" id="x0Slider" min="-4" max="4" step="0.02" value="1.00" />
         </div>
 
         <div class="control">
-          <label for="hSlider"><span>Bước $h = \Delta x$</span><span id="hVal">1.50</span></label>
+          <label for="hSlider"><span>Bước h = Δx</span><span id="hVal">1.50</span></label>
           <input type="range" id="hSlider" min="-2.5" max="2.5" step="0.01" value="1.50" />
         </div>
 
         <div class="check-row">
           <label><input type="checkbox" id="showSecant" checked /> Hiện cát tuyến</label>
-          <label><input type="checkbox" id="showDerivative" checked /> Hiện đồ thị $f'(x)$</label>
+          <label><input type="checkbox" id="showDerivative" /> Hiện đồ thị f′(x)</label>
         </div>
 
         <div class="btn-row">
-          <button id="playPointBtn" class="primary">Chạy $x_0$</button>
-          <button id="playHBtn">Cho $h \to 0$</button>
+          <button id="playPointBtn">Di chuyển P</button>
+          <button id="playHBtn" class="primary">Cho Q tiến về P</button>
           <button id="pauseBtn">Tạm dừng</button>
           <button id="resetBtn">Đặt lại</button>
         </div>
 
         <div class="metrics">
           <div class="metric">
-            <div class="k">Giá trị hàm $f(x_0)$</div>
+            <div class="k">Giá trị hàm f(x₀)</div>
             <div class="v" id="fxVal">0.000</div>
           </div>
           <div class="metric">
-            <div class="k">Độ dốc tiếp tuyến $f'(x_0)$</div>
+            <div class="k">Độ dốc tiếp tuyến f′(x₀)</div>
             <div class="v" id="dfxVal" style="color:#16a34a">0.000</div>
           </div>
           <div class="metric">
-            <div class="k">Độ dốc cát tuyến $\Delta y / h$</div>
+            <div class="k">Độ dốc cát tuyến Δy/h</div>
             <div class="v" id="secVal" style="color:#ea580c">0.000</div>
           </div>
           <div class="metric">
-            <div class="k">Sai lệch $|m_{\text{cát}} - f'(x_0)|$</div>
+            <div class="k">Sai lệch hai độ dốc</div>
             <div class="v" id="errVal">0.000</div>
           </div>
         </div>
 
-        <div class="formula-box">
-          $$f'(x_0) = \lim_{h \to 0} \frac{f(x_0 + h) - f(x_0)}{h}$$
-          <div>Đạo hàm tại $x_0$ là giới hạn độ dốc của đường cát tuyến khi điểm $Q(x_0 + h, f(x_0 + h))$ tiến sát về $P(x_0, f(x_0))$.</div>
-        </div>
-
-        <p class="note">
-          <strong>Gợi ý quan sát:</strong> Khi $f'(x_0) = 0$, tiếp tuyến nằm ngang (ứng với cực đại, cực tiểu hoặc điểm uốn ngang). Khi $f'(x_0) > 0$, đồ thị đang đi lên; khi $f'(x_0) < 0$, đồ thị đang đi xuống.
-        </p>
       </div>
     </div>
   </div>
 
+  <script src="/engine/core/sim-sdk.js"></script>
   <script>
     const diagramInk = (light, dark) => document.documentElement.dataset.theme === "dark" ? dark : light;
 
@@ -238,11 +233,12 @@
       x0: 1.0,
       h: 1.5,
       showSecant: true,
-      showDerivative: true,
+      showDerivative: false,
       mode: "idle", // "idle" | "point" | "shrinkH"
+      lastInteraction: "",
       pointDir: 1,
       view: { cx: 0, cy: 0, scale: 72 },
-      dragging: false,
+      dragTarget: null,
       lastMouse: { x: 0, y: 0 }
     };
 
@@ -254,11 +250,69 @@
       hVal: document.getElementById("hVal"),
       showSecant: document.getElementById("showSecant"),
       showDerivative: document.getElementById("showDerivative"),
+      derivativeLegend: document.getElementById("derivativeLegend"),
       fxVal: document.getElementById("fxVal"),
       dfxVal: document.getElementById("dfxVal"),
       secVal: document.getElementById("secVal"),
-      errVal: document.getElementById("errVal")
+      errVal: document.getElementById("errVal"),
+      observation: document.getElementById("observation"),
+      slopeDifference: document.getElementById("slopeDifference"),
+      compareFar: document.getElementById("compareFar"),
+      compareNear: document.getElementById("compareNear"),
+      playPoint: document.getElementById("playPointBtn"),
+      playH: document.getElementById("playHBtn"),
+      pause: document.getElementById("pauseBtn")
     };
+
+    let bridge;
+    const displayDecimal = new Intl.NumberFormat("vi", { maximumFractionDigits: 4 });
+    function snapshot() {
+      const { funcKey, x0, h, mode, showSecant, showDerivative } = state;
+      const { f, df } = FUNCTIONS[funcKey];
+      return {
+        funcKey, functionLabel: el.funcSelect.selectedOptions[0]?.textContent,
+        x0, h, mode, showSecant, showDerivative, lastInteraction: state.lastInteraction,
+        tangentSlope: df(x0),
+        secantSlope: Math.abs(h) >= 0.005 ? (f(x0 + h) - f(x0)) / h : null,
+      };
+    }
+
+    function renderInteraction(action, immediate = true) {
+      if (action) state.lastInteraction = action;
+      draw();
+      updateControls();
+      queueTick();
+      bridge?.emitState(snapshot(), immediate);
+    }
+
+    function updateControls() {
+      el.derivativeLegend.hidden = !state.showDerivative;
+      el.playPoint.disabled = state.mode === "point";
+      el.playH.disabled = state.mode === "shrinkH";
+      el.pause.disabled = state.mode === "idle";
+      el.compareFar.setAttribute("aria-pressed", String(state.mode === "idle" && state.h === 1));
+      el.compareNear.setAttribute("aria-pressed", String(state.mode === "idle" && state.h === 0.05));
+      el.observation.textContent = state.mode === "point" ? "P đang di chuyển dọc đồ thị."
+        : state.mode === "shrinkH" ? "P đứng yên. Q đang tiến về P."
+        : !state.showSecant ? "Cát tuyến đang ẩn."
+        : Math.abs(state.h) < 0.005 ? "P và Q trùng nhau. Độ dốc cát tuyến chưa xác định."
+        : state.h === 1 ? "Q cách P một đơn vị theo trục x. Hãy thử h = 0,05 để so sánh hai độ dốc."
+        : Math.abs(state.h) <= 0.05 ? "Q đã ở gần P. So sánh độ dốc cát tuyến với độ dốc tiếp tuyến."
+        : "Giữ P đứng yên, chọn h = 1 rồi h = 0,05 để xem cát tuyến thay đổi.";
+    }
+
+    const setX0 = (value) => {
+      state.x0 = Math.max(-4, Math.min(4, value));
+      el.x0Slider.value = state.x0.toFixed(2);
+    };
+    const setH = (value) => {
+      state.h = Math.max(-2.5, Math.min(2.5, value));
+      el.hSlider.value = state.h.toFixed(2);
+    };
+
+    function fitView() {
+      state.view = { cx: 0, cy: 0, scale: Math.min(72, canvas.clientWidth / 9, canvas.clientHeight / 4.5) };
+    }
 
     function resizeCanvas() {
       const rect = canvas.getBoundingClientRect();
@@ -428,6 +482,7 @@
 
       // Secant line and rise/run triangle
       let slopeSec = slopeTan;
+      let nearbyPoints = false;
       if (state.showSecant && Math.abs(state.h) >= 0.005) {
         const x1 = x0 + state.h;
         const y1 = f(x1);
@@ -438,6 +493,7 @@
         const p0 = worldToScreen(x0, y0);
         const pCorner = worldToScreen(x1, y0);
         const p1 = worldToScreen(x1, y1);
+        nearbyPoints = Math.hypot(p0.x - p1.x, p0.y - p1.y) < 34;
         ctx.save();
         ctx.strokeStyle = "rgba(234, 88, 12, 0.55)";
         ctx.lineWidth = 1.4;
@@ -449,25 +505,36 @@
         ctx.stroke();
         ctx.restore();
 
-        drawPoint(x1, y1, "#ea580c", "Q(x₀+h)");
+        drawPoint(x1, y1, "#ea580c", nearbyPoints ? null : "Q");
       }
 
       if (state.showDerivative) {
         drawPoint(x0, slopeTan, "#7c3aed", "f'(x₀)");
       }
-      drawPoint(x0, y0, "#16a34a", "P(x₀)");
+      drawPoint(x0, y0, "#16a34a", nearbyPoints ? "P, Q" : "P");
 
       // Update UI metrics
       el.x0Val.textContent = x0.toFixed(2);
       el.hVal.textContent = state.h.toFixed(2);
       el.fxVal.textContent = y0.toFixed(4);
       el.dfxVal.textContent = slopeTan.toFixed(4);
-      el.secVal.textContent = Math.abs(state.h) < 0.005 ? slopeTan.toFixed(4) : slopeSec.toFixed(4);
-      el.errVal.textContent = Math.abs(slopeSec - slopeTan).toFixed(5);
+      el.secVal.textContent = Math.abs(state.h) < 0.005 ? "—" : slopeSec.toFixed(4);
+      el.errVal.textContent = Math.abs(state.h) < 0.005 ? "—" : Math.abs(slopeSec - slopeTan).toFixed(5);
+      el.slopeDifference.textContent = state.showSecant && Math.abs(state.h) >= 0.005
+        ? `h = ${displayDecimal.format(state.h)} · Hai độ dốc lệch ${displayDecimal.format(Math.abs(slopeSec - slopeTan))}`
+        : "";
     }
 
     let lastTime = performance.now();
+    let lastStateReport = 0;
+    let animationFrame = null;
+    function queueTick() {
+      if (state.mode === "idle" || animationFrame !== null) return;
+      lastTime = performance.now();
+      animationFrame = requestAnimationFrame(tick);
+    }
     function tick(now) {
+      animationFrame = null;
       const dt = Math.min((now - lastTime) / 1000, 0.05);
       lastTime = now;
 
@@ -485,44 +552,81 @@
         }
         el.hSlider.value = state.h.toFixed(2);
         draw();
+        if (state.mode === "idle") renderInteraction("Q đã tiến sát P");
       }
-      requestAnimationFrame(tick);
+      if (state.mode !== "idle" && now - lastStateReport >= 250) {
+        lastStateReport = now;
+        bridge?.emitState(snapshot());
+      }
+      if (state.mode !== "idle") animationFrame = requestAnimationFrame(tick);
     }
 
-    el.funcSelect.addEventListener("change", (e) => { state.funcKey = e.target.value; draw(); });
-    el.x0Slider.addEventListener("input", (e) => { state.x0 = parseFloat(e.target.value); state.mode = "idle"; draw(); });
-    el.hSlider.addEventListener("input", (e) => { state.h = parseFloat(e.target.value); state.mode = "idle"; draw(); });
-    el.showSecant.addEventListener("change", (e) => { state.showSecant = e.target.checked; draw(); });
-    el.showDerivative.addEventListener("change", (e) => { state.showDerivative = e.target.checked; draw(); });
+    el.funcSelect.addEventListener("change", (e) => { state.funcKey = e.target.value; renderInteraction("Đổi hàm số"); });
+    el.x0Slider.addEventListener("input", (e) => { setX0(Number(e.target.value)); state.mode = "idle"; renderInteraction("Đổi vị trí P"); });
+    el.hSlider.addEventListener("input", (e) => { setH(Number(e.target.value)); state.mode = "idle"; renderInteraction("Đổi khoảng cách h"); });
+    el.showSecant.addEventListener("change", (e) => { state.showSecant = e.target.checked; renderInteraction("Đổi hiển thị cát tuyến"); });
+    el.showDerivative.addEventListener("change", (e) => { state.showDerivative = e.target.checked; renderInteraction("Đổi hiển thị đồ thị đạo hàm"); });
 
-    document.getElementById("playPointBtn").addEventListener("click", () => { state.mode = "point"; });
-    document.getElementById("playHBtn").addEventListener("click", () => {
-      if (Math.abs(state.h) < 0.05) state.h = 1.8;
+    function compareAt(h) {
+      state.mode = "idle";
+      state.showSecant = true;
+      el.showSecant.checked = true;
+      setH(h);
+      renderInteraction(h === 1 ? "Đặt h = 1 để so sánh" : "Đặt h = 0,05 để so sánh");
+    }
+    el.compareFar.addEventListener("click", () => compareAt(1));
+    el.compareNear.addEventListener("click", () => compareAt(0.05));
+    el.playPoint.addEventListener("click", () => { state.mode = "point"; renderInteraction("Cho P di chuyển"); });
+    el.playH.addEventListener("click", () => {
+      if (Math.abs(state.h) < 0.05) setH(state.h < 0 ? -1 : 1);
       state.showSecant = true;
       el.showSecant.checked = true;
       state.mode = "shrinkH";
+      renderInteraction("Cho Q tiến về P");
     });
-    document.getElementById("pauseBtn").addEventListener("click", () => { state.mode = "idle"; });
+    el.pause.addEventListener("click", () => { state.mode = "idle"; renderInteraction("Tạm dừng chuyển động"); });
     document.getElementById("resetBtn").addEventListener("click", () => {
       state.mode = "idle";
       state.x0 = 1.0;
       state.h = 1.5;
       el.x0Slider.value = "1.00";
       el.hSlider.value = "1.50";
-      draw();
+      renderInteraction("Đặt lại vị trí P và Q");
     });
 
     document.getElementById("zoomInBtn").addEventListener("click", () => { state.view.scale = Math.min(state.view.scale * 1.25, 280); draw(); });
     document.getElementById("zoomOutBtn").addEventListener("click", () => { state.view.scale = Math.max(state.view.scale / 1.25, 22); draw(); });
-    document.getElementById("resetViewBtn").addEventListener("click", () => { state.view = { cx: 0, cy: 0, scale: 72 }; draw(); });
+    document.getElementById("resetViewBtn").addEventListener("click", () => { fitView(); draw(); });
 
-    canvas.addEventListener("mousedown", (e) => {
-      state.dragging = true;
+    canvas.addEventListener("pointerdown", (e) => {
+      if (e.button !== 0) return;
+      const bounds = canvas.getBoundingClientRect();
+      const x = e.clientX - bounds.left;
+      const y = e.clientY - bounds.top;
+      const { f } = FUNCTIONS[state.funcKey];
+      const p = worldToScreen(state.x0, f(state.x0));
+      const q = worldToScreen(state.x0 + state.h, f(state.x0 + state.h));
+      if (Math.hypot(x - p.x, y - p.y) <= 16) state.dragTarget = "point";
+      else if (state.showSecant && Math.abs(state.h) >= 0.005 && Math.hypot(x - q.x, y - q.y) <= 16) state.dragTarget = "secant";
+      else state.dragTarget = "view";
+      canvas.setPointerCapture(e.pointerId);
       state.lastMouse = { x: e.clientX, y: e.clientY };
     });
-    window.addEventListener("mouseup", () => { state.dragging = false; });
-    window.addEventListener("mousemove", (e) => {
-      if (!state.dragging) return;
+    canvas.addEventListener("lostpointercapture", () => {
+      if (state.dragTarget && state.dragTarget !== "view") bridge?.emitState(snapshot(), true);
+      state.dragTarget = null;
+    });
+    canvas.addEventListener("pointermove", (e) => {
+      if (!state.dragTarget || !canvas.hasPointerCapture(e.pointerId)) return;
+      if (state.dragTarget !== "view") {
+        const bounds = canvas.getBoundingClientRect();
+        const { x } = screenToWorld(e.clientX - bounds.left, e.clientY - bounds.top);
+        state.mode = "idle";
+        if (state.dragTarget === "point") setX0(x);
+        else setH(x - state.x0);
+        renderInteraction(state.dragTarget === "point" ? "Kéo điểm P" : "Kéo điểm Q", false);
+        return;
+      }
       const dx = e.clientX - state.lastMouse.x;
       const dy = e.clientY - state.lastMouse.y;
       state.lastMouse = { x: e.clientX, y: e.clientY };
@@ -538,35 +642,26 @@
     }, { passive: false });
 
     window.addEventListener("resize", resizeCanvas);
-    window.addEventListener("message", (event) => {
-      if (event.origin !== window.location.origin) return;
-      const msg = event.data;
-      if (msg?.type === "wb_sim_theme") {
-        document.documentElement.dataset.theme = msg.theme === "dark" ? "dark" : "light";
-        draw();
-        return;
-      }
-      if (!msg || msg.type !== "wb_sim_action" || (msg.target && msg.target !== "*" && msg.target !== "derivative-tangent")) return;
-      const p = msg.params || {};
-      if (typeof p.funcKey === "string" && FUNCTIONS[p.funcKey]) {
+    fitView();
+    resizeCanvas();
+    updateControls();
+    bridge = window.SimSDK?.bindBridge("derivative-tangent", (p) => {
+      if (typeof p.funcKey === "string" && Object.hasOwn(FUNCTIONS, p.funcKey)) {
         state.funcKey = p.funcKey;
         el.funcSelect.value = p.funcKey;
       }
-      if (typeof p.x0 === "number" && Number.isFinite(p.x0)) {
-        state.x0 = Math.max(-4, Math.min(4, p.x0));
-        el.x0Slider.value = state.x0.toFixed(2);
-      }
-      if (typeof p.h === "number" && Number.isFinite(p.h)) {
-        state.h = Math.max(-2.5, Math.min(2.5, p.h));
-        el.hSlider.value = state.h.toFixed(2);
-      }
+      if (Number.isFinite(p.x0)) setX0(p.x0);
+      if (Number.isFinite(p.h)) setH(p.h);
+      if (typeof p.showSecant === "boolean") el.showSecant.checked = state.showSecant = p.showSecant;
+      if (typeof p.showDerivative === "boolean") el.showDerivative.checked = state.showDerivative = p.showDerivative;
+      if (typeof p.lastInteraction === "string") state.lastInteraction = p.lastInteraction;
       if (p.mode === "shrinkH" || p.mode === "point" || p.mode === "idle") {
         state.mode = p.mode;
       }
       draw();
-    });
-    resizeCanvas();
-    requestAnimationFrame(tick);
+      updateControls();
+      queueTick();
+    }, snapshot);
   </script>
 </body>
 </html>

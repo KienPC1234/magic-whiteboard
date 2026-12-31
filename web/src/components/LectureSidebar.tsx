@@ -14,6 +14,8 @@ import {
   ChevronUp,
   Copy,
   Download,
+  Eye,
+  EyeOff,
   Maximize2,
   Minimize2,
   Play,
@@ -222,7 +224,7 @@ export const LectureSidebar: React.FC<LectureSidebarProps> = ({
             <div className="text-xs font-medium text-[var(--studio-muted)]">
               {lecture.subject}
             </div>
-            <h2 className="text-sm font-bold leading-snug truncate" title={lecture.title}>
+            <h2 className="text-sm font-bold leading-snug break-words" title={lecture.title}>
               {lecture.title}
             </h2>
           </div>
@@ -266,8 +268,8 @@ export const LectureSidebar: React.FC<LectureSidebarProps> = ({
         </div>
 
         {/* Step Navigation & Mode */}
-        <div className="mt-2 flex items-center justify-between gap-1.5 flex-wrap">
-          <div className="flex items-center gap-1">
+        <div className="studio-lecture-nav" aria-label="Điều hướng bài giảng">
+          <div className="contents">
             <button
               disabled={activeIdx <= 0}
               onClick={() => activeIdx > 0 && onSelectStep(steps[activeIdx - 1])}
@@ -303,19 +305,25 @@ export const LectureSidebar: React.FC<LectureSidebarProps> = ({
             </button>
           </div>
 
-          <div className="flex items-center gap-1">
+          <div className="contents">
             <button
               onClick={() => onChangeMode(lecture.readingMode === "all" ? "step" : "all")}
-              className="studio-button studio-button-sm"
+              type="button"
+              className="studio-icon"
+              aria-label={lecture.readingMode === "all" ? "Đọc từng bước" : "Đọc toàn bài"}
+              title={lecture.readingMode === "all" ? "Đọc từng bước" : "Đọc toàn bài"}
+              aria-pressed={lecture.readingMode === "step"}
             >
-              {lecture.readingMode === "all" ? "Từng bước" : "Hiện tất cả"}
+              <BookOpen size={15} />
             </button>
             <button
               onClick={() => setShowExplanations((v) => !v)}
-              className="studio-button studio-button-sm"
-              title="Ẩn/hiện phần giải thích mở rộng"
+              type="button"
+              className="studio-icon"
+              title={showExplanations ? "Ẩn giải thích mở rộng" : "Hiện giải thích mở rộng"}
+              aria-label={showExplanations ? "Ẩn giải thích mở rộng" : "Hiện giải thích mở rộng"}
             >
-              {showExplanations ? "Ẩn giải thích" : "Hiện giải thích"}
+              {showExplanations ? <Eye size={15} /> : <EyeOff size={15} />}
             </button>
           </div>
         </div>
@@ -457,7 +465,7 @@ export const LectureSidebar: React.FC<LectureSidebarProps> = ({
                         key={idx}
                         className="katex-formula py-1 min-w-max"
                         dangerouslySetInnerHTML={{
-                          __html: katex.renderToString(latex, { displayMode: true, throwOnError: false }),
+                          __html: katex.renderToString(latex, { displayMode: true, strict: false, throwOnError: false }),
                         }}
                       />
                     ))}

@@ -5,11 +5,13 @@ from __future__ import annotations
 import base64
 import binascii
 import logging
-from typing import Any
+from typing import Annotated, Any
 from urllib.parse import urlencode
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Query, Request
+from pydantic import BaseModel, Field
 
+from ..board_reflow import apply_board_reflow
 from ..context import AppContext
 from ..db import SCREENSHOTS_DIR
 from ..layout import element_bbox, elements_in_bbox, find_free_spot
@@ -26,6 +28,17 @@ from ..models import (
 from ..screenshot import capture_live_screenshot, render_elements_fallback_png
 
 logger = logging.getLogger(__name__)
+
+
+class BoardMeasurement(BaseModel):
+    revision: int
+    height: float = Field(ge=24, le=10000)
+
+
+class ReflowRequest(BaseModel):
+    width: float = Field(default=1220, ge=900, le=1800)
+    currentStepId: str | None = None
+    measurements: dict[str, BoardMeasurement] = Field(default_factory=dict, max_length=500)
 
 
 def build_board_router(ctx: AppContext) -> APIRouter:
@@ -52,6 +65,24 @@ def build_board_router(ctx: AppContext) -> APIRouter:
         created = db.add_element(sess.id, pid, el)
         await hub.broadcast({"type": "element_added", "element": created.model_dump()})
         return created.model_dump()
+
+    @router.get("/api/elements/locations")
+    async def locate_elements(session_id: str, ids: Annotated[list[str], Query(max_length=100)]) -> dict[str, Any]:
+        elements = db.get_visible_elements_by_ids(session_id, ids)
+        return {"locations": {element.id: element.pageId for element in elements}}
+
+    @router.post("/api/sessions/{session_id}/pages/{page_id}/reflow")
+    async def reflow_page(session_id: str, page_id: str, req: ReflowRequest) -> dict[str, Any]:
+        if not any(page.id == page_id for page in db.list_pages(session_id)):
+            raise HTTPException(404, "Không tìm thấy trang.")
+        measures = {key: (value.revision, value.height) for key, value in req.measurements.items()}
+        try:
+            events, focus = apply_board_reflow(db, session_id, page_id, req.width, measures, req.currentStepId)
+        except (KeyError, ValueError) as exc:
+            raise HTTPException(409, "Bảng vừa thay đổi. Hãy thử sắp xếp lại.") from exc
+        for event in events:
+            await hub.broadcast(event)
+        return {"changed": len(events), "focus": focus.model_dump() if focus else None}
 
     @router.patch("/api/elements/{element_id}")
     async def patch_element(element_id: str, patch: ElementPatch, author: AuthorType = "student") -> dict[str, Any]:

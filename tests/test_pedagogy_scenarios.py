@@ -13,7 +13,6 @@ import pytest
 from whiteboard import openai_agent
 from whiteboard.db import WhiteboardDB
 from whiteboard.pedagogy import (
-    HINT_LEVEL_LABELS,
     HintLevel,
     TeachingContext,
     TeachingController,
@@ -27,12 +26,16 @@ _INVENTED_MASTERY_PHRASES = (
     "điểm tuyệt đối",
     "huy hiệu",
     "chứng nhận",
+    "you have mastered",
+    "perfect score",
+    "badge",
+    "certificate",
 )
 
 
-def _assert_clean_vietnamese_directive(directive: str) -> None:
-    assert directive.startswith("[CHẾ ĐỘ GIẢNG DẠY]")
-    assert "Nguyên tắc:" in directive
+def _assert_clean_directive(directive: str) -> None:
+    assert directive.startswith("[TEACHING MODE]")
+    assert "Method:" in directive
     lowered = directive.lower()
     for phrase in _INVENTED_MASTERY_PHRASES:
         assert phrase not in lowered, f"Unexpected invented mastery claim: {phrase!r}"
@@ -144,7 +147,7 @@ def _capture_agent_system_prompt(
     assert len(captured) == 1
     messages = captured[0]["messages"]
     assert messages[0]["role"] == "system"
-    return str(messages[0]["content"])
+    return "\n".join(str(message["content"]) for message in messages if message["role"] == "system")
 
 
 class TestPedagogyScenarios:
@@ -167,10 +170,10 @@ class TestPedagogyScenarios:
 
         assert updated.student_attempts[-1]["attempt_number"] == 1
         assert updated.student_attempts[-1]["is_correct"] is True
-        assert "Số lượt thử: 1 (lượt gần nhất: đúng)" in directive
+        assert "Attempts: 1 (latest: correct)" in directive
         assert "eq_fx" in directive
         assert ctx.student_attempts == []
-        _assert_clean_vietnamese_directive(directive)
+        _assert_clean_directive(directive)
 
     def test_02_student_answers_incorrectly(self) -> None:
         ctx = TeachingContext(
@@ -186,10 +189,10 @@ class TestPedagogyScenarios:
 
         assert updated.student_attempts[-1]["is_correct"] is False
         assert self.controller.should_withhold_answer(updated, "cos(x²)") is True
-        assert "Số lượt thử: 1 (lượt gần nhất: chưa đúng)" in directive
-        assert "GIỮ LẠI đáp án cuối" in directive
+        assert "Attempts: 1 (latest: incorrect)" in directive
+        assert "Withhold the final answer" in directive
         assert "eq_chain" in directive
-        _assert_clean_vietnamese_directive(directive)
+        _assert_clean_directive(directive)
 
     def test_03_student_repeatedly_answers_incorrectly(self) -> None:
         ctx = TeachingContext(
@@ -221,10 +224,10 @@ class TestPedagogyScenarios:
         assert levels_seen == [1, 2, 3, 4]
         assert levels_seen == sorted(levels_seen)
         directive = self.controller.build_pedagogy_directive(ctx)
-        assert "Số lượt thử: 4 (lượt gần nhất: chưa đúng)" in directive
-        assert "4/4 (Giải thích chi tiết)" in directive
-        assert "ĐƯỢC PHÉP trình bày lời giải đầy đủ" in directive
-        _assert_clean_vietnamese_directive(directive)
+        assert "Attempts: 4 (latest: incorrect)" in directive
+        assert "4/4 (detailed explanation)" in directive
+        assert "The full solution is allowed" in directive
+        _assert_clean_directive(directive)
 
     def test_04_student_requests_hint_level_1(self) -> None:
         prompt = "Gợi ý bước đầu giúp mình nhé"
@@ -247,10 +250,10 @@ class TestPedagogyScenarios:
         assert mode is TeachingMode.HINT
         assert lvl == HintLevel.CONCEPTUAL
         assert self.controller.should_withhold_answer(ctx, prompt) is True
-        assert f"1/4 ({HINT_LEVEL_LABELS[HintLevel.CONCEPTUAL]})" in directive
-        assert "GIỮ LẠI đáp án cuối" in directive
+        assert "1/4 (concept or intuition)" in directive
+        assert "Withhold the final answer" in directive
         assert "eq_int" in directive
-        _assert_clean_vietnamese_directive(directive)
+        _assert_clean_directive(directive)
 
     def test_05_student_requests_another_hint_capped_at_4(self) -> None:
         prompt = "Cho mình thêm gợi ý nữa"
@@ -272,9 +275,9 @@ class TestPedagogyScenarios:
         assert all(a <= b for a, b in pairwise(progression))
         assert self.controller.should_withhold_answer(ctx, prompt) is False
         directive = self.controller.build_pedagogy_directive(ctx)
-        assert "4/4 (Giải thích chi tiết)" in directive
-        assert "ĐƯỢC PHÉP trình bày lời giải đầy đủ" in directive
-        _assert_clean_vietnamese_directive(directive)
+        assert "4/4 (detailed explanation)" in directive
+        assert "The full solution is allowed" in directive
+        _assert_clean_directive(directive)
 
     def test_06_student_requests_simpler_explanation(self) -> None:
         prompt = "Mình chưa hiểu, giải thích dễ hơn giúp mình"
@@ -289,9 +292,9 @@ class TestPedagogyScenarios:
 
         assert mode is TeachingMode.EXPLAIN
         assert self.controller.should_withhold_answer(ctx, prompt) is False
-        assert "Giải thích trực tiếp" in directive
+        assert "direct explanation" in directive
         assert "cát tuyến" in directive
-        _assert_clean_vietnamese_directive(directive)
+        _assert_clean_directive(directive)
 
     def test_07_student_asks_for_different_solution(self) -> None:
         prompt = "Bài này còn cách giải khác không?"
@@ -307,7 +310,7 @@ class TestPedagogyScenarios:
         assert mode is TeachingMode.EXPLAIN
         assert self.controller.should_withhold_answer(ctx, prompt) is False
         assert "sys_1" in directive
-        _assert_clean_vietnamese_directive(directive)
+        _assert_clean_directive(directive)
 
     def test_08_student_asks_for_complete_solution_overrides_withholding(self) -> None:
         prompt = "Cho đáp án luôn và giải chi tiết giúp mình"
@@ -331,9 +334,9 @@ class TestPedagogyScenarios:
         )
         directive = self.controller.build_pedagogy_directive(ctx)
         assert mode is TeachingMode.WORKED_EXAMPLE
-        assert "ĐƯỢC PHÉP trình bày lời giải đầy đủ" in directive
+        assert "The full solution is allowed" in directive
         assert "eq_cubic" in directive
-        _assert_clean_vietnamese_directive(directive)
+        _assert_clean_directive(directive)
 
     def test_08b_negated_full_solution_does_not_override_withholding(self) -> None:
         prompt = "Đừng cho đáp án, gợi ý cho mình thôi"
@@ -343,8 +346,8 @@ class TestPedagogyScenarios:
         ctx = TeachingContext(mode=mode, hint_level=1)
         assert self.controller.should_withhold_answer(ctx, prompt) is True
         directive = self.controller.build_pedagogy_directive(ctx)
-        assert "GIỮ LẠI đáp án cuối" in directive
-        _assert_clean_vietnamese_directive(directive)
+        assert "Withhold the final answer" in directive
+        _assert_clean_directive(directive)
 
     def test_09_student_interrupts_lesson(self) -> None:
         prompt = "Dừng chút, cos(0) bằng mấy vậy?"
@@ -360,9 +363,9 @@ class TestPedagogyScenarios:
 
         assert mode is TeachingMode.EXPLAIN
         assert self.controller.should_withhold_answer(interrupted_ctx, prompt) is False
-        assert "Câu hỏi đang chờ:" not in directive
+        assert "Pending question:" not in directive
         assert "step_2" in directive
-        _assert_clean_vietnamese_directive(directive)
+        _assert_clean_directive(directive)
 
     def test_10_student_edits_board_during_reasoning(self) -> None:
         prompt = "Mình vừa sửa bước 2 trên bảng, kiểm tra giúp"
@@ -377,9 +380,9 @@ class TestPedagogyScenarios:
         directive = self.controller.build_pedagogy_directive(ctx)
 
         assert mode is TeachingMode.ERROR_CORRECTION
-        assert "Sửa lỗi bài làm" in directive
+        assert "error correction" in directive
         assert "ink_edit_2, eq_lhs" in directive
-        _assert_clean_vietnamese_directive(directive)
+        _assert_clean_directive(directive)
 
     def test_11_student_returns_to_previous_topic(self) -> None:
         prompt = "Ôn tập lại phần giới hạn dạng 0/0"
@@ -393,10 +396,10 @@ class TestPedagogyScenarios:
         directive = self.controller.build_pedagogy_directive(ctx)
 
         assert mode is TeachingMode.REVIEW
-        assert "Ôn tập củng cố" in directive
+        assert "review" in directive
         assert "active recall" in directive
         assert "khử nhân tử chung" in directive
-        _assert_clean_vietnamese_directive(directive)
+        _assert_clean_directive(directive)
 
     def test_12_student_submits_incomplete_work(self) -> None:
         prompt = "Mình mới viết đến bước đặt u = x², đúng chưa?"
@@ -412,9 +415,9 @@ class TestPedagogyScenarios:
 
         assert mode is TeachingMode.ERROR_CORRECTION
         assert updated.student_attempts[-1]["is_correct"] is None
-        assert "Số lượt thử: 1 (lượt gần nhất: chưa chấm)" in directive
+        assert "Attempts: 1 (latest: not graded)" in directive
         assert "work_partial_1" in directive
-        _assert_clean_vietnamese_directive(directive)
+        _assert_clean_directive(directive)
 
     def test_13_student_corrects_own_mistake(self) -> None:
         ctx = TeachingContext(
@@ -430,9 +433,9 @@ class TestPedagogyScenarios:
         assert len(after_fix.student_attempts) == 2
         assert after_fix.student_attempts[0]["is_correct"] is False
         assert after_fix.student_attempts[1]["is_correct"] is True
-        assert "Số lượt thử: 2 (lượt gần nhất: đúng)" in directive
+        assert "Attempts: 2 (latest: correct)" in directive
         assert "eq_exp" in directive
-        _assert_clean_vietnamese_directive(directive)
+        _assert_clean_directive(directive)
 
     def test_14_student_asks_followup_question(self) -> None:
         prompt = "Tại sao ở bước đó lại phải nhân thêm đạo hàm của u?"
@@ -450,7 +453,7 @@ class TestPedagogyScenarios:
         assert mode is TeachingMode.EXPLAIN
         assert "hàm hợp" in directive
         assert "eq_chain_rule" in directive
-        _assert_clean_vietnamese_directive(directive)
+        _assert_clean_directive(directive)
 
     def test_15_student_changes_subject(self) -> None:
         prompt = "Giải thích định luật II Newton giúp mình"
@@ -467,10 +470,10 @@ class TestPedagogyScenarios:
         assert "định luật II Newton" in directive
         assert "vec_force" in directive
         assert "đạo hàm" not in directive
-        assert "Mức gợi ý:" not in directive
-        assert "Số lượt thử:" not in directive
-        assert "Câu hỏi đang chờ:" not in directive
-        _assert_clean_vietnamese_directive(directive)
+        assert "Hint level:" not in directive
+        assert "Attempts:" not in directive
+        assert "Pending question:" not in directive
+        _assert_clean_directive(directive)
 
 
 class TestRuntimeDirectiveInjection:
@@ -492,12 +495,12 @@ class TestRuntimeDirectiveInjection:
                 "hintLevel": 2,
             },
         )
-        assert "[CHẾ ĐỘ GIẢNG DẠY] hint (Gợi ý từng mức)" in system_content
-        assert "Bước hiện tại: step_3" in system_content
-        assert "Mức gợi ý: 2/4 (Công thức/định lý liên quan)" in system_content
-        assert "GIỮ LẠI đáp án cuối" in system_content
-        assert "Phần tử bảng liên quan: eq_main, arrow_1" in system_content
-        assert "Câu hỏi đang chờ: Tính đạo hàm của sin(x²)?" in system_content
+        assert "[TEACHING MODE] hint (progressive hints)" in system_content
+        assert "Current step: step_3" in system_content
+        assert "Hint level: 2/4 (relevant formula or theorem)" in system_content
+        assert "Withhold the final answer" in system_content
+        assert "Related board elements: eq_main, arrow_1" in system_content
+        assert "Pending question: Tính đạo hàm của sin(x²)?" in system_content
 
     def test_full_solution_directive_allows_answer_at_runtime(
         self,
@@ -514,6 +517,6 @@ class TestRuntimeDirectiveInjection:
                 "hintLevel": 1,
             },
         )
-        assert "[CHẾ ĐỘ GIẢNG DẠY] worked_example" in system_content
-        assert "ĐƯỢC PHÉP trình bày lời giải đầy đủ" in system_content
-        assert "Phần tử bảng liên quan: eq_prob" in system_content
+        assert "[TEACHING MODE] worked_example" in system_content
+        assert "The full solution is allowed" in system_content
+        assert "Related board elements: eq_prob" in system_content

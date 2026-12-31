@@ -18,8 +18,8 @@ def build_core_router(ctx: AppContext) -> APIRouter:
 
     @router.get("/api/health")
     async def health() -> dict[str, Any]:
-        sess = db.ensure_default_session()
-        pending = len(db.list_questions(sess.id, status="pending"))
+        sess = db.latest_session()
+        pending = len(db.list_questions(sess.id, status="pending")) if sess else 0
         return {
             "ok": True,
             "server": "running",
@@ -28,8 +28,8 @@ def build_core_router(ctx: AppContext) -> APIRouter:
             "agentBridgeSeenAt": hub.agent_bridge_seen_at,
             "agentStatus": "waiting" if pending > 0 and hub.agent_status == "idle" else hub.agent_status,
             "pendingQuestions": pending,
-            "activeSessionId": sess.id,
-            "activePageId": sess.activePageId,
+            "activeSessionId": sess.id if sess else None,
+            "activePageId": sess.activePageId if sess else None,
         }
 
     @router.post("/api/agent/heartbeat")
@@ -45,12 +45,15 @@ def build_core_router(ctx: AppContext) -> APIRouter:
     @router.post("/api/sessions")
     async def create_session(payload: dict[str, Any]) -> dict[str, Any]:
         title = str(payload.get("title") or "Phiên học mới").strip()[:120]
-        subject = str(payload.get("subject") or "Toán học").strip()[:60]
+        request = str(payload.get("learningRequest") or "").strip()[:4000]
+        selected_subject = str(payload.get("subject") or "").strip()[:60]
+        subject = selected_subject or "Tổng hợp"
         folder_id = payload.get("folderId")
-        sess = db.create_session(title=title, subject=subject, folder_id=folder_id)
+        sess = db.create_session(title=title, subject=subject, folder_id=folder_id, organize=bool(request and selected_subject))
         pages = db.list_pages(sess.id)
         await hub.broadcast({"type": "session_created", "session": sess.model_dump()})
-        return {"session": sess.model_dump(), "pages": [p.model_dump() for p in pages]}
+        return {"session": sess.model_dump(), "pages": [p.model_dump() for p in pages],
+                "folderPath": db.get_folder_path(sess.folderId)}
 
     @router.get("/api/folders")
     async def list_folders() -> dict[str, Any]:
@@ -102,7 +105,7 @@ def build_core_router(ctx: AppContext) -> APIRouter:
             pages = [db.create_page(sess.id)]
         active_pid = page_id or sess.activePageId or pages[0].id
         if not any(p.id == active_pid for p in pages):
-            active_pid = pages[0].id
+            active_pid = next((p.id for p in pages if p.id == sess.activePageId), pages[0].id)
         elements = db.get_elements(active_pid)
         questions = db.list_questions(sess.id)
         docs = db.list_documents(sess.id)
@@ -147,9 +150,10 @@ def build_core_router(ctx: AppContext) -> APIRouter:
             deleted = db.delete_session(session_id)
             if not deleted:
                 raise HTTPException(404, f"Session not found: {session_id}")
-            fallback = db.ensure_default_session()
-        await hub.broadcast({"type": "session_deleted", "sessionId": session_id, "fallbackSessionId": fallback.id})
-        return {"ok": True, "deleted": session_id, "fallbackSessionId": fallback.id}
+            fallback = db.latest_session()
+        fallback_id = fallback.id if fallback else None
+        await hub.broadcast({"type": "session_deleted", "sessionId": session_id, "fallbackSessionId": fallback_id})
+        return {"ok": True, "deleted": session_id, "fallbackSessionId": fallback_id}
 
     @router.post("/api/sessions/{session_id}/pages")
     async def add_page(session_id: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -169,7 +173,26 @@ def build_core_router(ctx: AppContext) -> APIRouter:
             page = db.update_page(page_id, title=payload.get("title"), background=payload.get("background"))
         except KeyError as exc:
             raise HTTPException(404, str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
         await hub.broadcast({"type": "page_updated", "page": page.model_dump()})
         return page.model_dump()
+
+    @router.delete("/api/sessions/{session_id}/pages/{page_id}")
+    async def delete_page(session_id: str, page_id: str) -> dict[str, Any]:
+        async with ctx.agent_mgr.lifecycle_lock:
+            try:
+                db.get_session(session_id)
+                agent = ctx.agent_mgr.get(session_id).snapshot()
+                if agent.get("activeRequestId") or agent.get("queueLength"):
+                    raise ValueError("Hãy đợi AI hoàn tất hoặc dừng yêu cầu đang chạy trước khi xóa trang.")
+                fallback = db.delete_page(session_id, page_id)
+            except KeyError as exc:
+                raise HTTPException(404, str(exc)) from exc
+            except ValueError as exc:
+                raise HTTPException(409, str(exc)) from exc
+        event = {"type": "page_deleted", "sessionId": session_id, "pageId": page_id, "fallbackPageId": fallback}
+        await hub.broadcast(event)
+        return event
 
     return router

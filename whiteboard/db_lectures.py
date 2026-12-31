@@ -18,6 +18,28 @@ from .models import (
 
 
 class LectureRepoMixin:
+    def _prune_deleted_page_links(self, conn: sqlite3.Connection, session_id: str, removed_ids: set[str]) -> None:
+        if not removed_ids:
+            return
+        rows = conn.execute(
+            """SELECT s.id, s.data_json FROM lecture_steps s JOIN lectures l ON l.id = s.lecture_id
+               WHERE l.session_id = ?""", (session_id,),
+        )
+        for row in rows:
+            data = json.loads(row["data_json"])
+            elements = data.get("elementIds", [])
+            highlights = data.get("highlightIds", [])
+            actions = data.get("simulationActions", [])
+            data["elementIds"] = [item for item in elements if item not in removed_ids]
+            data["highlightIds"] = [item for item in highlights if item not in removed_ids]
+            data["simulationActions"] = [item for item in actions if item.get("target") not in removed_ids]
+            links_changed = data["elementIds"] != elements or data["highlightIds"] != highlights
+            if not links_changed and data["simulationActions"] == actions:
+                continue
+            if links_changed:
+                data["focusBBox"] = None
+            conn.execute("UPDATE lecture_steps SET data_json = ? WHERE id = ?", (json.dumps(data, ensure_ascii=False), row["id"]))
+
     # ------------------------------------------------------------------
     # Synchronized Lectures & Teaching Steps
     # ------------------------------------------------------------------
@@ -149,6 +171,35 @@ class LectureRepoMixin:
                 raise KeyError(f"Step not found: {step_id_or_pk}")
             return self._row_to_step(r)
 
+    def get_previous_lecture_step(self, lecture_id: str, index_order: int) -> LectureStep | None:
+        with self._lock, self._connect() as conn:
+            row = conn.execute(
+                """SELECT * FROM lecture_steps WHERE lecture_id = ? AND index_order < ?
+                   ORDER BY index_order DESC, created_at DESC LIMIT 1""",
+                (lecture_id, index_order),
+            ).fetchone()
+            return self._row_to_step(row) if row else None
+
+    def find_lecture_steps_for_elements(self, lecture_id: str, element_ids: list[str]) -> list[LectureStep]:
+        """Find steps with saved references to selected board objects."""
+        with self._lock, self._connect() as conn:
+            rows = conn.execute(
+                """SELECT s.*, (
+                      SELECT COUNT(DISTINCT ref.value)
+                      FROM (
+                          SELECT value FROM json_each(s.data_json, '$.elementIds')
+                          UNION SELECT value FROM json_each(s.data_json, '$.highlightIds')
+                      ) AS ref
+                      WHERE ref.value IN (SELECT value FROM json_each(?))
+                   ) AS match_count
+                   FROM lecture_steps AS s WHERE s.lecture_id = ? AND match_count > 0
+                   ORDER BY match_count DESC, s.index_order ASC LIMIT 8""",
+                (json.dumps(element_ids), lecture_id),
+            ).fetchall()
+            if not rows:
+                return []
+            return [self._row_to_step(row) for row in rows if row["match_count"] == rows[0]["match_count"]]
+
     def add_lecture_step(self, lecture_id: str, data: LectureStepCreate) -> LectureStep:
         now = utc_now_iso()
         with self._lock, self._connect() as conn:
@@ -212,6 +263,18 @@ class LectureRepoMixin:
             conn.commit()
             return step
 
+    def append_lecture_step_elements(
+        self, lecture_id: str, step_id: str, element_ids: list[str], *, primary: bool = False,
+    ) -> LectureStep:
+        """Add associations without replacing explicit links already attached to the step."""
+        with self._lock:
+            step = self.get_lecture_step(lecture_id, step_id)
+            merged = list(dict.fromkeys([*step.elementIds, *element_ids]))
+            focus = list(dict.fromkeys([*step.highlightIds, *element_ids])) if primary else step.highlightIds
+            if merged == step.elementIds and focus == step.highlightIds:
+                return step
+            return self.update_lecture_step(lecture_id, step_id, LectureStepPatch(elementIds=merged, highlightIds=focus))
+
     def append_step_explanation(self, lecture_id: str, step_id_or_pk: str, block: ExplanationBlock) -> LectureStep:
         now = utc_now_iso()
         with self._lock, self._connect() as conn:
@@ -223,6 +286,8 @@ class LectureRepoMixin:
                 raise KeyError(f"Step not found: {step_id_or_pk}")
             cur = json.loads(r["data_json"])
             exps = list(cur.get("explanations") or [])
+            if any(explanation["id"] == block.id for explanation in exps):
+                return LectureStep(**cur)
             exps.append(block.model_dump())
             cur["explanations"] = exps
             cur["updatedAt"] = now

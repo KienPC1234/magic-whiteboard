@@ -8,6 +8,7 @@ from typing import Any
 
 from whiteboard import mcp_server
 from whiteboard.db import WhiteboardDB
+from whiteboard.models import ElementCreate
 from whiteboard.openai_agent import TOOL_SCHEMAS, OpenAICompatAgentSession
 
 
@@ -82,6 +83,46 @@ def test_openai_agent_tools_execute_end_to_end(tmp_path: Path) -> None:
     assert {"element_added", "teacher_pointer", "focus_region", "lecture_step_updated", "page_created"}.issubset(
         event_types
     )
+
+
+def test_agent_edits_report_real_changes_and_respect_revision(tmp_path: Path) -> None:
+    db = WhiteboardDB(tmp_path / "edit.db")
+    session = db.ensure_default_session()
+    pid = session.activePageId
+    formula = db.add_element(session.id, pid, ElementCreate(
+        type="formula", author="agent", content="x", mathSource="x",
+    ))
+    student = db.add_element(session.id, pid, ElementCreate(type="text", content="Ghi chú"))
+    locked = db.add_element(session.id, pid, ElementCreate(type="text", author="agent", locked=True))
+    events = []
+
+    async def broadcast(event):
+        events.append(event)
+
+    async def run() -> None:
+        agent = OpenAICompatAgentSession(session.id, db, broadcast)
+        context = {"pageId": pid}
+        args = {"elementId": formula.id, "content": "x^2", "width": 360, "strokeColor": "#2563eb"}
+        reply = await agent._execute_tool("update_element", args, context)
+        assert reply["ok"] and reply["changed"]
+        assert not (await agent._execute_tool("update_element", args, context))["changed"]
+        stale = await agent._execute_tool("delete_element", {
+            "elementId": formula.id, "expectedRevision": formula.revision,
+        }, context)
+        assert not stale["ok"]
+        for element in (student, locked):
+            assert not (await agent._execute_tool("delete_element", {"elementId": element.id}, context))["ok"]
+        saved = db.get_element(formula.id)
+        assert saved and (saved.mathSource, saved.width, saved.style.strokeColor) == ("x^2", 360, "#2563eb")
+        assert (await agent._execute_tool("delete_element", {
+            "elementId": formula.id, "expectedRevision": reply["revision"],
+        }, context))["ok"]
+        deleted = [event for event in events if event.get("type") == "element_deleted"]
+        assert len(deleted) == 1 and deleted[0]["elementId"] == formula.id
+        assert formula.id not in {item.id for item in db.get_elements(pid)}
+        assert not (await agent._execute_tool("update_element", args, context))["ok"]
+
+    asyncio.run(run())
 
 
 def test_tool_schemas_and_mcp_new_tools() -> None:

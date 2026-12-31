@@ -15,6 +15,20 @@ def test_exact_fractions_and_decimals() -> None:
     assert res.is_correct is True
 
 
+@pytest.mark.parametrize("answer", ["2; 3", "x = 2 hoặc x = 3", "{2, 3}", "2 và 3"])
+def test_vietnamese_short_root_answers(answer: str) -> None:
+    assert verify_answer("{2, 3}", answer).verdict is Verdict.CORRECT
+
+
+def test_decimal_comma_depends_on_expected_type() -> None:
+    assert verify_answer("2.3", "2,3").verdict is Verdict.CORRECT
+    assert verify_answer("1.5 m", "1,5 m").verdict is Verdict.CORRECT
+    assert verify_answer("{1.5, 2.5}", "1,5; 2,5").verdict is Verdict.CORRECT
+    ambiguous = verify_answer("{2, 3}", "2,3")
+    assert ambiguous.verdict is Verdict.INVALID_INPUT
+    assert "Dấu phẩy" in ambiguous.explanation
+
+
 def test_exact_radical() -> None:
     res = verify_answer("2", "sqrt(4)")
     assert res.verdict is Verdict.CORRECT

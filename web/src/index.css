@@ -15,6 +15,11 @@ body,
   font-size: 1.05em;
 }
 
+.katex .mord.text {
+  font-family: inherit;
+  font-size: 0.92em;
+}
+
 @keyframes aiMaterialize {
   0% {
     opacity: 0;
@@ -81,4 +86,56 @@ body,
 ::-webkit-scrollbar-thumb {
   background: rgba(100, 116, 139, 0.35);
   border-radius: 3px;
+}
+
+@media print {
+  @page {
+    size: A4;
+    margin: 12mm 10mm;
+  }
+
+  html,
+  body {
+    height: auto !important;
+    overflow: visible !important;
+    background: #ffffff !important;
+  }
+
+  #root {
+    display: none !important;
+  }
+
+  .studio-print-root {
+    position: static !important;
+    inset: auto !important;
+    overflow: visible !important;
+    height: auto !important;
+    background: #ffffff !important;
+  }
+
+  .studio-print-root .no-print,
+  .studio-print-root .studio-mermaid-surface + div,
+  .studio-print-root [aria-label="Phóng to sơ đồ"],
+  .studio-print-root [aria-label="Thu nhỏ sơ đồ"],
+  .studio-print-root [aria-label="Đặt lại tỉ lệ 100%"] {
+    display: none !important;
+  }
+
+  .studio-print-root .print-article {
+    max-width: none !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    box-shadow: none !important;
+    border-radius: 0 !important;
+  }
+
+  .studio-print-root .print-heading {
+    break-after: avoid;
+    page-break-after: avoid;
+  }
+
+  .studio-print-root .print-card {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
 }

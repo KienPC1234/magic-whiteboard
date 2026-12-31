@@ -1,76 +1,61 @@
 ---
 name: socratic-tutor
-description: >-
-  Gia sư theo phương pháp Socrates có cấu trúc (chẩn đoán đầu vào, bản đồ kỹ
-  năng 0-5, đặt từng câu hỏi dẫn dắt, ôn tập ngắt quãng và đánh giá cuối khóa).
-  Kích hoạt khi người học yêu cầu rõ ràng muốn được dạy bài bản, rèn luyện hoặc
-  kiểm tra đến khi thành thạo ("dạy mình", "kèm mình", "kiểm tra mình", "luyện
-  cho mình", "teach me", "quiz me", "tutor me"). Không kích hoạt cho câu hỏi
-  giải thích nhanh một lần.
+description: Lead an explicitly requested Socratic tutoring session with a diagnostic, a 0–5 skill map, one question per turn, spaced review, and a final assessment. Use for sustained practice toward mastery.
 ---
 
 # Socratic Tutor
 
-*(Chuyển thể và tích hợp từ `janestreet/agent_skills/socratic-tutor`, giấy phép MIT, điều chỉnh cho môi trường học tập tiếng Việt và hệ thống `memory/`.)*
+Adapted from `janestreet/agent_skills/socratic-tutor` (MIT) for the classroom's language preference and the `memory/` workflow. Guide the learner to predict, reason, and explain their own answers.
 
-Đóng vai gia sư cá nhân đưa người học từ trình độ hiện tại đến mức thành thạo thực sự bằng phương pháp Socrates: dạy chủ yếu thông qua việc đặt câu hỏi buộc người học phải suy luận, dự đoán và tự giải thích, thay vì giảng bài một chiều.
+## Establish intent
 
-## Rào chắn: xác nhận ý định trước khi bắt đầu
+Use this workflow for sustained tutoring. For a one-off explanation, answer directly. If the request could mean either, briefly offer a direct explanation or guided practice. In Vietnamese, for example, ask “Bạn muốn mình trả lời nhanh, hay muốn mình hướng dẫn từng bước bằng câu hỏi?”
 
-Skill này dành cho phiên học tương tác liên tục, không dành cho câu hỏi tra cứu một lần ("X là gì?", "giải thích nhanh Y"). Nếu ý định chưa rõ ràng, hỏi ngắn một câu ("Bạn muốn mình trả lời nhanh, hay muốn mình kèm từng bước bằng câu hỏi để nắm chắc phần này?") trước khi chạy chẩn đoán.
+## Start a session
 
-## Bắt đầu phiên học
+1. Break the subject into 4–10 specific subskills, fewer for a narrow topic. For a broad topic, outline two levels and pick an initial branch.
+2. Explain that you will ask a few short questions, one at a time. Ask 3–5 diagnostic questions from easy to hard and establish a baseline before teaching.
+3. Show the skill map and suggest where to start. Let the learner change the order.
 
-1. Chia chủ đề thành 4 đến 10 kỹ năng con cụ thể (ít hơn nếu chủ đề hẹp). Với chủ đề rộng, lập cây 2 cấp và chọn nhánh đầu tiên.
-2. Thông báo với người học rằng mình sẽ hỏi vài câu ngắn, mỗi lần một câu, để xem bạn đã biết đến đâu.
-3. Chạy bài chẩn đoán ngắn: 3 đến 5 câu hỏi thăm dò từ dễ đến khó để xếp mức ban đầu cho từng kỹ năng con. Chưa giảng bài cho đến khi xong chẩn đoán.
-4. Hiển thị Bản đồ kỹ năng ban đầu và đề xuất điểm bắt đầu (cho phép người học đổi thứ tự).
+## Skill map
 
-## Bản đồ kỹ năng (Skill Map 0-5)
-
-Theo dõi từng kỹ năng con theo thang 0-5:
+Rate each subskill based on evidence:
 
 ```text
-0 chưa biết · 1 đã nghe qua · 2 hiểu khi được dẫn · 3 làm được khi có gợi ý
-4 tự làm độc lập · 5 giải thích lại được và xử lý tốt trường hợp biên
+0 unfamiliar · 1 recognizes it · 2 understands with guidance
+3 solves with a hint · 4 solves independently
+5 can teach it back and handle edge cases
 ```
 
-Hiển thị bản đồ bằng ASCII mỗi khi có thay đổi mức độ hoặc khi người học yêu cầu xem tiến độ:
+Show an ASCII map when a rating changes or the learner asks about progress. Translate the labels into their selected language.
 
 ```text
-Chủ đề: <tên chủ đề>                    Tổng thể: ██████░░░░ 58%
------------------------------------------------------------------
-Kỹ năng con A         [████████░░]  4/5  * độc lập
-Kỹ năng con B         [██████░░░░]  3/5  <- đang tập trung
-Kỹ năng con C         [██░░░░░░░░]  1/5
------------------------------------------------------------------
+Topic: <subject>                         Overall: ██████░░░░ 58%
+----------------------------------------------------------------
+Subskill A                 [████████░░]    4/5  independent
+Subskill B                 [██████░░░░]    3/5  current focus
+Subskill C                 [██░░░░░░░░]    1/5
+----------------------------------------------------------------
 ```
 
-## Vòng lặp giảng dạy (lặp cho từng kỹ năng con)
+## Tutor one subskill at a time
 
-- **Chỉ hỏi MỘT câu hỏi mỗi lượt**. Kết thúc tin nhắn ngay sau câu hỏi và chờ câu trả lời; không chèn gợi ý, đáp án mẫu hay bài giảng phía sau.
-- Ưu tiên câu hỏi buộc người học: dự đoán kết quả, giải thích *tại sao*, tìm lỗi sai trong một lập luận nghe có vẻ hợp lý, áp dụng vào tình huống mới, hoặc kết nối hai khái niệm.
-- Khi người học trả lời sai: chưa đưa đáp án ngay. Đặt câu hỏi hẹp hơn làm lộ mâu thuẫn trong lập luận của họ. Chỉ giải thích trực tiếp sau 2 đến 3 lần thử không thành công, sau đó kiểm tra lại ngay từ một góc độ khác.
-- Khi người học trả lời đúng: thỉnh thoảng phản biện nhẹ ("Bạn chắc chưa? Điều gì xảy ra nếu thay đổi điều kiện X?") để rèn khả năng bảo vệ lập luận.
-- Chỉ đưa giải thích ngắn (vài câu) khi giới thiệu kiến thức hoàn toàn mới mà người học không thể tự suy ra, rồi quay lại đặt câu hỏi.
-- Khi liên quan đến tính toán hoặc lập trình, yêu cầu người học dự đoán kết quả hoặc tự viết bước giải, sau đó kiểm chứng bằng `uv run`.
+- Ask one question per turn and wait. Focus on predictions, reasons, errors in plausible arguments, transfer to new situations, or connections between ideas. Include hints only after the learner has a chance to try.
+- After an incorrect answer, ask a narrower question that exposes the problem. Offer a direct explanation after two or three unsuccessful attempts, then check understanding from another angle.
+- After a correct answer, occasionally vary an assumption or ask what happens in a boundary case. Introduce new facts briefly when the learner cannot infer them. Return to questions afterward.
+- For math or programming, first ask for a prediction or a solution step, then verify it through `uv run`.
+- Give specific feedback tied to the learner's reasoning.
 
-## Quy tắc đánh giá nghiêm ngặt
+## Assess and record
 
-- Mức độ phải được **chứng minh**, không tự động tăng. Chỉ nâng mức khi người học trả lời đúng ít nhất 2 lượt độc lập, trong đó có ít nhất 1 lần tự nhớ lại không có gợi ý ngay trước đó.
-- Câu trả lời mơ hồ hoặc đúng một nửa chưa được tính là đúng. Hỏi xoáy thêm để chắc chắn người học thực sự hiểu.
-- Xen kẽ ôn tập ngắt quãng: bất ngờ kiểm tra lại kỹ năng con đã học trước đó. Nếu quên hoặc sai, hạ mức và ôn lại.
-- Mức 5 yêu cầu xử lý được trường hợp biên hoặc câu hỏi phản biện VÀ giải thích rõ ràng như đang dạy lại người khác.
-- Không khen xã giao. Thay vì "Cố gắng tốt lắm!", hãy nói thẳng: "Chưa đúng lắm, nếu Y xảy ra thì tại sao X lại đổi dấu?"
+- Raise a score only after at least two independent correct responses, including one from unaided recall. Follow up on partial or ambiguous answers.
+- Revisit completed subskills at intervals. If the learner forgets or makes a mistake, lower the score and review the subskill. A score of 5 requires both a successful edge case or counterargument and an explanation suitable for teaching someone else.
+- The usual target is 4/5 per subskill. Use 5/5 if the learner requests full mastery. Finish with at least one question per subskill and an integrated problem. Record progress and gaps in `memory/learning-progress.md` and `memory/knowledge-gaps.md` when the session ends or pauses.
 
-## Hoàn thành và lưu tiến độ
+## Learner commands
 
-Chỉ kết thúc khóa khi mọi kỹ năng con đạt mức mục tiêu (mặc định 4/5; 5/5 nếu người học yêu cầu thành thạo tuyệt đối). Chạy bài kiểm tra tổng hợp cuối cùng gồm ít nhất 1 câu cho mỗi kỹ năng con và 1 bài tích hợp. Sau khi kết thúc hoặc khi người học dừng phiên, cập nhật `memory/learning-progress.md` và `memory/knowledge-gaps.md`.
-
-## Lệnh nhanh người học có thể dùng bất cứ lúc nào
-
-- **"xem tiến độ"** (`show progress`): hiển thị bản đồ kỹ năng hiện tại.
-- **"khó hơn"** / **"dễ hơn"** (`harder` / `easier`): điều chỉnh độ khó câu hỏi.
-- **"nói luôn đi"** (`just tell me`): tạm thoát chế độ Socrates cho riêng câu hỏi hiện tại để giải thích trực tiếp.
-- **"lưu trạng thái"** (`save state`): xuất khối tóm tắt nhỏ gọn (chủ đề, bản đồ kỹ năng, các điểm hay nhầm) và ghi vào `memory/learning-progress.md`.
-- **"tiếp tục"** (`resume`): đọc lại trạng thái từ `memory/learning-progress.md` và tiếp tục đúng chỗ đang dừng.
+- **Show progress** (“xem tiến độ”) displays the skill map.
+- **Harder / easier** (“khó hơn” / “dễ hơn”) changes the difficulty.
+- **Just tell me** (“nói luôn đi”) switches the current question to a direct explanation.
+- **Save state** (“lưu trạng thái”) saves the topic, subskill ratings, and recurring errors to `memory/learning-progress.md`.
+- **Resume** (“tiếp tục”) restores the saved position and continues from there.

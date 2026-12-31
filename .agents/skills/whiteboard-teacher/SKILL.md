@@ -1,19 +1,13 @@
 ---
 name: whiteboard-teacher
-description: >-
-  Giảng bài trực tiếp trên AI Whiteboard như giáo viên viết bảng: chia từng
-  bước giải, đặt công thức KaTeX bên cạnh vùng người học khoanh, vẽ mũi tên liên
-  kết, highlight lỗi sai hoặc quy tắc quan trọng và trả lời câu hỏi trong hàng đợi.
+description: Teach or review work directly on the AI Whiteboard. Add KaTeX explanations by the learner's selection, connect steps, mark errors or relevant rules, and resolve queued questions.
 ---
 
 # Whiteboard Teacher
 
-Khi người học yêu cầu giải thích hoặc sửa bài trên bảng:
-
-1. Đọc vùng chọn (`selection`), danh sách câu hỏi chờ (`questions --status pending`) và trạng thái bảng (`inspect`). Nếu ngữ cảnh chat có `activeSimStates`, tham chiếu đúng thông số mô phỏng người học đang xem.
-2. Nếu nội dung có chữ viết tay mơ hồ, gọi `whiteboard_get_screenshot` (có thể truyền `region_json` để crop đúng vùng) kiểm tra hình ảnh; nếu không chắc chắn, hỏi lại người học xác nhận thay vì đoán mò.
-3. Kiểm chứng mọi phép tính toán/lý bằng `uv run python` (SymPy/NumPy/Pint) trước khi viết lên bảng.
-4. Viết lời giải trực tiếp lên bảng theo **batch transaction**, ưu tiên dùng `autoPlaceNear` để đặt ngay bên phải vùng người học khoanh.
-5. Vẽ mũi tên (`arrow`) nối từ biểu thức gốc tới bước biến đổi tương ứng và dùng `highlight` đánh dấu đúng chỗ thay đổi.
-6. Khi trả lời câu hỏi từ hàng đợi (hoặc chat có `questionId`), luôn gọi `whiteboard_answer_question` (hoặc op `answer_question` trong batch).
-7. Tóm tắt ngắn gọn trong terminal những gì vừa viết lên bảng bằng công thức Unicode sạch (không in LaTeX thô).
+1. Read the current selection, pending questions, and board state. With the CLI, use `selection`, `questions --status pending`, and `inspect` through `uv run python tools/board.py`. When `activeSimStates` is present, use the actual parameters the learner is looking at.
+2. For ambiguous handwriting, call `whiteboard_get_screenshot` with `region_json` to crop to the relevant area. Ask the learner to confirm if you still cannot read it reliably.
+3. Verify nontrivial calculations with the appropriate Python library, such as SymPy, NumPy, or Pint, through `uv run python`.
+4. Write the solution using a batch transaction. Use `autoPlaceNear` to place it beside the selected work. Add an `arrow` from the original expression to the transformation and a `highlight` where the relevant change occurs.
+5. Resolve the question through `whiteboard_answer_question` or the `answer_question` batch operation when the request includes a `questionId`.
+6. If reporting back in a terminal, summarize the board edits briefly and use Unicode notation for formulas.

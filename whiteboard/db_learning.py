@@ -155,6 +155,7 @@ class LearningRepoMixin:
             "expectedSolution": r["expected_solution"],
             "verifyCode": r["verify_code"],
             "studentAnswer": r["student_answer"],
+            "studentMethod": r["student_method"],
             "verdict": r["verdict"],
             "feedback": r["feedback"],
             "verifiedByPython": bool(r["verified_by_python"]),
@@ -230,6 +231,7 @@ class LearningRepoMixin:
         verdict: str,
         feedback: str,
         verified_by_python: bool = False,
+        student_method: str = "",
     ) -> dict[str, Any]:
         now = utc_now_iso()
         with self._lock, self._connect() as conn:
@@ -239,10 +241,10 @@ class LearningRepoMixin:
             conn.execute(
                 """
                 UPDATE exercises
-                SET student_answer = ?, verdict = ?, feedback = ?, verified_by_python = ?, updated_at = ?
+                SET student_answer = ?, student_method = ?, verdict = ?, feedback = ?, verified_by_python = ?, updated_at = ?
                 WHERE id = ?
                 """,
-                (student_answer, verdict, feedback, int(verified_by_python), now, exercise_id),
+                (student_answer, student_method, verdict, feedback, int(verified_by_python), now, exercise_id),
             )
             conn.commit()
             r = conn.execute("SELECT * FROM exercises WHERE id = ?", (exercise_id,)).fetchone()

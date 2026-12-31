@@ -21,6 +21,7 @@
     "lucide-react": "^0.460.0",
     "mafs": "^0.21.0",
     "matter-js": "^0.20.0",
+    "mermaid": "^13.0.0",
     "perfect-freehand": "^1.2.2",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",

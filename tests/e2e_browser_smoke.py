@@ -142,7 +142,7 @@ class MockLLMState:
 
 def start_mock_llm_server(port: int, state: MockLLMState) -> ThreadingHTTPServer:
     class Handler(BaseHTTPRequestHandler):
-        def do_POST(self) -> None:  # noqa: N802
+        def do_POST(self) -> None:
             if not self.path.rstrip("/").endswith("/chat/completions"):
                 self.send_response(404)
                 self.end_headers()
@@ -163,7 +163,7 @@ def start_mock_llm_server(port: int, state: MockLLMState) -> ThreadingHTTPServer
             self.wfile.write(body)
             self.wfile.flush()
 
-        def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+        def log_message(self, format: str, *args: Any) -> None:
             return
 
     server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
@@ -240,6 +240,7 @@ def start_whiteboard_server(tmp_dir: Path, port: int, mock_llm_port: int) -> tup
     wb_db.WhiteboardDB.__init__ = patched_init  # type: ignore[method-assign]
 
     import uvicorn
+
     import whiteboard.server as wb_server
 
     app = wb_server.create_app()
@@ -302,6 +303,7 @@ def run_e2e() -> dict[str, Any]:
             wb_server, wb_thread = start_whiteboard_server(tmp_dir, app_port, mock_port)
             try:
                 wait_for_server(base_url)
+                board = http_json("POST", f"{base_url}/api/sessions", {"title": "Bảng thử nghiệm"})
 
                 with sync_playwright() as p:
                     browser = p.chromium.launch(headless=True)
@@ -318,7 +320,7 @@ def run_e2e() -> dict[str, Any]:
                         lambda resp: http_5xx.append(f"{resp.status} {resp.url}") if resp.status >= 500 else None,
                     )
 
-                    page.goto(base_url, wait_until="networkidle")
+                    page.goto(f"{base_url}/?session_id={board['session']['id']}", wait_until="networkidle")
                     page.wait_for_timeout(500)
 
                     # --- Scenario A: Interactive lesson & deterministic pause ---
@@ -481,9 +483,11 @@ def run_e2e() -> dict[str, Any]:
 
 
 def main() -> int:
+    from playwright.sync_api import Error as PlaywrightError
+
     try:
         report = run_e2e()
-    except Exception as exc:
+    except (AssertionError, OSError, RuntimeError, ValueError, PlaywrightError) as exc:
         print(json.dumps({"ok": False, "error": f"{type(exc).__name__}: {exc}"}, ensure_ascii=False, indent=2))
         return 1
     print(json.dumps(report, ensure_ascii=False, indent=2))

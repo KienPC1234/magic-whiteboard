@@ -1,5 +1,11 @@
 # Whiteboard Agent Guide
 
+Agent instructions and project skills are written in English. **Cài đặt AI → Ngôn ngữ trả lời** controls the language of new tutor replies and generated lessons. The tutor applies the [MagicBoard antislop skill](../.agents/skills/antislop/SKILL.md) when composing an answer. The [upstream Stop Slop skill](../.agents/skills/stop-slop/UPSTREAM.md) is available for reference.
+
+Use `read_skill` with a skill name first. Its `resources` lists Markdown files available inside that skill. Pass a listed relative path to load just that reference, or pass `nextOffset` as `offset` to continue reading a long file.
+
+The provider request starts with a stable tutor prompt for the chosen language. Turn instructions, messages and board context follow it. The classroom status reports `cachedInputTokens` and `uncachedInputTokens` when the API supplies cache usage. Missing fields mean the provider did not report a measurement.
+
 ## Default Loop
 
 1. Use the `sessionId` and `pageId` provided in the current chat turn. Prefer formulas, text, selection boxes, lecture steps, document summaries, and simulation parameters already present in context.
@@ -20,10 +26,15 @@ In the app, select an object or use the **Question Pen (Q)** to circle a region,
 | Update an active simulation | `set_simulation_params` with the target element ID and params | Attach `simulationActions` buttons to lecture steps |
 | Inspect handwriting or images | `inspect_board_visual` scoped to the target region | `whiteboard_get_screenshot` scoped to the region |
 | Pause for the student | `ask_student(question, hint, focusElementIds)` | Post a question or wait for the next turn |
+| Quản lý trang | `list_pages`, `create_page`, `update_page`, `request_page_deletion` | Người dùng xác nhận xóa trong menu trang |
 
 Use raw LaTeX in `add_formula` and `$...$` / `$$...$$` in Markdown text. Place annotations beside student work without overlapping existing elements. Group related MCP edits inside one batch so they can be undone atomically.
 
 ## Low-Step Simulations
+
+For an editable decision or split, call `add_flowchart` with `nodes: [{key, label}]` and `edges: [{from, to, label}]`. The edge label is optional. The board places nodes by dependency and keeps the connectors attached when they move. Use Mermaid for loops and larger diagrams. The **Sắp xếp lại bảng** button packs AI-authored blocks in reading order on the current page and keeps connected diagrams together.
+
+Prefer the **foundation primitives** documented in [board-widgets.md](board-widgets.md) before creating or picking niche presets: `step-sequence` (step-by-step walkthrough), `data-table` (table/comparison/matrix), `recall-card` (flashcard/quiz), `formula-explorer` (general parameter sliders), `add_plot` (charts with optional `referenceLines`), and `add_mermaid_diagram` (`flowchart`, `graph`, `sequenceDiagram`, `stateDiagram-v2`, `classDiagram`, `erDiagram`, `mindmap`).
 
 Start from what the learner needs to observe: pick one working preset, one primary parameter, and one meaningful comparison. Use `add_simulation` with JSON parameters rather than generating full HTML/JS from scratch.
 
@@ -67,3 +78,8 @@ When using an OpenAI-compatible provider, the **Adaptive tools** option in AI Se
 Conversation history sent to the model prioritizes the most recent completed user/assistant pairs within a character budget, while the full transcript remains stored in SQLite. When vision is enabled, region screenshots are created temporarily and attached only on turns that inspect visual content.
 
 Each turn enforces step and tool execution limits. Successful read-only calls are cached within the turn and invalidated when the board mutates. All agent mutations remain undoable via **Undo AI action**.
+## Web Research
+
+For the OpenAI-compatible tutor, set `SEARXNG_URL=http://127.0.0.1:8080` in MagicBoard's `.env` or server environment and restart. Use the base URL of your own SearXNG instance, and enable `json` under `search.formats` on that instance. For example, ask “Tra cứu nguồn chính thức về tiêu chí IELTS Writing Task 1 và đưa link.”
+
+`search_web` sends the search query to the configured instance. `fetch_web` reads public HTML and plain text directly, with a bounded response and redirect policy. It works without a SearXNG instance when a public link is already available. For PDFs, use the existing board document import. The reader does not run page JavaScript or use a logged-in browser session.

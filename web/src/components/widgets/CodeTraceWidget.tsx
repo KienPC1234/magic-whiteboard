@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { Pause, Play, RotateCcw, SkipBack, SkipForward } from "lucide-react";
+import { finiteParam, type SimulationParams, useSimulationParams } from "./useSimulationParams";
 
 export interface TraceStep {
   line: number;
@@ -9,9 +10,9 @@ export interface TraceStep {
 
 interface CodeTraceWidgetProps {
   dark: boolean;
-  initialState?: Record<string, any>;
-  externalState?: Record<string, any>;
-  onStateChange?: (state: Record<string, any>) => void;
+  initialState?: SimulationParams;
+  externalState?: SimulationParams;
+  onStateChange?: (state: SimulationParams) => void;
 }
 
 const DEFAULT_CODE = `def binary_search(arr, target):
@@ -34,29 +35,52 @@ const DEFAULT_STEPS: TraceStep[] = [
   { line: 6, note: "arr[4] == 16 khớp mục tiêu, trả về chỉ số 4.", vars: { left: 3, right: 5, mid: 4, "arr[mid]": 16, return: 4 } },
 ];
 
+type CodeTraceState = SimulationParams & {
+  title: string;
+  language: string;
+  code: string;
+  steps: TraceStep[];
+  stepIdx: number;
+};
+
+const DEFAULTS: CodeTraceState = {
+  title: "Binary Search (Tìm kiếm nhị phân)",
+  language: "python",
+  code: DEFAULT_CODE,
+  steps: DEFAULT_STEPS,
+  stepIdx: 0,
+};
+
+function applyTrace(current: CodeTraceState, values: SimulationParams): CodeTraceState {
+  const title = typeof values.title === "string" && values.title.trim() ? values.title.trim().slice(0, 120) : current.title;
+  const language = typeof values.language === "string" && values.language.trim() ? values.language.trim().slice(0, 32) : current.language;
+  const code = typeof values.code === "string" && values.code.trim() ? values.code : current.code;
+  const steps = Array.isArray(values.steps) && values.steps.length > 0 ? (values.steps as TraceStep[]) : current.steps;
+  const last = Math.max(0, steps.length - 1);
+  const stepIdx = Math.round(finiteParam(values.stepIdx ?? values.index, Math.min(current.stepIdx, last), 0, last));
+  return { title, language, code, steps, stepIdx };
+}
+
 export const CodeTraceWidget: React.FC<CodeTraceWidgetProps> = ({
   dark,
   initialState,
   externalState,
   onStateChange,
 }) => {
-  const merged = externalState || initialState || {};
-  const title: string = typeof merged.title === "string" && merged.title.trim() ? merged.title : "Binary Search (Tìm kiếm nhị phân)";
-  const code: string = typeof merged.code === "string" && merged.code.trim() ? merged.code : DEFAULT_CODE;
-  const steps: TraceStep[] = Array.isArray(merged.steps) && merged.steps.length > 0 ? merged.steps : DEFAULT_STEPS;
-  const language: string = typeof merged.language === "string" && merged.language.trim() ? merged.language : "python";
+  const report = (state: CodeTraceState) => {
+    onStateChange?.({
+      ...state,
+      totalSteps: state.steps.length,
+    });
+  };
+  const [state, update] = useSimulationParams(DEFAULTS, applyTrace, initialState, externalState, report);
+  const { title, language, code, steps, stepIdx } = state;
 
   const lines = useMemo(() => code.replace(/\r\n/g, "\n").split("\n"), [code]);
-  const [stepIdx, setStepIdx] = useState(0);
   const [playing, setPlaying] = useState(false);
 
-  const safeIdx = Math.min(Math.max(0, stepIdx), steps.length - 1);
+  const safeIdx = Math.min(Math.max(0, stepIdx), Math.max(0, steps.length - 1));
   const current = steps[safeIdx];
-
-  useEffect(() => {
-    setStepIdx(0);
-    setPlaying(false);
-  }, [code, steps.length]);
 
   useEffect(() => {
     if (!playing) return;
@@ -65,14 +89,10 @@ export const CodeTraceWidget: React.FC<CodeTraceWidgetProps> = ({
       return;
     }
     const timer = window.setTimeout(() => {
-      setStepIdx((i) => Math.min(i + 1, steps.length - 1));
+      update((prev) => applyTrace(prev, { stepIdx: prev.stepIdx + 1 }));
     }, 1100);
     return () => window.clearTimeout(timer);
-  }, [playing, safeIdx, steps.length]);
-
-  useEffect(() => {
-    onStateChange?.({ title, language, stepIdx: safeIdx, totalSteps: steps.length });
-  }, [title, language, safeIdx, steps.length, onStateChange]);
+  }, [playing, safeIdx, steps.length, update]);
 
   const varEntries = Object.entries(current?.vars || {});
 
@@ -96,7 +116,7 @@ export const CodeTraceWidget: React.FC<CodeTraceWidgetProps> = ({
         <div className="flex items-center gap-1 shrink-0">
           <button
             type="button"
-            onClick={() => { setPlaying(false); setStepIdx(0); }}
+            onClick={() => { setPlaying(false); update((prev) => applyTrace(prev, { stepIdx: 0 })); }}
             title="Về đầu"
             className="studio-icon"
           >
@@ -105,7 +125,7 @@ export const CodeTraceWidget: React.FC<CodeTraceWidgetProps> = ({
           <button
             type="button"
             disabled={safeIdx <= 0}
-            onClick={() => { setPlaying(false); setStepIdx((i) => Math.max(0, i - 1)); }}
+            onClick={() => { setPlaying(false); update((prev) => applyTrace(prev, { stepIdx: prev.stepIdx - 1 })); }}
             title="Bước trước"
             className="studio-icon"
           >
@@ -114,7 +134,7 @@ export const CodeTraceWidget: React.FC<CodeTraceWidgetProps> = ({
           <button
             type="button"
             onClick={() => {
-              if (safeIdx >= steps.length - 1) setStepIdx(0);
+              if (safeIdx >= steps.length - 1) update((prev) => applyTrace(prev, { stepIdx: 0 }));
               setPlaying((p) => !p);
             }}
             className="studio-button studio-button-sm studio-primary"
@@ -125,7 +145,7 @@ export const CodeTraceWidget: React.FC<CodeTraceWidgetProps> = ({
           <button
             type="button"
             disabled={safeIdx >= steps.length - 1}
-            onClick={() => { setPlaying(false); setStepIdx((i) => Math.min(steps.length - 1, i + 1)); }}
+            onClick={() => { setPlaying(false); update((prev) => applyTrace(prev, { stepIdx: prev.stepIdx + 1 })); }}
             title="Bước tiếp"
             className="studio-icon"
           >

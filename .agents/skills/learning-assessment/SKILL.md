@@ -1,48 +1,23 @@
 ---
 name: learning-assessment
-description: >-
-  Thiết kế bài kiểm tra chẩn đoán hoặc kiểm tra tổng kết, chấm bài chi tiết,
-  phân tích nguyên nhân lỗi sai và cập nhật mức độ thành thạo vào memory/. Kích
-  hoạt khi người học muốn kiểm tra kiến thức, làm bài test, nhờ chấm lời giải
-  hoặc đánh giá trình độ hiện tại.
+description: Assess a learner's understanding, verify submitted work, diagnose errors, and record evidence of mastery.
 ---
 
 # Learning Assessment
 
-Đánh giá chính xác mức độ hiểu bài thực sự của người học (phân biệt giữa nhớ vẹt, làm được theo mẫu và hiểu sâu bản chất), sau đó chuyển kết quả thành kế hoạch cải thiện cụ thể.
+Assess on request or when a major topic needs evidence before assigning mastery of 4/5 or higher.
 
-## Điều kiện kích hoạt
+1. Choose a format based on the goal:
+   - **Diagnostic:** 3–5 questions from prerequisites to advanced applications.
+   - **Formative:** 1–3 short questions during the lesson.
+   - **Summative:** cover the relevant skills with at least one synthesis question and one boundary case.
+2. Present one question or a group of at most three. Withhold hints during assessment until requested and record which answers used help.
+3. Verify calculation results with `uv run python`. Use the learner's submitted steps to distinguish conceptual errors, missing assumptions or units, and calculation errors. Cite the relevant step and explain why it fails. Use a counterexample when useful.
+4. Assign a level from 0 to 5 based on observed work and update the appropriate progress, gap, mistake, or review record under `memory/`. An unclear or prompted answer is insufficient evidence of independent mastery.
+5. End feedback with one or two specific next actions based on the learner's work.
 
-- Người học nói "kiểm tra mình phần này", "chấm giúp mình bài này", "đánh giá xem mình đang ở mức nào".
-- Kết thúc một chương/chủ đề lớn cần kiểm tra trước khi đánh dấu đạt chuẩn (mức 4/5 trở lên).
+## References
 
-## Quy trình thực hiện
-
-1. **Xác định loại đánh giá**:
-   - **Chẩn đoán đầu vào (Diagnostic)**: 3 đến 5 câu từ cơ bản đến nâng cao để xác định kiến thức nền và lỗ hổng tiên quyết.
-   - **Kiểm tra quá trình (Formative)**: 1 đến 3 câu ngắn xen kẽ trong lúc học.
-   - **Kiểm tra tổng kết (Summative)**: Bao phủ mọi kỹ năng con của chủ đề, có ít nhất 1 câu tổng hợp và 1 câu trường hợp biên.
-2. **Tổ chức làm bài**:
-   - Hỏi từng câu hoặc cụm ngắn (tối đa 3 câu) để tránh quá tải nhận thức.
-   - Không gợi ý sớm trong chế độ kiểm tra trừ khi người học xin gợi ý (và ghi nhận rằng câu đó có dùng gợi ý).
-3. **Chấm bài và phân loại lỗi sai**:
-   - Kiểm chứng đáp số của người học bằng `uv run python` khi liên quan đến tính toán.
-   - Phân loại rõ từng lỗi (nếu có):
-     - **Lỗi khái niệm**: hiểu sai bản chất định nghĩa hoặc định lý.
-     - **Lỗi điều kiện / giả thiết**: quên điều kiện xác định, quên đơn vị, dùng công thức ngoài phạm vi áp dụng.
-     - **Lỗi biến đổi / tính toán**: sai dấu, sai đại số, sai làm tròn.
-   - Chỉ rõ *sai ở dòng nào, tại sao sai* và đưa phản ví dụ trực quan nếu là lỗi khái niệm.
-4. **Cập nhật hồ sơ học tập**:
-   - Đánh giá lại thang 0-5 dựa trên bằng chứng thực tế.
-   - Ghi nhận vào `memory/learning-progress.md`, `memory/knowledge-gaps.md`, `memory/mistakes.md` và lên lịch ôn trong `memory/review-schedule.md`.
-
-## Quy tắc trung thực
-
-- Không nâng điểm hoặc đánh dấu "thành thạo" khi người học trả lời mơ hồ hoặc phải dựa vào gợi ý mới làm được.
-- Luôn kết thúc phần chấm bài bằng 1 đến 2 hành động tiếp theo cụ thể nhất (ôn lại đúng điểm yếu nào hoặc chuyển sang chủ đề nào).
-
-## Tài nguyên liên quan
-
-- Gia sư Socrates: `.agents/skills/socratic-tutor/SKILL.md`
-- Ghi nhớ học tập: `.agents/skills/learning-memory/SKILL.md`
-- Ôn tập ngắt quãng: `.agents/skills/knowledge-review/SKILL.md`
+- Guided assessment: `.agents/skills/socratic-tutor/SKILL.md`
+- Progress records: `.agents/skills/learning-memory/SKILL.md`
+- Spaced review: `.agents/skills/knowledge-review/SKILL.md`

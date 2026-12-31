@@ -6,6 +6,157 @@
   "description": "Unified registry of native React 60fps widgets and standalone HTML5 interactive simulations.",
   "components": [
     {
+      "id": "step-sequence",
+      "widgetKey": "step-sequence",
+      "renderer": "native",
+      "catalog": "foundation",
+      "category": "foundation/sequence",
+      "subject": "Nền tảng",
+      "title": "Trình diễn theo bước",
+      "url": "native://step-sequence",
+      "defaultParams": {
+        "index": 0,
+        "steps": [
+          {
+            "title": "Đọc đầu vào",
+            "body": "Xác định dữ liệu ban đầu và kết quả cần tìm."
+          },
+          {
+            "title": "Thực hiện",
+            "body": "Theo dõi thay đổi quan trọng ở bước này."
+          },
+          {
+            "title": "Kiểm tra đầu ra",
+            "body": "Đối chiếu kết quả với mục tiêu."
+          }
+        ]
+      },
+      "parameters": [
+        "steps",
+        "index"
+      ],
+      "parameterHelp": {
+        "steps": "Danh sách 1–16 bước. Mỗi bước có title, body tùy chọn và code tùy chọn. Chỉ hiển thị, không chạy code.",
+        "index": "Chỉ số bước hiện tại, bắt đầu từ 0."
+      },
+      "supportsPostMessage": false,
+      "goal": "Theo dõi từng pha của một quy trình, thuật toán hoặc ví dụ."
+    },
+    {
+      "id": "data-table",
+      "widgetKey": "data-table",
+      "renderer": "native",
+      "catalog": "foundation",
+      "category": "foundation/table",
+      "subject": "Nền tảng",
+      "title": "Bảng dữ liệu & Ma trận",
+      "url": "native://data-table",
+      "defaultParams": {
+        "mode": "table",
+        "title": "So sánh nhanh",
+        "headers": ["Tiêu chí", "A", "B"],
+        "rows": [
+          ["Ý nghĩa", "Cơ bản", "Mở rộng"],
+          ["Ví dụ", "Tuyến tính", "Phi tuyến"]
+        ],
+        "highlightRow": null,
+        "highlightCol": null
+      },
+      "parameters": [
+        "mode",
+        "title",
+        "caption",
+        "headers",
+        "rows",
+        "highlightRow",
+        "highlightCol",
+        "highlightCells"
+      ],
+      "parameterHelp": {
+        "mode": "table | matrix | compare",
+        "headers": "Mảng tiêu đề cột (tối đa 16 cột).",
+        "rows": "Mảng hai chiều tối đa 40 hàng.",
+        "highlightCells": "Tùy chọn: [{row, col, color?}] bắt đầu từ 0."
+      },
+      "supportsPostMessage": false,
+      "goal": "Hiển thị bảng so sánh, bảng số liệu, bảng biến thiên hoặc ma trận."
+    },
+    {
+      "id": "recall-card",
+      "widgetKey": "recall-card",
+      "renderer": "native",
+      "catalog": "foundation",
+      "category": "foundation/recall",
+      "subject": "Nền tảng",
+      "title": "Thẻ ôn tập & Trắc nghiệm",
+      "url": "native://recall-card",
+      "defaultParams": {
+        "mode": "quiz",
+        "title": "Kiểm tra nhanh",
+        "index": 0,
+        "items": [
+          {
+            "prompt": "Đạo hàm của x² là gì?",
+            "options": ["x", "2x", "x²", "2"],
+            "answerIndex": 1,
+            "explanation": "Áp dụng quy tắc lũy thừa: (xⁿ)' = n·xⁿ⁻¹."
+          }
+        ]
+      },
+      "parameters": [
+        "mode",
+        "title",
+        "lang",
+        "items",
+        "index",
+        "revealed",
+        "selectedOption"
+      ],
+      "parameterHelp": {
+        "mode": "flashcard | quiz",
+        "items": "Danh sách tối đa 32 mục: {prompt, answer, hint?, explanation?, options?, answerIndex?, lang?}.",
+        "index": "Chỉ số thẻ hiện tại, bắt đầu từ 0."
+      },
+      "supportsPostMessage": false,
+      "goal": "Tự kiểm tra nhanh bằng flashcard lật đáp án hoặc trắc nghiệm ngay trên bảng."
+    },
+    {
+      "id": "formula-explorer",
+      "widgetKey": "formula-explorer",
+      "renderer": "native",
+      "catalog": "foundation",
+      "category": "foundation/formula",
+      "subject": "Nền tảng",
+      "title": "Khám phá công thức tương tác",
+      "url": "native://formula-explorer",
+      "defaultParams": {
+        "title": "Định luật Ôm",
+        "formulaNote": "I = U / R",
+        "sliders": [
+          { "key": "U", "label": "Hiệu điện thế U", "min": 1, "max": 24, "step": 0.5, "value": 12, "unit": "V" },
+          { "key": "R", "label": "Điện trở R", "min": 1, "max": 20, "step": 0.5, "value": 4, "unit": "Ω" }
+        ],
+        "outputs": [
+          { "label": "Cường độ dòng điện I", "expr": "U / R", "unit": "A", "digits": 2 },
+          { "label": "Công suất P", "expr": "(U * U) / R", "unit": "W", "digits": 2 }
+        ]
+      },
+      "parameters": [
+        "title",
+        "formulaNote",
+        "sliders",
+        "outputs",
+        "values"
+      ],
+      "parameterHelp": {
+        "sliders": "Tối đa 8 thanh trượt: {key, label, min, max, step, value, unit?}.",
+        "outputs": "Tối đa 8 biểu thức tính từ slider key: {label, expr, unit?, digits?}. Hỗ trợ hàm Math cơ bản (+ - * / ^ sin cos tan sqrt abs exp log pow min max).",
+        "values": "Cập nhật nhanh giá trị hiện tại theo key, ví dụ {\"U\": 6}."
+      },
+      "supportsPostMessage": false,
+      "goal": "Kéo thanh trượt tham số và xem ngay kết quả công thức cho mọi môn học."
+    },
+    {
       "id": "matter-physics-pendulum",
       "widgetKey": "matter-physics",
       "renderer": "native",
@@ -18,7 +169,12 @@
         "angle": 35,
         "gravity": 9.81
       },
-      "parameters": ["mode", "angle", "gravity", "running"],
+      "parameters": [
+        "mode",
+        "angle",
+        "gravity",
+        "running"
+      ],
       "supportsPostMessage": false,
       "goal": "Đổi góc lệch và trọng lực để quan sát quả lắc."
     },
@@ -36,7 +192,14 @@
         "speed": 14,
         "gravity": 9.81
       },
-      "parameters": ["mode", "angle", "speed", "gravity", "restitution", "running"],
+      "parameters": [
+        "mode",
+        "angle",
+        "speed",
+        "gravity",
+        "restitution",
+        "running"
+      ],
       "supportsPostMessage": false,
       "goal": "Quan sát quỹ đạo parabol khi đổi góc ném và vận tốc ban đầu."
     },
@@ -53,7 +216,12 @@
         "speed": 8,
         "restitution": 0.9
       },
-      "parameters": ["mode", "speed", "restitution", "running"],
+      "parameters": [
+        "mode",
+        "speed",
+        "restitution",
+        "running"
+      ],
       "supportsPostMessage": false,
       "goal": "So sánh va chạm đàn hồi và không đàn hồi theo hệ số phục hồi."
     },
@@ -71,9 +239,16 @@
         "omega": 2,
         "phase": 0
       },
-      "parameters": ["mode", "amplitude", "omega", "phase", "running"],
+      "parameters": [
+        "mode",
+        "amplitude",
+        "omega",
+        "phase",
+        "running"
+      ],
       "supportsPostMessage": false,
-      "goal": "Quan sát biên độ, tần số góc và pha ban đầu trên đồ thị trực tiếp."
+      "goal": "Quan sát biên độ, tần số góc và pha ban đầu trên đồ thị trực tiếp.",
+      "catalog": "legacy"
     },
     {
       "id": "mafs-wave-wave",
@@ -89,9 +264,16 @@
         "omega": 2,
         "phase": 0
       },
-      "parameters": ["mode", "amplitude", "omega", "phase", "running"],
+      "parameters": [
+        "mode",
+        "amplitude",
+        "omega",
+        "phase",
+        "running"
+      ],
       "supportsPostMessage": false,
-      "goal": "Quan sát sự lan truyền sóng cơ và bước sóng theo thời gian."
+      "goal": "Quan sát sự lan truyền sóng cơ và bước sóng theo thời gian.",
+      "catalog": "legacy"
     },
     {
       "id": "mafs-wave-vector",
@@ -104,7 +286,12 @@
       "defaultParams": {
         "mode": "vector-sum"
       },
-      "parameters": ["mode", "amplitude", "omega", "phase"],
+      "parameters": [
+        "mode",
+        "amplitude",
+        "omega",
+        "phase"
+      ],
       "supportsPostMessage": false,
       "goal": "Kéo đầu vector để quan sát quy tắc cộng vector."
     },
@@ -139,7 +326,12 @@
       "subject": "Toán học",
       "title": "Đạo hàm: Tiếp tuyến & Cát tuyến",
       "url": "/simulations/derivative-tangent.html",
-      "parameters": ["funcKey", "x0", "h", "mode"],
+      "parameters": [
+        "funcKey",
+        "x0",
+        "h",
+        "mode"
+      ],
       "supportsPostMessage": true,
       "goal": "Kéo điểm trên đồ thị và quan sát độ dốc."
     },
@@ -150,7 +342,14 @@
       "subject": "Toán học",
       "title": "Tích phân bằng Tổng Riemann",
       "url": "/simulations/riemann-sum.html",
-      "parameters": ["funcKey", "method", "n", "a", "b", "playing"],
+      "parameters": [
+        "funcKey",
+        "method",
+        "n",
+        "a",
+        "b",
+        "playing"
+      ],
       "supportsPostMessage": true,
       "goal": "Thay số hình chữ nhật để xấp xỉ diện tích."
     },
@@ -161,7 +360,14 @@
       "subject": "Vật lý",
       "title": "Chuyển động Ném xiên (RK4 có lực cản)",
       "url": "/simulations/projectile-motion.html",
-      "parameters": ["v0", "angleDeg", "y0", "g", "drag", "playing"],
+      "parameters": [
+        "v0",
+        "angleDeg",
+        "y0",
+        "g",
+        "drag",
+        "playing"
+      ],
       "supportsPostMessage": true,
       "goal": "So sánh quỹ đạo khi đổi góc ném và lực cản không khí."
     },
@@ -172,9 +378,17 @@
       "subject": "Vật lý",
       "title": "Con lắc đơn (Phi tuyến & Góc nhỏ)",
       "url": "/simulations/simple-pendulum.html",
-      "parameters": ["L", "m", "theta0Deg", "g", "damp", "playing"],
+      "parameters": [
+        "L",
+        "m",
+        "theta0Deg",
+        "g",
+        "damp",
+        "playing"
+      ],
       "supportsPostMessage": true,
-      "goal": "So sánh dao động thực với gần đúng góc nhỏ."
+      "goal": "So sánh dao động thực với gần đúng góc nhỏ.",
+      "catalog": "legacy"
     },
     {
       "id": "heat-engine-flow",
@@ -183,9 +397,14 @@
       "category": "physics/thermodynamics",
       "subject": "Vật lý",
       "title": "Động cơ nhiệt: Dòng năng lượng & Giới hạn Carnot",
-      "url": "/simulations/heat-engine-flow.html",
-      "parameters": ["Q1", "Q2", "T1", "T2"],
-      "supportsPostMessage": true,
+      "url": "native://heat-engine-flow",
+      "parameters": [
+        "Q1",
+        "Q2",
+        "T1",
+        "T2"
+      ],
+      "supportsPostMessage": false,
       "goal": "Theo dõi nhiệt vào, nhiệt thải và công có ích."
     },
     {
@@ -195,10 +414,14 @@
       "category": "physics/thermodynamics",
       "subject": "Vật lý",
       "title": "Xi lanh, Piston & Phân tử khí (Định tính)",
-      "url": "/simulations/heat-engine-piston.html",
-      "parameters": ["temperature", "mode"],
-      "supportsPostMessage": true,
-      "goal": "Đổi nhiệt độ để quan sát chuyển động phân tử."
+      "url": "native://heat-engine-piston",
+      "parameters": [
+        "temperature",
+        "mode"
+      ],
+      "supportsPostMessage": false,
+      "goal": "Đổi nhiệt độ để quan sát chuyển động phân tử.",
+      "catalog": "legacy"
     },
     {
       "id": "four-stroke-engine",
@@ -207,20 +430,32 @@
       "category": "physics/thermodynamics",
       "subject": "Vật lý",
       "title": "Động cơ xăng 4 kỳ & Đồ thị p-V đồng bộ",
-      "url": "/simulations/four-stroke-engine.html",
-      "parameters": ["theta", "speed", "playing", "stroke"],
-      "supportsPostMessage": true,
-      "goal": "Theo dõi piston cùng đồ thị áp suất - thể tích."
+      "url": "native://four-stroke-engine",
+      "parameters": [
+        "theta",
+        "speed",
+        "playing",
+        "stroke"
+      ],
+      "supportsPostMessage": false,
+      "goal": "Theo dõi piston cùng đồ thị áp suất - thể tích.",
+      "catalog": "legacy"
     },
     {
       "id": "code-trace-binary-search",
       "widgetKey": "code-trace",
       "renderer": "native",
+      "catalog": "legacy",
       "category": "cs/algorithms",
       "subject": "Thuật toán & CTDL",
       "title": "Trace thuật toán từng bước (Code Visualizer)",
       "url": "native://code-trace",
-      "parameters": ["title", "language", "code", "steps"],
+      "parameters": [
+        "title",
+        "language",
+        "code",
+        "steps"
+      ],
       "supportsPostMessage": false,
       "goal": "Chạy từng dòng mã và theo dõi biến trực quan (hỗ trợ Python, JS, C++...)."
     },
@@ -232,9 +467,14 @@
       "subject": "Tiếng Anh & Ngoại ngữ",
       "title": "Flashcard Từ vựng & Phát âm (Audio)",
       "url": "native://flashcard-audio",
-      "parameters": ["title", "lang", "cards"],
+      "parameters": [
+        "title",
+        "lang",
+        "cards"
+      ],
       "supportsPostMessage": false,
-      "goal": "Lật thẻ học từ vựng kèm phát âm giọng đọc trực tiếp."
+      "goal": "Lật thẻ học từ vựng kèm phát âm giọng đọc trực tiếp.",
+      "catalog": "legacy"
     }
   ],
   "lessons": [
@@ -244,5 +484,6 @@
       "url": "/lessons/calculus-fundamental-theorem.html",
       "goal": "Nối diện tích tích lũy với đạo hàm."
     }
-  ]
+  ],
+  "widgetGuide": "docs/board-widgets.md"
 }

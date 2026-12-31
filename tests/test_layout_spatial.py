@@ -9,6 +9,7 @@ from whiteboard.layout import (
     estimate_text_box,
     find_free_spot,
     is_arrow_path_clear,
+    place_lesson_block,
 )
 from whiteboard.models import BBox, BoardElement, ElementStyle
 
@@ -46,6 +47,25 @@ def test_empty_board_placement() -> None:
     anchor = BBox(x=200.0, y=150.0, width=180.0, height=80.0)
     pos_right = find_free_spot([], target_width=260.0, target_height=100.0, anchor=anchor)
     assert pos_right == (anchor.x + anchor.width + 56.0, anchor.y)
+
+
+def test_lesson_column_stays_compact_while_clearing_a_student_block() -> None:
+    heading = _make_el("heading", "text", 120, 120, 280, 60)
+    student = _make_el("student", "text", 130, 215, 160, 50)
+    side_note = _make_el("side-note", "text", 480, 130, 150, 45)
+    distant = _make_el("other", "text", 1300, 2100)
+    x, y = place_lesson_block([heading, student, side_note, distant], 540, 280, {"heading"}, {"heading"})
+    assert (x, y) == (120, 293)
+    assert not bboxes_overlap(BBox(x=x, y=y, width=540, height=280), element_bbox(student))
+
+
+def test_lesson_pairs_a_graph_with_its_example_then_wraps() -> None:
+    chart = _make_el("chart", "graph", 120, 120, 600, 320)
+    example = _make_el("example", "text", 748, 120, 558, 490)
+    assert place_lesson_block([chart], 558, 490, {"chart"}, {"chart"}) == (748, 120)
+    ids = {"chart", "example"}
+    assert place_lesson_block([chart, example], 558, 160, ids, ids) == (120, 638)
+    assert place_lesson_block([chart, example], 558, 160, set(), ids) == (120, 662)
 
 
 def test_crowded_board_avoids_overlapping_existing_elements() -> None:
@@ -127,6 +147,18 @@ def test_pdf_page_ignored_as_obstacle() -> None:
 
     # Confirm the annotation sits directly on top of the PDF page
     assert bboxes_overlap(BBox(x=px, y=py, width=240.0, height=100.0), element_bbox(pdf_bg), padding=0.0)
+
+
+def test_pdf_annotation_reserves_a_readable_margin() -> None:
+    document = _make_el("pdf", "pdf_page", x=60.0, y=40.0, width=1200.0, height=1600.0)
+    annotation = _make_el("prior_note", "sticky", x=1316.0, y=100.0, width=390.0, height=130.0)
+    selection = BBox(x=120.0, y=130.0, width=160.0, height=60.0)
+    px, py = find_free_spot(
+        [document, annotation], 390.0, 230.0, anchor=selection, protect_documents=True
+    )
+    proposed = BBox(x=px, y=py, width=390.0, height=230.0)
+    assert not bboxes_overlap(proposed, element_bbox(document), padding=36.0)
+    assert not bboxes_overlap(proposed, element_bbox(annotation), padding=36.0)
 
 
 def test_is_arrow_path_clear_detects_obstacle_and_honors_ignore_ids() -> None:

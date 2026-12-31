@@ -112,6 +112,7 @@ def build_learning_router(ctx: AppContext) -> APIRouter:
         if not ex:
             raise HTTPException(404, "Không tìm thấy bài tập.")
         student_answer = str(payload.get("answer") or "").strip()
+        student_method = str(payload.get("method") or "").strip()[:600]
         if not student_answer:
             raise HTTPException(400, "Vui lòng nhập đáp án trước khi nộp.")
 
@@ -128,11 +129,11 @@ def build_learning_router(ctx: AppContext) -> APIRouter:
                 if raw_res in ("true", "1", "ok", "correct"):
                     verdict = "correct"
                     verified_by_python = True
-                    feedback = "Chính xác! Đã kiểm chứng tự động bằng Python Sandbox."
+                    feedback = "Đáp án đúng."
                 elif raw_res in ("false", "0", "wrong", "incorrect"):
                     verdict = "incorrect"
                     verified_by_python = True
-                    feedback = "Chưa chính xác theo kiểm chứng Python. Hãy xem lại bước biến đổi hoặc bật gợi ý."
+                    feedback = "Đáp án chưa khớp. Bạn có thể mở gợi ý để kiểm tra lại."
                 else:
                     verdict = "submitted"
                     feedback = f"Kết quả kiểm chứng Python: {res.get('stdout') or res.get('result')}"
@@ -176,6 +177,7 @@ def build_learning_router(ctx: AppContext) -> APIRouter:
         updated = db.update_exercise_submission(
             exercise_id,
             student_answer=student_answer,
+            student_method=student_method,
             verdict=verdict,
             feedback=feedback,
             verified_by_python=verified_by_python,

@@ -78,6 +78,7 @@ def test_agent_waits_for_rendered_ack_and_returns_success(tmp_path: Path) -> Non
                             revision=el["revision"],
                             sessionId=sess_id,
                             pageId=page_id,
+                            eventId=payload.get("eventId"),
                             clientId="tab-1",
                         )
                         return
@@ -120,6 +121,7 @@ def test_agent_receives_render_failure_from_frontend(tmp_path: Path) -> None:
                             revision=el["revision"],
                             sessionId=sess_id,
                             pageId=page_id,
+                            eventId=payload.get("eventId"),
                             clientId="tab-1",
                             error="KaTeX parse error: undefined control sequence",
                         )

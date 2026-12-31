@@ -117,7 +117,29 @@
 }
 .studio-background-select { max-width: 112px; }
 .studio-select-trigger.studio-replay-speed { width: auto; min-width: 68px; }
-.studio-step-select { max-width: 150px; }
+.studio-step-select { min-width: 0; width: 100%; }
+.studio-lecture-nav { display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto auto; align-items: center; gap: 6px; margin-top: 9px; }
+.studio-lecture-nav .studio-icon { width: 30px; height: 32px; }
+.studio-lecture-nav .studio-icon[aria-pressed="true"] { background: var(--studio-accent-soft); color: var(--studio-accent); }
+.studio-diagram-label {
+  display: grid; place-items: center; text-align: center;
+  height: 100%; padding: 5px 12px; color: #172523; font-weight: 650;
+  line-height: 1.25; overflow-wrap: anywhere;
+}
+.studio-selected-actions { position: absolute; z-index: 17; display: flex; gap: 3px; }
+.studio-selected-actions .studio-icon { width: 30px; height: 30px; background: var(--studio-surface); border: 1px solid var(--studio-line); }
+.studio-selected-actions .studio-remove-block:hover { color: #b91c1c; }
+.studio-inline-draft {
+  position: absolute; z-index: 50; width: min(264px, calc(100% - 16px)); display: grid; gap: 6px;
+  padding: 8px; background: var(--studio-surface); border: 1px solid var(--studio-line); border-radius: 8px;
+}
+.studio-inline-draft textarea { width: 100%; resize: none; touch-action: auto; }
+.studio-mermaid-surface { width: 100%; padding: 10px; }
+.studio-mermaid-surface svg { display: block; pointer-events: none; }
+.studio-mermaid-preview { min-height: 100px; max-height: 260px; overflow: auto; border: 1px solid var(--studio-line); border-radius: 8px; }
+.studio-sequence { height: 100%; display: flex; flex-direction: column; min-height: 0; }
+.studio-sequence-nav { display: flex; gap: 8px; padding: 10px; border-bottom: 1px solid var(--studio-line); }
+.studio-sequence-step { flex: 1; min-height: 0; padding: 14px; overflow: auto; overflow-wrap: anywhere; }
 .studio-compact-action { display: none; }
 
 .studio-workspace { display: flex; flex: 1; min-height: 0; min-width: 0; position: relative; }
@@ -151,15 +173,30 @@
 .studio-canvas-wrap { display: flex; flex-direction: column; flex: 1; min-height: 0; position: relative; }
 .studio-board-start { position: absolute; inset: 0; display: grid; place-items: center; padding: 16px; pointer-events: none; }
 .studio-board-start-content {
-  padding: 22px 24px;
-  text-align: center;
+  pointer-events: auto;
+  width: min(100%, 480px);
+  padding: clamp(14px, 3vw, 24px);
   background: var(--studio-surface);
   border: 1px solid var(--studio-line);
   border-radius: 12px;
 }
-.studio-board-start h2 { margin-bottom: 14px; font-size: 19px; font-weight: 650; }
-.studio-board-start-actions { display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; }
-.studio-board-start-actions button { min-height: 42px; pointer-events: auto; }
+.studio-board-start-content label { display: block; margin-bottom: 12px; font-size: 19px; font-weight: 650; }
+.studio-board-start-input { display: flex; gap: 6px; }
+.studio-board-start-input input {
+  min-width: 0;
+  flex: 1;
+  border: 1px solid var(--studio-line);
+  border-radius: 7px;
+  background: var(--studio-paper);
+  color: var(--studio-ink);
+  padding: 9px 10px;
+  font-size: 16px;
+}
+.studio-board-start-input button { min-width: 42px; }
+.studio-board-start-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+.studio-board-start-actions button { min-height: 36px; }
+.studio-board-back { position: absolute; top: 10px; left: 10px; z-index: 13; }
+.studio-toast { top: 62px; translate: -50% 0; }
 .studio-zoom { background: var(--studio-surface); border: 1px solid var(--studio-line); color: var(--studio-ink); }
 .studio-node { background: var(--studio-surface); border: 1px solid var(--studio-line); box-shadow: 0 6px 16px #142b2424; }
 .studio-node-header { background: var(--studio-soft); border-bottom: 1px solid var(--studio-line); color: var(--studio-ink); }
@@ -303,9 +340,9 @@
   .studio-pages { flex: none; }
   .studio-page-button { padding-inline: 7px; }
   .studio-session-title svg:last-child, .studio-page-name, .studio-status, .studio-sidebar-toggle span { display: none; }
-  .studio-overview, .studio-edit-actions { display: none; }
+  .studio-edit-actions { display: none; }
   .studio-compact-action { display: flex; }
-  .studio-header-actions .studio-icon, .studio-sidebar-toggle, .studio-session-title, .studio-page-button { min-height: 42px; }
+  .studio-header-actions .studio-icon, .studio-sidebar-toggle, .studio-session-title, .studio-page-button, .studio-new-board { min-height: 42px; }
   .studio-header-actions .studio-icon, .studio-sidebar-toggle { min-width: 42px; }
   .studio-page-menu { position: fixed; top: 52px; right: 8px; width: min(260px, 94vw); }
   .studio-paper-area { flex-direction: column; padding: 6px; gap: 6px; }
@@ -403,6 +440,25 @@
 .studio-context-card header > svg { color: var(--studio-accent); }
 .studio-context-card .studio-icon { width: 30px; min-height: 30px; }
 .studio-context-card .studio-button { min-height: 29px; padding-inline: 8px; font-size: 12px; }
+.studio-context-links { font-size: 13px; }
+.studio-context-links summary { cursor: pointer; padding: 5px 4px; }
+.studio-context-links button { display: flex; margin-bottom: 3px; }
+.studio-formula-fit { position: relative; overflow: clip; }
+.studio-formula-math { width: max-content; transform-origin: top left; padding: 3px 1px; }
+.studio-formula-math .katex-display { margin: 0; }
+.studio-block-resize {
+  position: absolute;
+  right: 1px;
+  bottom: 1px;
+  width: 20px;
+  height: 20px;
+  cursor: nwse-resize;
+  touch-action: none;
+  z-index: 21;
+  border-right: 3px solid var(--studio-accent);
+  border-bottom: 3px solid var(--studio-accent);
+  border-radius: 0 0 4px 0;
+}
 .studio-context-card input {
   min-width: 0;
   flex: 1;
@@ -421,6 +477,10 @@
   font-size: 12px;
 }
 .studio-context-answer { min-height: 32px; overflow-y: auto; overscroll-behavior: contain; padding: 4px; font-size: 13px; }
+@media (pointer: coarse) {
+  .studio-context-card .studio-icon, .studio-context-card .studio-button { min-height: 40px; }
+  .studio-context-card input { min-height: 40px; font-size: 16px; }
+}
 
 .studio-field {
   width: 100%;

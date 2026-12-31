@@ -15,16 +15,16 @@ def format_resume_context_lines(context: dict[str, Any]) -> list[str]:
     """Return LLM-only resume context lines without mutating the student's visible chat bubble."""
     if not context.get("resumedFromPromptId"):
         return []
-    lines = ["[TIẾP TỤC SAU CÂU HỎI TẠM DỪNG]"]
+    lines = ["[RESUME AFTER PAUSE]"]
     if context.get("originalQuestion"):
-        lines.append(f"- Câu hỏi trước đó: {context['originalQuestion']}")
+        lines.append(f"- Previous question: {context['originalQuestion']}")
     p_action = str(context.get("promptAction") or "answer")
     if p_action == "skip":
-        lines.append("- Học sinh đã chọn bỏ qua câu hỏi này. Hãy điều chỉnh nhẹ nhàng, giải thích ngắn gọn gợi ý hoặc bước tiếp theo.")
+        lines.append("- The learner skipped the question. Briefly offer a hint or the next step and continue.")
     elif p_action == "board_submit":
-        lines.append("- Học sinh đã nộp bài trực tiếp trên bảng trắng. Hãy đánh giá bài làm của học sinh trước khi tiếp tục.")
+        lines.append("- The learner submitted their work on the board. Assess it before continuing.")
     else:
-        lines.append("- Hãy đánh giá câu trả lời của học sinh trước khi tiếp tục hướng dẫn bước kế tiếp.")
+        lines.append("- Assess the learner's answer before guiding them to the next step.")
     return lines
 
 

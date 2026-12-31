@@ -70,11 +70,102 @@ def test_earlier_completed_turn_survives_a_burst_of_queued_user_messages(tmp_pat
     assert db.get_chat_history_before(session_id, current["id"]) == [("Câu đầu", "Kết quả đầu")]
 
 
+def test_queue_waits_for_user_message_before_starting_its_response(tmp_path, monkeypatch):
+    db = WhiteboardDB(tmp_path / "published-queue.db")
+    session = db.ensure_default_session()
+
+    async def run():
+        first_active = asyncio.Event()
+        finish_first = asyncio.Event()
+        broadcasting_second = asyncio.Event()
+        finish_broadcast = asyncio.Event()
+        order = []
+
+        async def broadcast(event):
+            message = event.get("message", {})
+            if message.get("requestId") == "second":
+                broadcasting_second.set()
+                await finish_broadcast.wait()
+                order.append("second-published")
+
+        async def run_request(request):
+            order.append(request.request_id)
+            if request.request_id == "first":
+                first_active.set()
+                await finish_first.wait()
+
+        agent = openai_agent.OpenAICompatAgentSession(session.id, db, broadcast)
+        monkeypatch.setattr(agent, "_run_request", run_request)
+        await agent.enqueue_message("Câu hỏi đầu", request_id="first")
+        await first_active.wait()
+        second = asyncio.create_task(agent.enqueue_message("Câu hỏi tiếp", request_id="second"))
+        await broadcasting_second.wait()
+        finish_first.set()
+        await agent._runner
+        assert order == ["first"]
+        finish_broadcast.set()
+        await second
+        await agent._runner
+        assert order == ["first", "second-published", "second"]
+
+    asyncio.run(asyncio.wait_for(run(), timeout=5))
+
+
 def test_simulation_calls_need_only_relevant_tool_groups():
     groups = initial_tool_groups("Chèn mô phỏng parabol và viết bước bài giảng", {})
     names = {tool["function"]["name"] for tool in available_tools(openai_agent.TOOL_SCHEMAS, groups, True)}
     assert {"add_simulation", "set_simulation_params", "add_lecture_step"} <= names
     assert "memory_update" not in names
+
+
+def test_explicit_layout_places_headings_and_moves_blocks_in_one_undoable_turn(tmp_path, monkeypatch):
+    db = WhiteboardDB(tmp_path / "explicit-layout.db")
+    session = db.ensure_default_session()
+    pid = session.activePageId
+    model = db.add_element(session.id, pid, ElementCreate(type="text", author="agent", x=200, y=600, content="Mẫu"))
+    student = db.add_element(session.id, pid, ElementCreate(type="text", x=1500, y=500, content="Ghi chú"))
+    requests = []
+    args = {"moves": [{"elementId": model.id, "x": 620, "y": 250, "width": 570}],
+            "labels": [{"text": "Đọc và đối chiếu", "x": 100, "y": 100, "heading": True}]}
+    async def broadcast(_):
+        pass
+
+    def stream(request):
+        body = json.loads(request.content)
+        requests.append(body)
+        if len(requests) == 1:
+            assert "apply_board_layout" in {tool["function"]["name"] for tool in body["tools"]}
+            choice = {"delta": {"tool_calls": [{"index": 0, "id": "layout", "function": {
+                "name": "apply_board_layout", "arguments": json.dumps(args)
+            }}]}, "finish_reason": "tool_calls"}
+        else:
+            result = json.loads(body["messages"][-1]["content"])
+            assert result["ok"] and result["changed"] == 2
+            choice = {"delta": {"content": "Đã chuyển bài mẫu và thêm tiêu đề."}, "finish_reason": "stop"}
+        return httpx.Response(200, text=f"data: {json.dumps({'choices': [choice]})}\n\ndata: [DONE]\n\n")
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(stream))
+    monkeypatch.setattr(openai_agent.httpx, "AsyncClient", lambda **_: client)
+    monkeypatch.setattr(openai_agent, "load_llm_config", lambda: {"apiKey": "mock", "adaptiveTools": True})
+    monkeypatch.setattr(openai_agent, "resolve_api_key", lambda _: "mock")
+
+    async def run():
+        agent = openai_agent.OpenAICompatAgentSession(session.id, db, broadcast)
+        await agent.enqueue_message("Thiết kế lại bảng hiện tại", context={"pageId": pid})
+        await agent._runner
+        result = await agent._execute_tool("apply_board_layout", {
+            "moves": [{"elementId": model.id, "x": 1500, "y": 500}],
+            "labels": [{"text": "Không được tạo", "x": 100, "y": 300}],
+        }, {"pageId": pid})
+        assert not result["ok"] and "protected" in result["error"]
+
+    asyncio.run(run())
+    rows = {el.content: el for el in db.get_elements(pid)}
+    assert (rows["Mẫu"].x, rows["Mẫu"].y, rows["Mẫu"].width) == (620, 250, 570)
+    assert (rows["Đọc và đối chiếu"].x, rows["Đọc và đối chiếu"].y) == (100, 100)
+    assert rows["Ghi chú"].revision == student.revision and "Không được tạo" not in rows
+    db.undo_last(session.id, author="agent", page_id=pid)
+    assert {el.content: el.y for el in db.get_elements(pid)} == {"Mẫu": 600, "Ghi chú": 500}
 
 
 def test_contextual_question_reads_the_selection_at_send_time(tmp_path):

@@ -4,7 +4,111 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 
-from .models import BBox, BoardElement
+from .models import BBox, BoardElement, ElementCreate, ElementStyle, new_id
+
+LESSON_ROW_WIDTH = 1220.0
+LESSON_BLOCK_GAP = 28.0
+
+
+def build_flowchart(
+    labels: list[str], elements: list[BoardElement], page_id: str, anchor: BBox | None = None,
+    *, lesson_ids: set[str] | None = None, section_ids: set[str] | None = None,
+) -> list[ElementCreate]:
+    """Lay out an ordered process and persist node IDs for its connectors."""
+    columns = min(len(labels), 4)
+    width, height, gap = 218, 70, 52
+    rows = (len(labels) + columns - 1) // columns
+    group_width = columns * (width + gap) - gap
+    group_height = rows * (height + gap) - gap
+    if lesson_ids is not None and section_ids is not None:
+        left, top = place_lesson_block(elements, group_width, group_height, section_ids, lesson_ids)
+    else:
+        left, top = find_free_spot(elements, group_width, group_height, anchor=anchor, protect_documents=True)
+    nodes = []
+    edges = []
+    for index, label in enumerate(labels):
+        row, col = divmod(index, columns)
+        x = left + (columns - 1 - col if row % 2 else col) * (width + gap)
+        y = top + row * (height + gap)
+        node = ElementCreate(
+            id=new_id("el"), pageId=page_id, type="shape", shapeType="rect", author="agent",
+            x=x, y=y, width=width, height=height, content=label, meta={"flowchart": True},
+            style=ElementStyle(strokeColor="#2563eb", fillColor="#eff6ff", rounded=True, fontSize=16),
+        )
+        if nodes:
+            preceding = nodes[-1]
+            if preceding.y != y:
+                points = [[x + width / 2, preceding.y + height], [x + width / 2, y]]
+            elif preceding.x < x:
+                points = [[preceding.x + width, y + height / 2], [x, y + height / 2]]
+            else:
+                points = [[preceding.x, y + height / 2], [x + width, y + height / 2]]
+            edges.append(ElementCreate(
+                pageId=page_id, type="arrow", author="agent", points=points,
+                relatedElementIds=[preceding.id, node.id], meta={"flowchart": True},
+                style=ElementStyle(strokeColor="#475569", strokeWidth=2),
+            ))
+        nodes.append(node)
+    return [*nodes, *edges]
+
+
+def build_branch_flowchart(
+    nodes: list[dict[str, str]], edges: list[dict[str, str]], elements: list[BoardElement],
+    page_id: str, anchor: BBox | None = None,
+    *, lesson_ids: set[str] | None = None, section_ids: set[str] | None = None,
+) -> list[ElementCreate]:
+    """Place editable process nodes in dependency order, keeping branches aligned by column."""
+    labels = {node["key"]: " ".join(node["label"].split()) for node in nodes}
+    if len(labels) != len(nodes) or not 2 <= len(nodes) <= 12 or any(not label for label in labels.values()):
+        raise ValueError("Provide 2–12 distinct nodes with readable labels.")
+    links = {(edge["from"], edge["to"]) for edge in edges}
+    if len(links) != len(edges) or not links or any(a not in labels or b not in labels or a == b for a, b in links):
+        raise ValueError("Connections must reference distinct existing nodes. Use Mermaid for cycles.")
+    if labels.keys() - {key for link in links for key in link}:
+        raise ValueError("Connect every node to the process.")
+    predecessors = {key: {start for start, end in links if end == key} for key in labels}
+    levels: dict[str, int] = {}
+    while len(levels) < len(labels):
+        ready = [key for key in labels if key not in levels and predecessors[key] <= levels.keys()]
+        if not ready:
+            raise ValueError("Use Mermaid for diagrams with feedback loops.")
+        for key in ready:
+            levels[key] = max((levels[parent] + 1 for parent in predecessors[key]), default=0)
+    columns = [[key for key in labels if levels[key] == depth] for depth in range(max(levels.values()) + 1)]
+    if len(columns) > 4:
+        raise ValueError("Use Mermaid for diagrams with more than four stages, or split the explanation.")
+    node_width, node_height, column_gap, row_gap = 206, 74, 90, 36
+    max_rows = max(map(len, columns))
+    group_width = len(columns) * (node_width + column_gap) - column_gap
+    group_height = max_rows * (node_height + row_gap) - row_gap
+    if lesson_ids is not None and section_ids is not None:
+        x, y = place_lesson_block(elements, group_width, group_height, section_ids, lesson_ids)
+    else:
+        x, y = find_free_spot(elements, group_width, group_height, anchor=anchor, protect_documents=True)
+    shapes = {}
+    for col, keys in enumerate(columns):
+        for row, key in enumerate(keys):
+            decision = sum(start == key for start, _ in links) > 1
+            shapes[key] = ElementCreate(
+                id=new_id("el"), pageId=page_id, type="shape", shapeType="rect", author="agent",
+                x=x + col * (node_width + column_gap),
+                y=y + (row + (max_rows - len(keys)) / 2) * (node_height + row_gap),
+                width=node_width, height=node_height, content=labels[key],
+                meta={"flowchart": True, "nodeKey": key, "decision": decision},
+                style=ElementStyle(strokeColor="#a16207" if decision else "#2563eb", rounded=True, fontSize=16),
+            )
+    connectors = []
+    for edge in edges:
+        start, end = shapes[edge["from"]], shapes[edge["to"]]
+        start_y, end_y = start.y + node_height / 2, end.y + node_height / 2
+        middle_x = (start.x + node_width + end.x) / 2
+        connectors.append(ElementCreate(
+            pageId=page_id, type="arrow", author="agent", content=edge.get("label", ""),
+            points=[[start.x + node_width, start_y], [middle_x, start_y], [middle_x, end_y], [end.x, end_y]],
+            relatedElementIds=[start.id, end.id], meta={"flowchart": True},
+            style=ElementStyle(strokeColor="#475569", strokeWidth=2),
+        ))
+    return [*shapes.values(), *connectors]
 
 
 def _element_bounds(el: BoardElement) -> tuple[float, float, float, float]:
@@ -106,9 +210,21 @@ def find_free_spot(
     target_height: float,
     anchor: BBox | None = None,
     padding: float = 36.0,
+    *,
+    protect_documents: bool = False,
 ) -> tuple[float, float]:
     """Find a non-overlapping (x, y) spot preferably to the right of anchor, else below/above/left."""
-    boxes = [_element_bounds(el) for el in existing if not el.hidden and el.type != "pdf_page"]
+    boxes = []
+    document_right: float | None = None
+    for el in existing:
+        if el.hidden or (el.type == "pdf_page" and not protect_documents):
+            continue
+        bounds = _element_bounds(el)
+        boxes.append(bounds)
+        if el.type == "pdf_page" and anchor is not None:
+            x1, y1, x2, y2 = bounds
+            if anchor.x < x2 and x1 < anchor.x + anchor.width and anchor.y < y2 and y1 < anchor.y + anchor.height:
+                document_right = x2 if document_right is None else max(document_right, x2)
 
     if anchor is None:
         if not boxes:
@@ -119,11 +235,12 @@ def find_free_spot(
         return (round(min_x, 1), round(max_y + padding, 1))
 
     ax, ay, aw, ah = anchor.x, anchor.y, anchor.width, anchor.height
+    right = max(ax + aw, document_right) if document_right is not None else ax + aw
     candidates: list[tuple[float, float]] = [
         # Right of selection (preferred teacher explanation zone)
-        (ax + aw + 56.0, ay),
-        (ax + aw + 56.0, ay - 40.0),
-        (ax + aw + 56.0, ay + 80.0),
+        (right + 56.0, ay),
+        (right + 56.0, ay - 40.0),
+        (right + 56.0, ay + 80.0),
         # Below selection
         (ax, ay + ah + 48.0),
         # Above selection
@@ -135,9 +252,9 @@ def find_free_spot(
     for step in range(1, 14):
         offset_y = step * (target_height + padding)
         offset_x = step * (target_width + padding)
-        candidates.append((ax + aw + 56.0, ay + offset_y))
+        candidates.append((right + 56.0, ay + offset_y))
         candidates.append((ax, ay + ah + 48.0 + offset_y))
-        candidates.append((ax + aw + 56.0 + offset_x, ay))
+        candidates.append((right + 56.0 + offset_x, ay))
         if ay - target_height - 48.0 - offset_y >= 24.0:
             candidates.append((ax, ay - target_height - 48.0 - offset_y))
         if ax - target_width - 56.0 - offset_x >= 24.0:
@@ -161,6 +278,40 @@ def find_free_spot(
     # Fallback: safely below everything on the page
     max_y = max((b[3] for b in boxes), default=ay + ah)
     return (round(ax, 1), round(max_y + 64.0, 1))
+
+
+def place_lesson_block(
+    existing: list[BoardElement], width: float, height: float,
+    section_ids: set[str], lesson_ids: set[str],
+) -> tuple[float, float]:
+    """Place related blocks side by side, then wrap to the start of the next row."""
+    visible = [element for element in existing if not element.hidden]
+    surfaces = {element.id: _element_bounds(element) for element in visible
+                if element.type not in {"arrow", "highlight", "stroke", "pdf_page"}}
+    lesson = [surfaces[element_id] for element_id in lesson_ids & surfaces.keys()]
+    section = [surfaces[element_id] for element_id in section_ids & surfaces.keys()]
+    if not section and not lesson:
+        return find_free_spot(visible, width, height, protect_documents=True)
+    obstacles = [_element_bounds(element) for element in visible]
+    group = section or lesson
+    gap = LESSON_BLOCK_GAP if section else 52.0
+    x = min(bounds[0] for bounds in group)
+    if section:
+        last_row_y = max(bounds[1] for bounds in section)
+        row = [bounds for bounds in section if bounds[1] >= last_row_y - LESSON_BLOCK_GAP / 2]
+        top = min(bounds[1] for bounds in row)
+        right = max(bounds[2] for bounds in row) + gap
+        if right + width <= x + LESSON_ROW_WIDTH and all(
+            right >= bx2 + gap or right + width + gap <= bx1
+            or top >= by2 + gap or top + height + gap <= by1
+            for bx1, by1, bx2, by2 in obstacles
+        ):
+            return round(right, 1), round(top, 1)
+    y = max(bounds[3] for bounds in group) + gap
+    for left, top, right, bottom in sorted(obstacles, key=lambda bounds: bounds[1]):
+        if x < right + gap and left < x + width + gap and y < bottom + gap and top < y + height + gap:
+            y = bottom + gap
+    return round(x, 1), round(y, 1)
 
 
 def estimate_text_box(

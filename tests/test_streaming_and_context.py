@@ -189,8 +189,8 @@ def test_board_aware_context_builder_and_revision_drift(tmp_path: Path) -> None:
     assert f"boardRevision: {rev_before}" in block
     assert "x^2 - 5x + 6 = 0" in block
     assert "Δ = 25 - 24 = 1" in block
-    assert "Vùng trống gợi ý" in block
-    assert "[CÂU HỎI]\nMình tính delta đúng chưa?" in block
+    assert "Suggested free space" in block
+    assert "[QUESTION]\nMình tính delta đúng chưa?" in block
 
     # Mutate board and verify revision drift detection
     db.add_element(sess.id, page_id, ElementCreate(type="stroke", author="student", x=80, y=200, points=[[80, 200], [100, 210]]))
@@ -215,10 +215,10 @@ def test_student_resume_payload_keeps_visible_prompt_clean() -> None:
 
     lines = format_resume_context_lines(cont_ctx)
     joined = "\n".join(lines)
-    assert "[TIẾP TỤC SAU CÂU HỎI TẠM DỪNG]" in joined
+    assert "[RESUME AFTER PAUSE]" in joined
     assert "Nghiệm thứ nhất là bao nhiêu?" in joined
 
     skip_visible, skip_ctx = build_student_resume_payload(resolved, "skip", "")
     assert skip_visible == "Mình xin bỏ qua câu hỏi này."
     assert skip_ctx["promptAction"] == "skip"
-    assert "bỏ qua" in "\n".join(format_resume_context_lines(skip_ctx))
+    assert "The learner skipped the question" in "\n".join(format_resume_context_lines(skip_ctx))

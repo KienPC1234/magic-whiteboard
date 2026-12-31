@@ -66,8 +66,8 @@ export function ToolbarLeft({
     return () => document.removeEventListener("pointerdown", closeOutside);
   }, [expanded]);
 
-  const primary = tools.slice(0, 5);
-  const additional = tools.slice(5);
+  const primary = tools.filter((item, index) => index < 5 || item.id === "text");
+  const additional = tools.filter((item) => !primary.includes(item));
   const activeExtra = additional.some((item) => item.id === tool);
   const renderTool = ({ id, name, icon: Icon, key }: (typeof tools)[number]) => (
     <button type="button" className="studio-icon" key={id} title={`${name} (${key})`}

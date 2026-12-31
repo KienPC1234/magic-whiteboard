@@ -14,6 +14,7 @@ Does not touch real `data/whiteboard.db` or `data/llm_config.json`.
 from __future__ import annotations
 
 import json
+import logging
 import os
 import socket
 import sys
@@ -28,6 +29,7 @@ from urllib.request import Request, urlopen
 
 WORKSPACE_ROOT = Path(__file__).resolve().parent.parent
 SCREENSHOT_DIR = WORKSPACE_ROOT / "outputs" / "e2e_screenshots"
+logger = logging.getLogger(__name__)
 
 # Scenario C constants
 C_INIT_TEXT = "WS-INIT-ELEMENT"
@@ -62,7 +64,7 @@ def find_free_port() -> int:
 
 def make_sse_chunk(delta: dict[str, Any], finish_reason: str | None = None) -> bytes:
     payload = {"choices": [{"delta": delta, "finish_reason": finish_reason}]}
-    return f"data: {json.dumps(payload, ensure_ascii=False)}\n\n".encode("utf-8")
+    return f"data: {json.dumps(payload, ensure_ascii=False)}\n\n".encode()
 
 
 def make_sse_bytes(chunks: list[dict[str, Any]]) -> bytes:
@@ -120,10 +122,13 @@ class MockLLMState:
             for m in payload.get("messages", [])
         )
 
+    def custom_response(self, payload: dict[str, Any], user_text: str) -> bytes | None:
+        return None
+
 
 def start_mock_llm_server(port: int, state: MockLLMState) -> ThreadingHTTPServer:
     class Handler(BaseHTTPRequestHandler):
-        def do_POST(self) -> None:  # noqa: N802
+        def do_POST(self) -> None:
             if not self.path.rstrip("/").endswith("/chat/completions"):
                 self.send_response(404)
                 self.end_headers()
@@ -147,6 +152,12 @@ def start_mock_llm_server(port: int, state: MockLLMState) -> ThreadingHTTPServer
             self.end_headers()
 
             try:
+                custom = state.custom_response(payload, user_text)
+                if custom is not None:
+                    self.wfile.write(custom)
+                    self.wfile.flush()
+                    return
+
                 # Scenario G: streaming pause
                 if "G_STREAM_PAUSE" in user_text:
                     self.wfile.write(make_sse_chunk({"content": G_PARTIAL_TEXT}))
@@ -235,7 +246,7 @@ def start_mock_llm_server(port: int, state: MockLLMState) -> ThreadingHTTPServer
             except (BrokenPipeError, ConnectionResetError, OSError):
                 return
 
-        def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+        def log_message(self, format: str, *args: Any) -> None:
             return
 
     server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
@@ -267,7 +278,9 @@ def wait_for_server(base_url: str, timeout_s: float = 20.0) -> None:
     raise RuntimeError(f"Server at {base_url} did not become ready in {timeout_s}s: {last_err}")
 
 
-def start_whiteboard_server(tmp_dir: Path, port: int, mock_llm_port: int) -> tuple[Any, threading.Thread]:
+def start_whiteboard_server(
+    tmp_dir: Path, port: int, mock_llm_port: int, *, dist_dir: Path | None = None,
+) -> tuple[Any, threading.Thread]:
     os.environ["LLM_PROVIDER"] = "openai_compat"
     os.environ["LLM_BASE_URL"] = f"http://127.0.0.1:{mock_llm_port}/v1"
     os.environ["LLM_MODEL"] = "mock-tutor"
@@ -277,7 +290,9 @@ def start_whiteboard_server(tmp_dir: Path, port: int, mock_llm_port: int) -> tup
     if str(WORKSPACE_ROOT) not in sys.path:
         sys.path.insert(0, str(WORKSPACE_ROOT))
 
+    import whiteboard.context as wb_context
     import whiteboard.db as wb_db
+    import whiteboard.learning_sync as wb_learning_sync
     import whiteboard.llm_config as wb_llm
 
     temp_db_path = tmp_dir / "e2e_scenarios.db"
@@ -300,6 +315,12 @@ def start_whiteboard_server(tmp_dir: Path, port: int, mock_llm_port: int) -> tup
     )
 
     wb_db.DB_PATH = temp_db_path
+    wb_db.DATA_DIR = tmp_dir
+    wb_db.UPLOADS_DIR = tmp_dir / "uploads"
+    wb_db.SCREENSHOTS_DIR = tmp_dir / "screenshots"
+    wb_db.EXPORTS_DIR = tmp_dir / "exports"
+    wb_context.MEMORY_DIR = tmp_dir / "memory"
+    wb_learning_sync.MEMORY_DIR = wb_context.MEMORY_DIR
     wb_llm.LLM_CONFIG_PATH = temp_llm_cfg_path
 
     orig_init = wb_db.WhiteboardDB.__init__
@@ -310,8 +331,11 @@ def start_whiteboard_server(tmp_dir: Path, port: int, mock_llm_port: int) -> tup
     wb_db.WhiteboardDB.__init__ = patched_init  # type: ignore[method-assign]
 
     import uvicorn
+
     import whiteboard.server as wb_server
 
+    if dist_dir is not None:
+        wb_server.WEB_DIST_DIR = dist_dir
     app = wb_server.create_app()
     config = uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning", lifespan="on")
     server = uvicorn.Server(config)
@@ -601,6 +625,7 @@ def run_scenarios() -> dict[str, Any]:
                         )
                         page.screenshot(path=str(shot_c), full_page=False)
                     except Exception as exc:
+                        logger.exception("WebSocket reconnect journey failed")
                         check("C", "scenario_c_exception", False, f"{type(exc).__name__}: {exc}")
 
                     # ==========================================================
@@ -696,6 +721,7 @@ def run_scenarios() -> dict[str, Any]:
                         )
                         page.screenshot(path=str(shot_e), full_page=False)
                     except Exception as exc:
+                        logger.exception("Document journey failed")
                         check("E", "scenario_e_exception", False, f"{type(exc).__name__}: {exc}")
 
                     # ==========================================================
@@ -811,6 +837,7 @@ def run_scenarios() -> dict[str, Any]:
                             f"dom_count={iframe_loc.count()}, api_exists={any(e['id'] == sim_el_id for e in f_els_del)}",
                         )
                     except Exception as exc:
+                        logger.exception("Simulation journey failed")
                         check("F", "scenario_f_exception", False, f"{type(exc).__name__}: {exc}")
 
                     # ==========================================================
@@ -819,6 +846,9 @@ def run_scenarios() -> dict[str, Any]:
                     try:
                         g1_sid, g1_pid = create_session(base_url, "Scenario G1 - Cancel")
                         g2_sid, g2_pid = create_session(base_url, "Scenario G2 - Isolated")
+                        formula = http_json("POST", f"{base_url}/api/elements?session_id={g1_sid}", {
+                            "pageId": g1_pid, "type": "formula", "content": "2x=4", "mathSource": "2x=4", "x": 210, "y": 170,
+                        })
                         page.goto(f"{base_url}/?session_id={g1_sid}&page_id={g1_pid}", wait_until="networkidle")
                         page.wait_for_timeout(400)
 
@@ -831,6 +861,24 @@ def run_scenarios() -> dict[str, Any]:
                             arg=G_PARTIAL_TEXT,
                             timeout=10000,
                         )
+                        page.locator(f'[data-el-id="{formula["id"]}"]').click()
+                        page.get_by_role("button", name="Hỏi AI về khối này").click()
+                        inline = page.get_by_role("region", name="Hỏi AI tại vùng chọn")
+                        inline_question = "Vì sao phương trình này có nghiệm?"
+                        inline.get_by_role("textbox", name="Câu hỏi về vùng chọn").fill(inline_question)
+                        inline.get_by_role("button", name="Gửi câu hỏi về vùng chọn").click()
+                        status_url = f"{base_url}/api/classroom/status?session_id={g1_sid}"
+                        page.wait_for_function("async (url) => (await (await fetch(url)).json()).agent.queueLength === 1", arg=status_url)
+                        active_id = http_json("GET", status_url)["agent"]["activeRequestId"]
+                        inline.get_by_role("button", name="Dừng", exact=True).click()
+                        inline.get_by_text("Đã dừng phản hồi", exact=True).wait_for()
+                        agent = http_json("GET", status_url)["agent"]
+                        check(
+                            "G", "cancel_inline_queued_preserves_active",
+                            bool(active_id) and agent["activeRequestId"] == active_id and agent["queueLength"] == 0,
+                            f"active={bool(active_id)}, queue={agent['queueLength']}",
+                        )
+                        inline.get_by_role("button", name="Đóng câu hỏi trên bảng").click()
 
                         # Cancel via Stop button if visible, else fallback API
                         stop_btn = page.locator("button[aria-label*='Dừng'], button:has-text('Dừng')")
@@ -913,6 +961,7 @@ def run_scenarios() -> dict[str, Any]:
                         )
                         page.screenshot(path=str(shot_g), full_page=False)
                     except Exception as exc:
+                        logger.exception("Cancellation journey failed")
                         check("G", "scenario_g_exception", False, f"{type(exc).__name__}: {exc}")
 
                     browser.close()
@@ -963,6 +1012,7 @@ def main() -> int:
     try:
         report = run_scenarios()
     except Exception as exc:
+        logger.exception("Browser scenario harness failed")
         print(json.dumps({"ok": False, "error": f"{type(exc).__name__}: {exc}"}, ensure_ascii=False, indent=2))
         return 1
     print(json.dumps(report, ensure_ascii=False, indent=2))

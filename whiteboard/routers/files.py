@@ -6,13 +6,14 @@ from io import BytesIO
 from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, File, HTTPException, Query, UploadFile
+from fastapi import APIRouter, File, HTTPException, Query, Request, UploadFile
 from PIL import Image, UnidentifiedImageError
 
 from ..context import MEMORY_DIR, MEMORY_FILES, AppContext
 from ..db import UPLOADS_DIR
 from ..models import ElementCreate, new_id
-from ..pdf_service import export_page_annotations_to_pdf, import_pdf_to_images
+from ..pdf_service import import_pdf_to_images
+from ..raw_pdf_export import export_via_local_frontend_pdf
 
 
 def build_files_router(ctx: AppContext) -> APIRouter:
@@ -119,28 +120,39 @@ def build_files_router(ctx: AppContext) -> APIRouter:
         raise HTTPException(400, f"Unsupported file type: .{ext}")
 
     @router.post("/api/export/pdf")
-    async def export_pdf(payload: dict[str, Any] | None = None) -> dict[str, Any]:
+    async def export_pdf(request: Request, payload: dict[str, Any] | None = None) -> dict[str, Any]:
         data = payload or {}
         sess = db.get_session(data.get("sessionId"))
-        mode = data.get("mode", "current")
+        mode = str(data.get("mode") or "current")
+        include_lecture = bool(data.get("includeLecture", False))
         pages = db.list_pages(sess.id)
         if mode == "current":
             target_pid = data.get("pageId") or sess.activePageId
             pages = [p for p in pages if p.id == target_pid]
 
-        src_pdf: str | None = None
-        page_bundle: list[tuple[int | None, list[Any]]] = []
-        for p in pages:
-            els = db.get_elements(p.id)
-            if mode == "teacher_only":
-                els = [e for e in els if e.author in ("agent", "system")]
-            if p.documentId and src_pdf is None:
-                doc = db.get_document(p.documentId)
-                if doc:
-                    src_pdf = doc["storedPath"]
-            page_bundle.append((p.documentPage, els))
+        board_pages = [(p.id, db.get_elements(p.id)) for p in pages]
+        lecture_id: str | None = None
+        if include_lecture:
+            try:
+                lec_page = pages[0].id if pages else sess.activePageId
+                lec = db.get_active_lecture(sess.id, lec_page)
+                if lec:
+                    lecture_id = lec.id
+            except Exception:  # noqa: BLE001 - session may not have an active lecture
+                lecture_id = None
 
-        out_path = export_page_annotations_to_pdf(src_pdf, page_bundle)
+        try:
+            out_path = await export_via_local_frontend_pdf(
+                str(request.base_url),
+                session_id=sess.id,
+                board_pages=board_pages,
+                teacher_only=(mode == "teacher_only"),
+                lecture_id=lecture_id,
+                lecture_first=False,
+                output_name=f"board_export_{new_id('pdf')}.pdf",
+            )
+        except Exception as exc:  # noqa: BLE001 - surface real Playwright/Chromium error instead of broken fallback
+            raise HTTPException(503, f"Không xuất được PDF qua trình duyệt nội bộ: {exc}") from exc
         return {"ok": True, "path": str(out_path), "url": f"/files/exports/{out_path.name}", "filename": out_path.name}
 
     @router.get("/api/export/json")

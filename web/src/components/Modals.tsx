@@ -16,7 +16,7 @@ export const FormulaModal: React.FC<FormulaModalProps> = ({ open, dark, initialV
 
   const previewHtml = useMemo(() => {
     try {
-      return katex.renderToString(latex, { displayMode: true, throwOnError: false });
+      return katex.renderToString(latex, { displayMode: true, strict: false, throwOnError: false });
     } catch {
       return latex;
     }
@@ -54,7 +54,8 @@ export const FormulaModal: React.FC<FormulaModalProps> = ({ open, dark, initialV
 };
 
 interface NewSessionOptions {
-  autoTeach: boolean;
+  prompt: string;
+  customTitle: boolean;
   level: string;
   goal: string;
   attachmentFile?: File | null;
@@ -63,149 +64,135 @@ interface NewSessionOptions {
 
 interface NewSessionModalProps {
   open: boolean;
-  dark: boolean;
-  onCreate: (title: string, subject: string, options?: NewSessionOptions) => void;
+  onCreate: (title: string, subject: string, options: NewSessionOptions) => Promise<void>;
   onClose: () => void;
 }
 
-export const NewSessionModal: React.FC<NewSessionModalProps> = ({ open, dark, onCreate, onClose }) => {
+export const NewSessionModal: React.FC<NewSessionModalProps> = ({ open, onCreate, onClose }) => {
+  const [prompt, setPrompt] = useState("");
   const [title, setTitle] = useState("");
-  const [subject, setSubject] = useState("Toán học");
-  const [level, setLevel] = useState("Tiêu chuẩn (trực giác + ví dụ + bài tập)");
+  const [subject, setSubject] = useState("");
+  const [level, setLevel] = useState("Tự điều chỉnh");
   const [goal, setGoal] = useState("");
-  const [autoTeach, setAutoTeach] = useState(true);
+  const [creating, setCreating] = useState(false);
+  const [error, setError] = useState("");
   const [attachmentFile, setAttachmentFile] = useState<File | null>(null);
   const attachmentInput = useRef<HTMLInputElement>(null);
   const [pageRange, setPageRange] = useState("");
   if (!open) return null;
   const isPdf = Boolean(attachmentFile?.name.toLowerCase().endsWith(".pdf"));
-  const submit = () => {
-    const cleanTitle = title.trim() || (attachmentFile ? attachmentFile.name.replace(/\.[^.]+$/, "") : "Buổi học mới");
-    onCreate(cleanTitle, subject, {
-      autoTeach,
-      level,
-      goal: goal.trim(),
-      attachmentFile,
-      pageRange: isPdf ? pageRange.trim() : undefined,
-    });
-    setTitle("");
-    setGoal("");
-    setAttachmentFile(null);
-    setPageRange("");
-    onClose();
+  const submit = async (startLearning: boolean) => {
+    if (creating) return;
+    const request = prompt.trim();
+    const topic = request
+      .replace(/^(?:(?:mình|em|tôi)\s+muốn\s+học|(?:hãy\s+)?(?:dạy|giảng|giải thích)(?:\s+(?:cho\s+)?(?:mình|tôi|em))?|cho\s+(?:mình|tôi|em)\s+(?:biết\s+)?về)(?:\s+về)?\s*/iu, "")
+      .replace(/\s+từ đầu(?:[\s,.!?].*)?$/iu, "")
+      .replace(/\s+(?:tường tận|chi tiết|kỹ|kĩ|đầy đủ)(?:\s+nhất)?[.!?]*$/iu, "")
+      .replace(/[.!?]+$/u, "")
+      .replace(/\s+/g, " ");
+    const shortened = topic.length > 64 ? topic.slice(0, 61).replace(/\s+\S*$/, "") + "…" : topic;
+    const suggestedTitle = shortened ? shortened[0].toLocaleUpperCase("vi") + shortened.slice(1) : "";
+    setCreating(true);
+    setError("");
+    try {
+      await onCreate(title.trim() || suggestedTitle || attachmentFile?.name.replace(/\.[^.]+$/, "") || "Bảng mới", subject.trim(), {
+        prompt: startLearning ? request : "",
+        customTitle: Boolean(title.trim()),
+        level: level === "Tự điều chỉnh" ? "" : level,
+        goal: goal.trim(),
+        attachmentFile,
+        pageRange: isPdf ? pageRange.trim() : undefined,
+      });
+      setPrompt("");
+      setTitle("");
+      setSubject("");
+      setGoal("");
+      setAttachmentFile(null);
+      setPageRange("");
+      onClose();
+    } catch {
+      setError("Chưa mở được bảng. Bạn có thể thử lại.");
+    } finally {
+      setCreating(false);
+    }
   };
   return (
     <Modal
       open={open}
-      onClose={onClose}
-      title="Tạo bài học mới"
+      onClose={() => { if (!creating) onClose(); }}
+      title="Tạo bảng mới"
       footer={
         <>
-          <Button onClick={onClose} size="sm">Hủy</Button>
-          <Button variant="primary" size="sm" onClick={submit}>
-            {autoTeach ? "Tạo & Nhờ AI soạn bài" : "Tạo bảng trống"}
+          {prompt.trim() && <Button size="sm" disabled={creating} onClick={() => void submit(false)}>Chỉ tạo bảng</Button>}
+          <Button variant="primary" size="sm" disabled={creating} onClick={() => void submit(Boolean(prompt.trim()))}>
+            {creating ? "Đang mở bảng…" : prompt.trim() ? "Bắt đầu học" : attachmentFile ? "Mở tài liệu trên bảng" : "Tạo bảng trống"}
           </Button>
         </>
       }
     >
-      <div className="space-y-3 text-xs">
+      <div className="space-y-3">
         <div>
-          <label htmlFor="lesson-title" className="studio-form-label">Chủ đề muốn học</label>
-          <Input
-            id="lesson-title"
+          <label htmlFor="lesson-prompt" className="studio-form-label">Hôm nay bạn muốn tìm hiểu điều gì?</label>
+          <Textarea
+            id="lesson-prompt"
             data-autofocus
-            value={title}
-            onChange={(e) => setTitle(e.target.value)}
-            onKeyDown={(e) => { if (e.key === "Enter") submit(); }}
-            placeholder="Ví dụ: Đạo hàm cơ bản"
-          />
-        </div>
-        <div className="studio-form-grid">
-          <div>
-            <span className="studio-form-label">Môn học</span>
-            <Select label="Môn học" value={subject} onValueChange={setSubject}
-              options={[
-                "Toán học", "Vật lý", "Xác suất Thống kê", "Thuật toán & CTDL",
-                "Lập trình & KHMT", "Trí tuệ nhân tạo", "Tiếng Anh & Ngoại ngữ", "Hóa học", "Sinh học",
-              ].map((value) => ({ value, label: value }))}
-            />
-          </div>
-          <div>
-            <span className="studio-form-label">Mức độ</span>
-            <Select
-              label="Mức độ" value={level} onValueChange={setLevel}
-              options={[
-                { value: "Cơ bản (từ đầu, thật dễ hiểu)", label: "Cơ bản" },
-                { value: "Tiêu chuẩn (trực giác + ví dụ + bài tập)", label: "Tiêu chuẩn" },
-                { value: "Chuyên sâu (chứng minh chặt chẽ & nâng cao)", label: "Chuyên sâu" },
-              ]}
-            />
-          </div>
-        </div>
-        <div>
-          <label htmlFor="lesson-goal" className="studio-form-label">Yêu cầu thêm (tùy chọn)</label>
-          <Input
-            id="lesson-goal"
-            value={goal}
-            onChange={(e) => setGoal(e.target.value)}
-            placeholder="Ví dụ: Thêm mô phỏng và 2 bài tập"
+            rows={3}
+            value={prompt}
+            onChange={(e) => setPrompt(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing && prompt.trim()) {
+                e.preventDefault();
+                void submit(true);
+              }
+            }}
+            placeholder="Ví dụ: Dạy mình về đạo hàm từ đầu."
           />
         </div>
         <div>
-          <span className="studio-form-label">Tài liệu đính kèm (tùy chọn)</span>
-          <input
-            ref={attachmentInput}
-            type="file"
-            hidden
-            accept=".pdf,.png,.jpg,.jpeg,.webp"
-            onChange={(e) => setAttachmentFile(e.target.files?.[0] ?? null)}
-          />
+          <input ref={attachmentInput} type="file" hidden accept=".pdf,.png,.jpg,.jpeg,.webp"
+            onChange={(e) => setAttachmentFile(e.target.files?.[0] ?? null)} />
           <Button size="sm" onClick={() => attachmentInput.current?.click()}>
             <Paperclip size={15} /> {attachmentFile ? "Đổi tệp" : "Chọn ảnh hoặc PDF"}
           </Button>
           {attachmentFile && (
-            <div className="mt-1.5 flex items-center justify-between gap-2 text-[11px] opacity-85">
+            <div className="mt-1.5 flex items-center justify-between gap-2 text-sm">
               <span className="truncate">{attachmentFile.name}</span>
-              <Button
-                size="sm" variant="ghost"
-                onClick={() => {
-                  if (attachmentInput.current) attachmentInput.current.value = "";
-                  setAttachmentFile(null);
-                  setPageRange("");
-                }}
-              >
-                Bỏ chọn
-              </Button>
+              <Button size="sm" variant="ghost" onClick={() => {
+                if (attachmentInput.current) attachmentInput.current.value = "";
+                setAttachmentFile(null);
+                setPageRange("");
+              }}>Bỏ chọn</Button>
             </div>
-          )}
-          {isPdf && (
-            <Input
-              value={pageRange}
-              onChange={(e) => setPageRange(e.target.value)}
-              placeholder="Khoảng trang hiển thị trên bảng (vd: 1-5, mặc định tối đa 20 trang)"
-              className="mt-1.5"
-              size="sm"
-            />
           )}
         </div>
-        <label className={`flex items-start gap-2 p-2.5 rounded-lg border cursor-pointer ${
-          autoTeach
-            ? "border-[var(--studio-accent)]/60 bg-[var(--studio-accent-soft)]"
-            : "border-[var(--studio-line)]"
-        }`}>
-          <input
-            type="checkbox"
-            checked={autoTeach}
-            onChange={(e) => setAutoTeach(e.target.checked)}
-            className="mt-0.5 accent-[var(--studio-accent)]"
-          />
+        <details className="space-y-3">
+          <summary className="cursor-pointer py-1 text-sm">Tùy chọn bảng</summary>
           <div>
-            <div className="font-semibold">Tự động nhờ AI soạn bài & vẽ bảng ngay</div>
-            <div className="opacity-75 text-[11px]">
-              AI sẽ tự tạo Bài giảng theo từng bước, vẽ trực quan lên bảng và đưa sẵn bài tập vào tab Luyện tập.
+            <label htmlFor="lesson-title" className="studio-form-label">Tên bảng</label>
+            <Input id="lesson-title" value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Tự đặt theo câu hỏi" />
+          </div>
+          <div className="studio-form-grid">
+            <div>
+              <label htmlFor="lesson-subject" className="studio-form-label">Môn học</label>
+              <Input id="lesson-subject" value={subject} onChange={(event) => setSubject(event.target.value)}
+                placeholder="Để AI xác định theo nội dung" />
+            </div>
+            <div>
+              <span className="studio-form-label">Mức độ</span>
+              <Select label="Mức độ" value={level} onValueChange={setLevel}
+                options={["Tự điều chỉnh", "Cơ bản", "Chuyên sâu"].map((value) => ({ value, label: value }))} />
             </div>
           </div>
-        </label>
+          <div>
+            <label htmlFor="lesson-goal" className="studio-form-label">Yêu cầu thêm</label>
+            <Input id="lesson-goal" value={goal} onChange={(e) => setGoal(e.target.value)} placeholder="Ví dụ: Mình đang học lớp 9" />
+          </div>
+          {isPdf && (
+            <Input value={pageRange} onChange={(e) => setPageRange(e.target.value)}
+              aria-label="Khoảng trang PDF" placeholder="Khoảng trang PDF, ví dụ 1-5" />
+          )}
+        </details>
+        {error && <p role="alert" className="text-sm text-red-700 dark:text-red-300">{error}</p>}
       </div>
     </Modal>
   );

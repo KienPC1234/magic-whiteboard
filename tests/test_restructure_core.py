@@ -81,7 +81,7 @@ def test_learning_loop_endpoints_and_memory_sync(tmp_path: Path, monkeypatch: py
     assert "Thành thạo Giải tích 1" in (test_mem / "learner-profile.md").read_text(encoding="utf-8")
 
     # 2. Create session & exercise with SymPy expectedSolution
-    sess_id = client.get("/api/health").json()["activeSessionId"]
+    sess_id = client.post("/api/sessions", json={"title": "Giải tích 1"}).json()["session"]["id"]
     r_ex = client.post(
         "/api/learning/exercises",
         json={

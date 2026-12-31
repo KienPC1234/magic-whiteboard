@@ -1,5 +1,5 @@
-import React, { useState } from "react";
-import { Award, CheckCircle2, HelpCircle, Lightbulb, Send, Sparkles, XCircle } from "lucide-react";
+import React, { useRef, useState } from "react";
+import { CheckCircle2, Lightbulb, Send, XCircle } from "lucide-react";
 import { RichText } from "./RichText";
 
 export interface ExerciseItem {
@@ -12,222 +12,110 @@ export interface ExerciseItem {
   hints: string[];
   expectedSolution: string;
   studentAnswer: string;
+  studentMethod?: string;
   verdict: string;
   feedback: string;
   verifiedByPython: boolean;
   createdAt: string;
 }
 
-const BLOOM_LABELS: Record<string, string> = {
-  remember: "Nhận biết",
-  understand: "Thông hiểu",
-  apply: "Vận dụng",
-  analyze: "Phân tích",
-  create: "Mở rộng",
-};
-
 interface PracticePanelProps {
   exercises: ExerciseItem[];
-  dark: boolean;
-  onSubmitAnswer: (exerciseId: string, answer: string) => Promise<void>;
+  onSubmitAnswer: (exerciseId: string, answer: string, method: string) => Promise<void>;
   onRequestExercises: (difficulty: string) => void;
-  onAskHelp: (ex: ExerciseItem) => void;
+  onAskHelp: (exercise: ExerciseItem, action: "hint" | "solution" | "similar") => void;
   onOpenWrapup?: () => void;
 }
 
 export const PracticePanel: React.FC<PracticePanelProps> = ({
-  exercises,
-  dark,
-  onSubmitAnswer,
-  onRequestExercises,
-  onAskHelp,
-  onOpenWrapup,
+  exercises, onSubmitAnswer, onRequestExercises, onAskHelp, onOpenWrapup,
 }) => {
   const [drafts, setDrafts] = useState<Record<string, string>>({});
+  const [methods, setMethods] = useState<Record<string, string>>({});
+  const [errors, setErrors] = useState<Record<string, string>>({});
   const [submittingId, setSubmittingId] = useState<string | null>(null);
+  const pending = useRef(false);
   const [revealedHints, setRevealedHints] = useState<Record<string, number>>({});
 
-  const handleSubmit = async (ex: ExerciseItem) => {
-    const ans = (drafts[ex.id] ?? ex.studentAnswer ?? "").trim();
-    if (!ans) return;
-    setSubmittingId(ex.id);
+  const handleSubmit = async (exercise: ExerciseItem) => {
+    const answer = (drafts[exercise.id] ?? exercise.studentAnswer).trim();
+    if (!answer || pending.current) return;
+    pending.current = true;
+    setSubmittingId(exercise.id);
+    setErrors((previous) => ({ ...previous, [exercise.id]: "" }));
     try {
-      await onSubmitAnswer(ex.id, ans);
+      await onSubmitAnswer(exercise.id, answer, (methods[exercise.id] ?? exercise.studentMethod ?? "").trim());
+    } catch {
+      setErrors((previous) => ({ ...previous, [exercise.id]: "Chưa gửi được đáp án. Bạn có thể thử lại." }));
     } finally {
+      pending.current = false;
       setSubmittingId(null);
     }
   };
 
   return (
-    <div className="min-h-0 flex-1 overflow-y-auto p-3 space-y-3 text-xs">
-      <div className="flex items-center justify-between gap-2">
-        <div>
-          <h3 className="font-semibold text-sm">Luyện tập chủ động</h3>
-          <p className="opacity-70 text-[11px]">Làm bài và kiểm tra đáp án</p>
-        </div>
-        <button
-          type="button"
-          onClick={() => onRequestExercises("phân tầng từ cơ bản đến vận dụng")}
-          className="studio-button studio-primary shrink-0"
-        >
-          <Sparkles size={12} /> Tạo bài tập
-        </button>
-      </div>
-
+    <div className="min-h-0 flex-1 space-y-4 overflow-y-auto p-3 text-sm">
       {exercises.length === 0 ? (
-        <div
-          className={`p-5 rounded-lg border border-dashed text-center space-y-2.5 ${
-            dark ? "border-slate-700 bg-slate-800/40" : "border-slate-300 bg-slate-50"
-          }`}
-        >
-          <p className="opacity-75">Chưa có bài tập nào cho buổi học này.</p>
-          <div className="flex flex-wrap justify-center gap-1.5">
-            <button
-              type="button"
-              onClick={() => onRequestExercises("2 bài cơ bản (Nhận biết & Thông hiểu)")}
-              className="studio-button studio-button-sm"
-            >
-              + 2 bài cơ bản
-            </button>
-            <button
-              type="button"
-              onClick={() => onRequestExercises("2 bài vận dụng có đáp án SymPy để tự chấm")}
-              className="studio-button studio-button-sm"
-            >
-              + 2 bài vận dụng
-            </button>
-          </div>
-        </div>
-      ) : (
-        exercises.map((ex, idx) => {
-          const val = drafts[ex.id] ?? ex.studentAnswer ?? "";
-          const hintCount = revealedHints[ex.id] || 0;
-          const isCorrect = ex.verdict === "correct";
-          const isWrong = ex.verdict === "incorrect";
-          return (
-            <div
-              key={ex.id}
-              className={`p-3 rounded-lg border space-y-2.5 ${
-                isCorrect
-                  ? dark
-                    ? "border-emerald-700/70 bg-emerald-950/20"
-                    : "border-emerald-300 bg-emerald-50/50"
-                  : isWrong
-                  ? dark
-                    ? "border-rose-700/70 bg-rose-950/20"
-                    : "border-rose-300 bg-rose-50/50"
-                  : dark
-                  ? "border-slate-700 bg-slate-800/50"
-                  : "border-slate-200 bg-white"
-              }`}
-            >
-              <div className="flex items-center justify-between gap-2">
-                <span className="font-semibold">
-                  Bài {idx + 1}
-                  {ex.topic ? `: ${ex.topic}` : ""}
-                </span>
-                <span className="px-1.5 py-0.5 rounded bg-blue-500/15 text-blue-600 dark:text-blue-400 text-[10px] font-medium">
-                  {BLOOM_LABELS[ex.bloomLevel] || ex.bloomLevel}
-                </span>
-              </div>
-
-              <div className="text-[12.5px] leading-relaxed">
-                <RichText text={ex.promptMd} />
-              </div>
-
-              {ex.hints.length > 0 && (
-                <div className="space-y-1">
-                  {ex.hints.slice(0, hintCount).map((h, hi) => (
-                    <div
-                      key={hi}
-                      className={`px-2 py-1.5 rounded text-[11px] border ${
-                        dark ? "bg-amber-950/30 border-amber-800/60 text-amber-200" : "bg-amber-50 border-amber-200 text-amber-900"
-                      }`}
-                    >
-                      <strong>Gợi ý {hi + 1}:</strong> <RichText text={h} />
-                    </div>
-                  ))}
-                  {hintCount < ex.hints.length && (
-                    <button
-                      type="button"
-                      onClick={() => setRevealedHints((prev) => ({ ...prev, [ex.id]: hintCount + 1 }))}
-                      className="text-[11px] text-amber-600 dark:text-amber-400 hover:underline inline-flex items-center gap-1"
-                    >
-                      <Lightbulb size={12} /> Xem gợi ý ({hintCount}/{ex.hints.length})
-                    </button>
-                  )}
-                </div>
-              )}
-
-              <div className="flex gap-1.5">
-                <input
-                  type="text"
-                  value={val}
-                  onChange={(e) => setDrafts((prev) => ({ ...prev, [ex.id]: e.target.value }))}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter") void handleSubmit(ex);
-                  }}
-                  aria-label="Đáp án"
-                  placeholder="Nhập đáp án (vd: 2*x + 3 hoặc 8/3)..."
-                  className="studio-field flex-1"
-                />
-                <button
-                  type="button"
-                  disabled={submittingId === ex.id || !val.trim()}
-                  onClick={() => void handleSubmit(ex)}
-                  className="studio-button studio-primary"
-                >
-                  <Send size={12} /> {submittingId === ex.id ? "Đang chấm..." : "Nộp"}
-                </button>
-              </div>
-
-              {ex.feedback && (
-                <div
-                  className={`p-2 rounded text-[11px] flex items-start gap-1.5 ${
-                    isCorrect
-                      ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
-                      : isWrong
-                      ? "bg-rose-500/15 text-rose-700 dark:text-rose-300"
-                      : "bg-slate-500/10"
-                  }`}
-                >
-                  {isCorrect ? (
-                    <CheckCircle2 size={14} className="shrink-0 mt-0.5" />
-                  ) : isWrong ? (
-                    <XCircle size={14} className="shrink-0 mt-0.5" />
-                  ) : null}
-                  <div className="flex-1">
-                    <div>{ex.feedback}</div>
-                    {ex.verifiedByPython && (
-                      <div className="text-[10px] opacity-75 mt-0.5">Kiểm chứng bởi Python Sandbox</div>
-                    )}
-                  </div>
-                </div>
-              )}
-
-              <div className="flex justify-end">
-                <button
-                  type="button"
-                  onClick={() => onAskHelp(ex)}
-                  className="text-[11px] opacity-75 hover:opacity-100 hover:text-blue-600 inline-flex items-center gap-1"
-                >
-                  <HelpCircle size={12} /> Hỏi AI chữa bài này
-                </button>
-              </div>
-            </div>
-          );
-        })
-      )}
-      {onOpenWrapup && exercises.length > 0 && (
-        <div className={`pt-2 border-t ${dark ? "border-slate-700/70" : "border-slate-200"}`}>
-          <button
-            type="button"
-            onClick={onOpenWrapup}
-            className="w-full py-2 px-3 rounded-lg bg-emerald-600 text-white text-xs font-medium hover:bg-emerald-700 inline-flex items-center justify-center gap-1.5"
-          >
-            <Award size={14} /> Tổng kết buổi học & Lên lịch ôn tập
+        <div className="space-y-3 py-4">
+          <p className="text-[var(--studio-muted)]">Bảng này chưa có bài tập.</p>
+          <button type="button" className="studio-button studio-primary" onClick={() => onRequestExercises("một bài phù hợp")}>
+            Cho mình thử một bài
           </button>
         </div>
+      ) : exercises.map((exercise, index) => {
+        const value = drafts[exercise.id] ?? exercise.studentAnswer;
+        const hintCount = revealedHints[exercise.id] || 0;
+        const isCorrect = exercise.verdict === "correct";
+        const isWrong = exercise.verdict === "incorrect";
+        return (
+          <section key={exercise.id} className="space-y-3 border-b border-[var(--studio-line)] pb-4">
+            {exercises.length > 1 && <h3 className="font-semibold">Bài {index + 1} {exercise.topic && "· " + exercise.topic}</h3>}
+            <RichText text={exercise.promptMd} />
+            <form className="space-y-2" onSubmit={(event) => { event.preventDefault(); void handleSubmit(exercise); }}>
+              <div className="flex gap-2">
+                <input type="text" value={value} aria-label="Đáp án" placeholder="Nhập đáp án"
+                  className="studio-field min-w-0 flex-1"
+                  onChange={(event) => setDrafts((previous) => ({ ...previous, [exercise.id]: event.target.value }))} />
+                <button type="submit" disabled={submittingId !== null || !value.trim()} className="studio-button studio-primary">
+                  <Send size={14} /> {submittingId === exercise.id ? "Đang chấm…" : "Nộp"}
+                </button>
+              </div>
+              <details>
+                <summary className="cursor-pointer text-[var(--studio-muted)]">Thêm cách làm ngắn gọn</summary>
+                <textarea aria-label="Cách làm ngắn gọn" className="studio-field mt-2 w-full" rows={2} maxLength={600}
+                  value={methods[exercise.id] ?? exercise.studentMethod ?? ""}
+                  onChange={(event) => setMethods((previous) => ({ ...previous, [exercise.id]: event.target.value }))} />
+              </details>
+            </form>
+            {errors[exercise.id] && <p role="alert" className="text-red-700 dark:text-red-300">{errors[exercise.id]}</p>}
+            {exercise.feedback && (
+              <div role="status" className="flex items-start gap-2 rounded-md bg-[var(--studio-soft)] p-2">
+                {isCorrect && <CheckCircle2 size={17} className="shrink-0 text-emerald-700 dark:text-emerald-300" />}
+                {isWrong && <XCircle size={17} className="shrink-0 text-red-700 dark:text-red-300" />}
+                <p>{exercise.feedback}</p>
+              </div>
+            )}
+            {exercise.hints.slice(0, hintCount).map((hint, hintIndex) => (
+              <div key={hintIndex} className="rounded-md bg-[var(--studio-soft)] px-3 py-2">
+                <RichText text={hint} compact />
+              </div>
+            ))}
+            <div className="flex flex-wrap gap-1.5">
+              <button type="button" className="studio-button" onClick={() => {
+                if (hintCount < exercise.hints.length) {
+                  setRevealedHints((previous) => ({ ...previous, [exercise.id]: hintCount + 1 }));
+                } else {
+                  onAskHelp(exercise, "hint");
+                }
+              }}><Lightbulb size={14} /> {hintCount === 0 ? "Gợi ý" : "Gợi ý tiếp"}</button>
+              <button type="button" className="studio-button" onClick={() => onAskHelp(exercise, "solution")}>Xem lời giải</button>
+              <button type="button" className="studio-button" onClick={() => onAskHelp(exercise, "similar")}>Bài tương tự</button>
+            </div>
+          </section>
+        );
+      })}
+      {onOpenWrapup && exercises.length > 0 && (
+        <button type="button" onClick={onOpenWrapup} className="studio-button">Tổng kết buổi học</button>
       )}
     </div>
   );

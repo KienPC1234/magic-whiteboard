@@ -166,14 +166,14 @@ class TestTeachingController:
         assert "Hiểu đạo hàm của hàm hợp" in directive
         assert "Xác định hàm trong và hàm ngoài" in directive
         assert "Nếu u = x^2 thì u' bằng gì?" in directive
-        assert "2/4 (Công thức/định lý liên quan)" in directive
-        assert "GIỮ LẠI đáp án cuối" in directive
-        assert "Số lượt thử: 1 (lượt gần nhất: đúng)" in directive
+        assert "2/4 (relevant formula or theorem)" in directive
+        assert "Withhold the final answer" in directive
+        assert "Attempts: 1 (latest: correct)" in directive
         assert "đạo hàm cơ bản" in directive
         assert "eq_1, arrow_2" in directive
 
     def test_build_pedagogy_directive_allows_answer_at_level_4(self) -> None:
         ctx = TeachingContext(mode=TeachingMode.HINT, hint_level=4)
         directive = self.controller.build_pedagogy_directive(ctx)
-        assert "4/4 (Giải thích chi tiết)" in directive
-        assert "ĐƯỢC PHÉP trình bày lời giải đầy đủ" in directive
+        assert "4/4 (detailed explanation)" in directive
+        assert "The full solution is allowed" in directive

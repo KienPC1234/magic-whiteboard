@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import {
   Award, ChevronDown, Download, Ellipsis, Eye, EyeOff, FileUp, FolderOpen,
-  GraduationCap, Moon, PanelRightClose, PanelRightOpen, PlayCircle, Plus, Redo2, Settings2, Sun, Undo2,
+  GraduationCap, House, Moon, PanelRightClose, PanelRightOpen, Pencil, PlayCircle, Plus, Redo2, Settings2, Sun, Trash2, Undo2,
 } from "lucide-react";
 import type { BackgroundType, PageInfo, SessionInfo } from "../types";
 import { Select } from "./ui";
@@ -20,9 +20,12 @@ interface TopBarProps {
   onOpenDashboard?: () => void;
   onOpenWrapup?: () => void;
   onOpenSessions?: () => void;
+  onOpenHome?: () => void;
   onNewSession: () => void;
   onSelectPage: (id: string) => void;
   onAddPage: () => void;
+  onRenamePage: (page: PageInfo) => void;
+  onDeletePage: (page: PageInfo) => void;
   onChangeBg: (bg: BackgroundType) => void;
   onUndoStudent: () => void;
   onRedoStudent: () => void;
@@ -38,7 +41,8 @@ interface TopBarProps {
 
 export function TopBar({
   session, pages, activePageId, wsConnected, agentStatus, agentBridgeSeenAt, pendingCount, dueReviewCount = 0,
-  followTeacher, rightOpen, onOpenDashboard, onOpenWrapup, onOpenSessions, onNewSession, onSelectPage, onAddPage, onChangeBg,
+  followTeacher, rightOpen, onOpenDashboard, onOpenWrapup, onOpenSessions, onOpenHome, onNewSession, onSelectPage, onAddPage,
+  onRenamePage, onDeletePage, onChangeBg,
   onUndoStudent, onRedoStudent, onUndoAgent, onToggleTheme, onToggleFollowTeacher,
   onOpenImport, onOpenExport, onToggleReplay, onToggleRight, onOpenLLMSettings,
 }: TopBarProps) {
@@ -74,8 +78,9 @@ export function TopBar({
     : pendingCount > 0 ? `${pendingCount} câu hỏi đang chờ` : agentBridgeSeenAt ? "AI đã kết nối" : "Đã kết nối";
 
   const actions = [
-    { label: "Tổng quan học tập", icon: GraduationCap, run: onOpenDashboard, compact: true },
-    { label: "Tạo bài học", icon: Plus, run: onNewSession },
+    { label: "Về bảng trắng", icon: House, run: onOpenHome },
+    { label: dueReviewCount > 0 ? `Tổng quan học tập (${dueReviewCount} mục cần ôn)` : "Tổng quan học tập",
+      icon: GraduationCap, run: onOpenDashboard },
     { label: "Hoàn tác nét vẽ", icon: Undo2, run: onUndoStudent, compact: true },
     { label: "Làm lại nét vẽ", icon: Redo2, run: onRedoStudent, compact: true },
     { label: "Tổng kết buổi học", icon: Award, run: onOpenWrapup },
@@ -96,23 +101,10 @@ export function TopBar({
           <span>{session?.title || "Chọn bài học"}</span>
           <ChevronDown size={13} />
         </button>
-        {onOpenDashboard && (
-          <button
-            type="button"
-            onClick={onOpenDashboard}
-            className="studio-button studio-overview relative"
-            aria-label="Tổng quan học tập"
-            title="Tổng quan học tập, tiến độ và lịch ôn tập"
-          >
-            <GraduationCap size={16} />
-            <span>Tổng quan</span>
-            {dueReviewCount > 0 && (
-              <span className="ml-1 px-1.5 py-0.2 rounded-full bg-amber-500 text-white text-[10px] font-semibold">
-                {dueReviewCount}
-              </span>
-            )}
-          </button>
-        )}
+        <button type="button" className="studio-icon studio-new-board"
+          onClick={onNewSession} aria-label="Tạo bảng mới" title="Tạo bảng mới">
+          <Plus size={18} />
+        </button>
         <div ref={pagesRef} className="studio-pages">
           <button type="button" onClick={() => setMenu(menu === "pages" ? null : "pages")}
             className="studio-button studio-page-button" aria-expanded={menu === "pages"}
@@ -137,6 +129,18 @@ export function TopBar({
               <button type="button" className="studio-menu-row" onClick={() => { onAddPage(); setMenu(null); pagesRef.current?.querySelector("button")?.focus(); }}>
                 <Plus size={16} /> Thêm trang mới
               </button>
+              {activePage && (
+                <>
+                  <button type="button" className="studio-menu-row" onClick={() => { setMenu(null); onRenamePage(activePage); }}>
+                    <Pencil size={16} /> Đổi tên trang này
+                  </button>
+                  <button type="button" className="studio-menu-row" disabled={pages.length < 2}
+                    title={pages.length < 2 ? "Bài học cần giữ ít nhất một trang" : undefined}
+                    onClick={() => { setMenu(null); onDeletePage(activePage); }}>
+                    <Trash2 size={16} /> Xóa trang này
+                  </button>
+                </>
+              )}
             </div>
           )}
         </div>

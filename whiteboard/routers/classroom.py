@@ -8,7 +8,12 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
 from ..context import AppContext
-from ..llm_config import load_llm_config, mask_llm_config, save_llm_config
+from ..llm_config import (
+    RESPONSE_LANGUAGES,
+    load_llm_config,
+    mask_llm_config,
+    save_llm_config,
+)
 from ..models import BBox
 
 
@@ -30,7 +35,7 @@ class PromptRespondRequest(BaseModel):
 _PROMPT_ACTION_STATUS: dict[str, str] = {
     "answer": "answered",
     "board_submit": "answered",
-    "hint": "answered",
+    "hint": "waiting",
     "skip": "skipped",
     "cancel": "cancelled",
 }
@@ -54,6 +59,8 @@ def build_classroom_router(ctx: AppContext) -> APIRouter:
 
     @router.post("/api/classroom/llm-config")
     async def update_llm_config(payload: dict[str, Any]) -> dict[str, Any]:
+        if "responseLanguage" in payload and payload["responseLanguage"] not in RESPONSE_LANGUAGES:
+            raise HTTPException(422, "Ngôn ngữ trả lời không hợp lệ.")
         async with agent_mgr.lifecycle_lock:
             prev_provider = load_llm_config().get("provider")
             saved = save_llm_config(payload)
@@ -65,7 +72,9 @@ def build_classroom_router(ctx: AppContext) -> APIRouter:
     @router.get("/api/classroom/status")
     async def classroom_status(session_id: str | None = None) -> dict[str, Any]:
         async with agent_mgr.lifecycle_lock:
-            sess = get_session(session_id)
+            sess = get_session(session_id) if session_id else db.latest_session()
+            if not sess:
+                return {"ok": True, "sessionId": None, "agent": None}
             agent = agent_mgr.get(sess.id)
             return {"ok": True, "sessionId": sess.id, "agent": agent.snapshot()}
 
@@ -73,7 +82,10 @@ def build_classroom_router(ctx: AppContext) -> APIRouter:
     async def classroom_start(payload: dict[str, Any] | None = None) -> dict[str, Any]:
         async with agent_mgr.lifecycle_lock:
             data = payload or {}
-            sess = get_session(data.get("sessionId"))
+            session_id = data.get("sessionId")
+            sess = get_session(session_id) if session_id else db.latest_session()
+            if not sess:
+                return {"ok": True, "agent": None}
             agent = agent_mgr.get(sess.id)
             ok = await agent.ensure_started(resume=bool(data.get("resume", True)))
             return {"ok": ok, "agent": agent.snapshot()}
@@ -82,7 +94,10 @@ def build_classroom_router(ctx: AppContext) -> APIRouter:
     async def classroom_stop(payload: dict[str, Any] | None = None) -> dict[str, Any]:
         async with agent_mgr.lifecycle_lock:
             data = payload or {}
-            sess = get_session(data.get("sessionId"))
+            session_id = data.get("sessionId")
+            sess = get_session(session_id) if session_id else db.latest_session()
+            if not sess:
+                return {"ok": True, "agent": None}
             agent = agent_mgr.get(sess.id)
             await agent.stop()
             return {"ok": True, "agent": agent.snapshot()}
@@ -93,7 +108,10 @@ def build_classroom_router(ctx: AppContext) -> APIRouter:
             data = payload or {}
             sess = get_session(data.get("sessionId"))
             agent = agent_mgr.get(sess.id)
-            return await agent.cancel_active()
+            request_id = data.get("requestId")
+            if request_id is not None and (not isinstance(request_id, str) or not request_id.strip()):
+                raise HTTPException(422, "ID câu hỏi không hợp lệ.")
+            return await agent.cancel_active(request_id)
 
     @router.get("/api/classroom/messages")
     async def classroom_messages(session_id: str | None = None, limit: int = 120) -> dict[str, Any]:
@@ -114,7 +132,7 @@ def build_classroom_router(ctx: AppContext) -> APIRouter:
                 await agent_mgr.remove(sess.id)
                 db.clear_classroom_agent(sess.id)
             agent = agent_mgr.get(sess.id).snapshot()
-            if agent["activeRequestId"] or agent["queueLength"]:
+            if agent["activeRequestId"] or agent["queueLength"] or db.get_active_pending_prompt(sess.id):
                 raise HTTPException(409, "Hãy dừng phản hồi trước khi xóa lịch sử chat.")
             deleted = db.clear_chat_messages(sess.id)
             await hub.broadcast({"type": "chat_cleared", "sessionId": sess.id, "deleted": deleted, "agent": agent})
@@ -132,6 +150,15 @@ def build_classroom_router(ctx: AppContext) -> APIRouter:
                 raise HTTPException(404, "Trang không thuộc bài học này.")
 
             context = {**payload.context, "pageId": pid}
+            context["originalBoardTitle"] = sess.title if context.get("lessonWorkspace") and context.get("automaticTitle") is True else None
+            context["folderPath"] = db.get_folder_path(sess.folderId) if context.get("lessonWorkspace") else []
+            context.pop("lessonFolders", None)
+            context.pop("originalFolderId", None)
+            if context.get("lessonWorkspace") and context.get("organizeLesson") is True:
+                context["originalFolderId"] = sess.folderId
+                context["lessonFolders"] = db.lesson_folder_paths()
+            else:
+                context.pop("organizeLesson", None)
             context.pop("selectedContent", None)
             box = context.get("selectionBox")
             if box is not None:
@@ -144,28 +171,23 @@ def build_classroom_router(ctx: AppContext) -> APIRouter:
                 raise HTTPException(422, "Danh sách đối tượng đã chọn không hợp lệ.")
             context["selectedIds"] = []
             context.pop("selectedVisual", None)
+            context.pop("selectedDocument", None)
             if pid and selected:
-                selected_set = set(selected)
-                elements = [element for element in db.get_elements(pid) if element.id in selected_set and not element.hidden]
+                elements = db.get_visible_elements_by_ids(sess.id, selected[:32], pid)
                 context["selectedIds"] = [element.id for element in elements]
                 context["selectedContent"] = [
                     {"id": element.id, "type": element.type, "text": (element.content or "")[:240]}
                     for element in elements
-                    if element.type in {"text", "sticky"} and element.content
+                    if element.type in {"text", "sticky", "shape"} and element.content
                 ][:6]
                 if any(element.type in {"stroke", "image", "pdf_page", "shape", "arrow"} for element in elements):
                     context["selectedVisual"] = True
+                if any(element.type == "pdf_page" for element in elements):
+                    context["selectedDocument"] = True
                 if elements and not context.get("mathSources"):
                     context["mathSources"] = [element.mathSource for element in elements if element.mathSource]
                 if elements and "selectionBox" not in context and sess.selectionBox:
                     context["selectionBox"] = sess.selectionBox.model_dump()
-            lec = db.get_active_lecture(sess.id, pid)
-            if lec:
-                context.setdefault("lectureTitle", lec.title)
-                context.setdefault("currentStepId", lec.currentStepId)
-                if not context.get("inlineBoard") and "highlightedText" not in context and lec.lastSelection and lec.lastSelection.text:
-                    context["highlightedText"] = lec.lastSelection.text
-
             return await agent_mgr.get(sess.id).enqueue_message(
                 prompt,
                 request_id=payload.requestId,
@@ -175,11 +197,17 @@ def build_classroom_router(ctx: AppContext) -> APIRouter:
 
     @router.post("/api/classroom/status")
     async def classroom_set_status_api(payload: dict[str, Any]) -> dict[str, Any]:
-        sess = get_session(payload.get("sessionId"))
-        agent = agent_mgr.get(sess.id)
-        status = str(payload.get("status") or "PROCESSING").upper()
-        await agent.set_status(status, message=payload.get("message"), task=payload.get("task"))
-        return {"ok": True, "agent": agent.snapshot()}
+        async with agent_mgr.lifecycle_lock:
+            sess = get_session(payload.get("sessionId"))
+            agent = agent_mgr.get(sess.id)
+            snapshot = agent.snapshot()
+            if snapshot.get("provider") == "openai_compat" and (
+                snapshot.get("activeRequestId") or snapshot.get("activePrompt") or snapshot.get("queueLength")
+            ):
+                raise HTTPException(409, "Giáo viên AI đang điều phối lượt hiện tại.")
+            status = str(payload.get("status") or "PROCESSING").upper()
+            await agent.set_status(status, message=payload.get("message"), task=payload.get("task"))
+            return {"ok": True, "agent": agent.snapshot()}
 
     @router.get("/api/classroom/prompts")
     async def list_classroom_prompts(session_id: str | None = None) -> dict[str, Any]:
@@ -199,22 +227,24 @@ def build_classroom_router(ctx: AppContext) -> APIRouter:
                 400,
                 f"Invalid action '{action}'. Allowed: {', '.join(sorted(_PROMPT_ACTION_STATUS))}",
             )
-        sess = get_session(payload.sessionId)
-        agent = agent_mgr.get(sess.id)
-        respond_fn = getattr(agent, "respond_to_prompt", None)
-        if callable(respond_fn):
-            res = await respond_fn(prompt_id, action=action, response=payload.response)
-            if not (isinstance(res, dict) and res.get("ignored") and res.get("reason") == "unsupported_backend"):
-                if isinstance(res, dict) and res.get("reason") == "prompt_not_active":
+        async with agent_mgr.lifecycle_lock:
+            sess = get_session(payload.sessionId)
+            res = await agent_mgr.get(sess.id).respond_to_prompt(prompt_id, action=action, response=payload.response)
+            if not (res.get("ignored") and res.get("reason") == "unsupported_backend"):
+                if res.get("reason") == "prompt_not_active":
                     raise HTTPException(404, "Không tìm thấy câu hỏi đang chờ hoặc câu hỏi đã được xử lý.")
                 return res
-
-        resolved = db.resolve_pending_prompt(
-            prompt_id,
-            _PROMPT_ACTION_STATUS[action],
-            payload.response,
-            session_id=sess.id,
-        )
+            if action == "hint":
+                prompt = db.get_pending_prompt(prompt_id)
+                if not prompt or prompt["sessionId"] != sess.id or prompt["status"] != "waiting":
+                    raise HTTPException(404, "Không tìm thấy câu hỏi đang chờ hoặc câu hỏi đã được xử lý.")
+                return {"ok": True, "action": "hint", "hint": prompt["hint"], "prompt": prompt}
+            resolved = db.resolve_pending_prompt(
+                prompt_id,
+                _PROMPT_ACTION_STATUS[action],
+                payload.response,
+                session_id=sess.id,
+            )
         if resolved is None:
             raise HTTPException(404, "Không tìm thấy câu hỏi đang chờ hoặc câu hỏi đã được xử lý.")
         await hub.broadcast(

@@ -12,6 +12,7 @@ from fastapi.testclient import TestClient
 from whiteboard.agent.render_wait import (
     RenderWaitItem,
     RenderWaitManager,
+    broadcast_board_render_events,
     register_and_wait_for_render,
     should_wait_for_render,
     wait_for_render_batch,
@@ -87,6 +88,39 @@ def test_pre_registration_before_broadcast_prevents_race() -> None:
         assert res["sessionId"] == "sess_race"
         assert res["pageId"] == "page_race"
         assert res["clientId"] == "tab-fast"
+        assert hub.pending_waiter_count == 0
+
+    asyncio.run(run())
+
+
+def test_board_batch_waits_for_the_requesting_tab_and_event() -> None:
+    async def run() -> None:
+        hub = ConnectionHub()
+        observed_ids = []
+
+        def acknowledge(msg: dict[str, Any]) -> None:
+            item = msg["element"]
+            observed_ids.append(msg["eventId"])
+            matching = {"revision": item["revision"], "sessionId": msg["sessionId"], "pageId": msg["pageId"]}
+            hub.record_element_ack(item["id"], "rendered", eventId=msg["eventId"], clientId="other-tab", **matching)
+            hub.record_element_ack(item["id"], "rendered", eventId="older-event", clientId="requesting-tab", **matching)
+            assert hub.pending_waiter_count == 1
+            hub.record_element_ack(item["id"], "rendered", eventId=msg["eventId"], clientId="requesting-tab", **matching)
+
+        hub._connections.add(DummyWebSocket(on_send=acknowledge))  # type: ignore[arg-type]
+        result = await broadcast_board_render_events(
+            hub,
+            hub.broadcast,
+            [
+                {"type": "element_updated", "element": {"id": "e1", "revision": 4, "sessionId": "s", "pageId": "p"}},
+                {"type": "element_added", "element": {"id": "e2", "revision": 1, "sessionId": "s", "pageId": "p"}},
+            ],
+            client_id="requesting-tab",
+        )
+        assert len(set(observed_ids)) == 2
+        assert result["rendered"] is True
+        assert result["persisted"] is True
+        assert result["renderWaitMs"] >= 0
         assert hub.pending_waiter_count == 0
 
     asyncio.run(run())

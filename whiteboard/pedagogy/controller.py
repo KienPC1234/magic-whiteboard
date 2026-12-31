@@ -37,6 +37,13 @@ HINT_LEVEL_LABELS: dict[HintLevel, str] = {
     HintLevel.DETAILED: "Giải thích chi tiết",
 }
 
+_HINT_LEVEL_PROMPTS: dict[HintLevel, str] = {
+    HintLevel.CONCEPTUAL: "concept or intuition",
+    HintLevel.FORMULA: "relevant formula or theorem",
+    HintLevel.PARTIAL_STEP: "first-step hint",
+    HintLevel.DETAILED: "detailed explanation",
+}
+
 _WITHHOLDING_MODES: frozenset[TeachingMode] = frozenset(
     {
         TeachingMode.SOCRATIC,
@@ -47,48 +54,48 @@ _WITHHOLDING_MODES: frozenset[TeachingMode] = frozenset(
 )
 
 _MODE_LABELS: dict[TeachingMode, str] = {
-    TeachingMode.EXPLAIN: "Giải thích trực tiếp",
-    TeachingMode.GUIDED_DISCOVERY: "Khám phá có dẫn dắt",
-    TeachingMode.SOCRATIC: "Socrates (hỏi đáp dẫn dắt)",
-    TeachingMode.WORKED_EXAMPLE: "Ví dụ mẫu / Lời giải đầy đủ",
-    TeachingMode.PRACTICE: "Luyện tập",
-    TeachingMode.HINT: "Gợi ý từng mức",
-    TeachingMode.REVIEW: "Ôn tập củng cố",
-    TeachingMode.ERROR_CORRECTION: "Sửa lỗi bài làm",
+    TeachingMode.EXPLAIN: "direct explanation",
+    TeachingMode.GUIDED_DISCOVERY: "guided discovery",
+    TeachingMode.SOCRATIC: "Socratic questioning",
+    TeachingMode.WORKED_EXAMPLE: "worked solution",
+    TeachingMode.PRACTICE: "practice",
+    TeachingMode.HINT: "progressive hints",
+    TeachingMode.REVIEW: "review",
+    TeachingMode.ERROR_CORRECTION: "error correction",
 }
 
 _MODE_RULES: dict[TeachingMode, str] = {
     TeachingMode.EXPLAIN: (
-        "Giải thích ngắn gọn từ trực giác đến định nghĩa và công thức. "
-        "Giải nghĩa từng ký hiệu mới và kết thúc bằng 1 câu hỏi kiểm tra nhẹ."
+        "Explain briefly from intuition to definition and formula. "
+        "Define unfamiliar notation as needed. Check understanding only when it serves the learner\'s goal."
     ),
     TeachingMode.GUIDED_DISCOVERY: (
-        "Chia vấn đề thành các bước nhỏ. Dẫn dắt người học tự suy luận từng ý, "
-        "chưa đưa ngay kết quả cuối cùng."
+        "Break the problem into small steps. Let the learner reason through each step. "
+        "Hold back the final result initially."
     ),
     TeachingMode.SOCRATIC: (
-        "Đặt duy nhất 1 câu hỏi gợi mở vừa sức mỗi lượt. Không tiết lộ đáp án cuối, "
-        "phản hồi dựa trực tiếp vào câu trả lời của người học."
+        "Ask one manageable guiding question per turn. Hold back the final answer. "
+        "Respond to what the learner actually says."
     ),
     TeachingMode.WORKED_EXAMPLE: (
-        "Trình bày lời giải đầy đủ, rõ từng bước, kiểm chứng kết quả và nêu "
-        "ngắn gọn lỗi sai dễ gặp."
+        "Give the full solution, explain each step, verify the result, "
+        "and briefly point out likely mistakes."
     ),
     TeachingMode.PRACTICE: (
-        "Giao bài tập phù hợp mục tiêu hiện tại để người học tự làm. "
-        "Không giải thay trước khi người học thử trả lời."
+        "Give a practice problem tied to the current goal. "
+        "Let the learner attempt it before solving it."
     ),
     TeachingMode.HINT: (
-        "Chỉ cung cấp gợi ý đúng với mức hiện tại trên thang 1-4. "
-        "Giữ lại đáp án cuối cho đến khi người học tự làm hoặc đạt mức 4."
+        "Give only the current hint level on the 1 to 4 scale. "
+        "Hold back the final answer until the learner solves it or reaches level 4."
     ),
     TeachingMode.REVIEW: (
-        "Tập trung gợi nhớ chủ động (active recall) trước khi nhắc lại lý thuyết. "
-        "Tóm gọn các ý cốt lõi đã học."
+        "Use active recall before reviewing theory. "
+        "Summarize the key ideas covered."
     ),
     TeachingMode.ERROR_CORRECTION: (
-        "Chỉ rõ bước đúng, vị trí sai đầu tiên, nguyên nhân sai và hướng tự sửa. "
-        "Giữ nguyên tinh thần trung thực học thuật."
+        "Identify correct work, locate and explain the first error, "
+        "and suggest how the learner can fix it."
     ),
 }
 
@@ -105,6 +112,9 @@ _FULL_SOLUTION_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"giải luôn"),
     re.compile(r"giải giúp mình luôn"),
     re.compile(r"giải hết"),
+    re.compile(r"giai het"),
+    re.compile(r"xem lời giải"),
+    re.compile(r"xem loi giai"),
     re.compile(r"\bfull solution\b"),
     re.compile(r"\bworked example\b"),
 )
@@ -179,6 +189,14 @@ _NEGATION_PREFIX_RE = re.compile(
     r"(?:^|\b)(?:đừng|dung|không|khong|chưa|chua)(?:\s+\w+){0,2}\s*$"
 )
 
+_WITHHOLD_ANSWER_RE = re.compile(
+    r"\b(?:đừng|dung|không|khong|chưa|chua)\s+"
+    r"(?:(?:cần|can|vội|voi|được|duoc)\s+)?"
+    r"(?:(?:cho|nói|noi|tiết lộ|tiet lo)\s+(?:(?:mình|minh|em)\s+)?(?:đáp án|dap an|kết quả|ket qua|lời giải|loi giai)"
+    r"|(?:giải|giai)\s+(?:hết|het|luôn|luon))\b"
+    r"|\bcho\s+(?:mình|minh|em)\s+(?:thử |thu )?tự làm\b|\bcho\s+(?:mình|minh|em)\s+(?:thu )?tu lam\b"
+)
+
 
 def _normalize_prompt(prompt: str) -> str:
     """Lowercase and collapse whitespace for deterministic pattern matching."""
@@ -216,6 +234,8 @@ def detect_teaching_mode(
 
     if _matches_any(normalized, _FULL_SOLUTION_PATTERNS, skip_negated=True):
         return TeachingMode.WORKED_EXAMPLE
+    if _WITHHOLD_ANSWER_RE.search(normalized):
+        return TeachingMode.HINT
     if _matches_any(normalized, _HINT_PATTERNS):
         return TeachingMode.HINT
     if _matches_any(normalized, _ERROR_CORRECTION_PATTERNS):
@@ -245,6 +265,7 @@ class TeachingContext:
     explained_concepts: list[str] = field(default_factory=list)
     mode: TeachingMode = TeachingMode.EXPLAIN
     allow_full_solution: bool = False
+    withhold_final_answer: bool = False
 
     def __post_init__(self) -> None:
         if not 0 <= self.hint_level <= HintLevel.DETAILED:
@@ -267,12 +288,17 @@ class TeachingController:
         """Compute the next hint level on the 1-4 ladder without mutating ctx."""
         return min(max(ctx.hint_level, 0) + 1, int(HintLevel.DETAILED))
 
+    def is_explicit_withhold_request(self, user_prompt: str) -> bool:
+        return bool(_WITHHOLD_ANSWER_RE.search(_normalize_prompt(user_prompt)))
+
     def should_withhold_answer(self, ctx: TeachingContext, user_prompt: str) -> bool:
         """Return True when the tutor should avoid revealing the final answer yet."""
         if ctx.allow_full_solution:
             return False
         if self.is_explicit_full_solution_request(user_prompt):
             return False
+        if ctx.withhold_final_answer or self.is_explicit_withhold_request(user_prompt):
+            return True
         if ctx.hint_level >= HintLevel.DETAILED:
             return False
         return ctx.mode in _WITHHOLDING_MODES
@@ -299,41 +325,41 @@ class TeachingController:
         )
 
     def build_pedagogy_directive(self, ctx: TeachingContext) -> str:
-        """Build a concise Vietnamese pedagogical directive for the agent runtime."""
+        """Build a concise pedagogical directive for the agent runtime."""
         lines: list[str] = [
-            f"[CHẾ ĐỘ GIẢNG DẠY] {ctx.mode.value} ({_MODE_LABELS[ctx.mode]})",
-            f"Nguyên tắc: {_MODE_RULES[ctx.mode]}",
+            f"[TEACHING MODE] {ctx.mode.value} ({_MODE_LABELS[ctx.mode]})",
+            f"Method: {_MODE_RULES[ctx.mode]}",
         ]
 
         if ctx.learning_objective.strip():
-            lines.append(f"Mục tiêu: {ctx.learning_objective.strip()}")
+            lines.append(f"Goal: {ctx.learning_objective.strip()}")
         if ctx.current_step.strip():
-            lines.append(f"Bước hiện tại: {ctx.current_step.strip()}")
+            lines.append(f"Current step: {ctx.current_step.strip()}")
         if ctx.pending_question.strip():
-            lines.append(f"Câu hỏi đang chờ: {ctx.pending_question.strip()}")
+            lines.append(f"Pending question: {ctx.pending_question.strip()}")
 
         if ctx.hint_level >= HintLevel.CONCEPTUAL:
             level = HintLevel(ctx.hint_level)
-            lines.append(f"Mức gợi ý: {int(level)}/4 ({HINT_LEVEL_LABELS[level]})")
+            lines.append(f"Hint level: {int(level)}/4 ({_HINT_LEVEL_PROMPTS[level]})")
 
         if ctx.mode in _WITHHOLDING_MODES:
-            withhold = not ctx.allow_full_solution and ctx.hint_level < HintLevel.DETAILED
+            withhold = not ctx.allow_full_solution and (ctx.withhold_final_answer or ctx.hint_level < HintLevel.DETAILED)
             if withhold:
-                lines.append("Chính sách đáp án: GIỮ LẠI đáp án cuối, ưu tiên gợi ý từng bước.")
+                lines.append("Answer policy: Withhold the final answer and offer step-by-step hints.")
             else:
-                lines.append("Chính sách đáp án: ĐƯỢC PHÉP trình bày lời giải đầy đủ.")
+                lines.append("Answer policy: The full solution is allowed.")
         elif ctx.allow_full_solution:
-            lines.append("Chính sách đáp án: ĐƯỢC PHÉP trình bày lời giải đầy đủ.")
+            lines.append("Answer policy: The full solution is allowed.")
 
         if ctx.student_attempts:
             last = ctx.student_attempts[-1]
-            status_map = {True: "đúng", False: "chưa đúng", None: "chưa chấm"}
-            status = status_map.get(last.get("is_correct"), "chưa chấm")
-            lines.append(f"Số lượt thử: {len(ctx.student_attempts)} (lượt gần nhất: {status})")
+            status_map = {True: "correct", False: "incorrect", None: "not graded"}
+            status = status_map.get(last.get("is_correct"), "not graded")
+            lines.append(f"Attempts: {len(ctx.student_attempts)} (latest: {status})")
 
         if ctx.explained_concepts:
-            lines.append(f"Khái niệm đã giải thích: {', '.join(ctx.explained_concepts)}")
+            lines.append(f"Concepts covered: {', '.join(ctx.explained_concepts)}")
         if ctx.relevant_element_ids:
-            lines.append(f"Phần tử bảng liên quan: {', '.join(ctx.relevant_element_ids)}")
+            lines.append(f"Related board elements: {', '.join(ctx.relevant_element_ids)}")
 
         return "\n".join(lines)

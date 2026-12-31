@@ -1,5 +1,6 @@
-import React, { useEffect, useState } from "react";
+import React, { useState } from "react";
 import { ChevronLeft, ChevronRight, RotateCw, Volume2 } from "lucide-react";
+import { finiteParam, type SimulationParams, useSimulationParams } from "./useSimulationParams";
 
 export interface FlashcardEntry {
   front: string;
@@ -11,9 +12,9 @@ export interface FlashcardEntry {
 
 interface FlashcardAudioWidgetProps {
   dark: boolean;
-  initialState?: Record<string, any>;
-  externalState?: Record<string, any>;
-  onStateChange?: (state: Record<string, any>) => void;
+  initialState?: SimulationParams;
+  externalState?: SimulationParams;
+  onStateChange?: (state: SimulationParams) => void;
 }
 
 const DEFAULT_CARDS: FlashcardEntry[] = [
@@ -40,32 +41,50 @@ const DEFAULT_CARDS: FlashcardEntry[] = [
   },
 ];
 
+type FlashcardState = SimulationParams & {
+  title: string;
+  lang: string;
+  cards: FlashcardEntry[];
+  index: number;
+  flipped: boolean;
+};
+
+const DEFAULTS: FlashcardState = {
+  title: "Flashcard Từ vựng & Phát âm",
+  lang: "en-US",
+  cards: DEFAULT_CARDS,
+  index: 0,
+  flipped: false,
+};
+
+function applyFlashcard(current: FlashcardState, values: SimulationParams): FlashcardState {
+  const title = typeof values.title === "string" && values.title.trim() ? values.title.trim().slice(0, 120) : current.title;
+  const lang = typeof values.lang === "string" && values.lang.trim() ? values.lang.trim().slice(0, 20) : current.lang;
+  const cards = Array.isArray(values.cards) && values.cards.length > 0 ? (values.cards as FlashcardEntry[]) : current.cards;
+  const last = Math.max(0, cards.length - 1);
+  const index = Math.round(finiteParam(values.index, Math.min(current.index, last), 0, last));
+  const flipped = typeof values.flipped === "boolean" ? values.flipped : index !== current.index ? false : current.flipped;
+  return { title, lang, cards, index, flipped };
+}
+
 export const FlashcardAudioWidget: React.FC<FlashcardAudioWidgetProps> = ({
   dark,
   initialState,
   externalState,
   onStateChange,
 }) => {
-  const merged = externalState || initialState || {};
-  const title: string = typeof merged.title === "string" && merged.title.trim() ? merged.title : "Flashcard Từ vựng & Phát âm";
-  const defaultLang: string = typeof merged.lang === "string" && merged.lang.trim() ? merged.lang : "en-US";
-  const cards: FlashcardEntry[] = Array.isArray(merged.cards) && merged.cards.length > 0 ? merged.cards : DEFAULT_CARDS;
-
-  const [index, setIndex] = useState(0);
-  const [flipped, setFlipped] = useState(false);
+  const report = (state: FlashcardState) => {
+    onStateChange?.({
+      ...state,
+      totalCards: state.cards.length,
+    });
+  };
+  const [state, update] = useSimulationParams(DEFAULTS, applyFlashcard, initialState, externalState, report);
+  const { title, lang: defaultLang, cards, index, flipped } = state;
   const [speaking, setSpeaking] = useState(false);
 
   const safeIdx = Math.min(Math.max(0, index), cards.length - 1);
   const card = cards[safeIdx];
-
-  useEffect(() => {
-    setIndex(0);
-    setFlipped(false);
-  }, [cards.length]);
-
-  useEffect(() => {
-    onStateChange?.({ title, index: safeIdx, totalCards: cards.length, flipped });
-  }, [title, safeIdx, cards.length, flipped, onStateChange]);
 
   const speak = (text: string, lang?: string) => {
     if (typeof window === "undefined" || !("speechSynthesis" in window)) return;
@@ -106,7 +125,7 @@ export const FlashcardAudioWidget: React.FC<FlashcardAudioWidgetProps> = ({
 
       <button
         type="button"
-        onClick={() => setFlipped((f) => !f)}
+        onClick={() => update((prev) => applyFlashcard(prev, { flipped: !prev.flipped }))}
         className={`flex-1 min-h-[180px] rounded-xl border-2 p-5 flex flex-col items-center justify-center text-center transition-colors shadow-sm ${
           flipped
             ? dark
@@ -146,7 +165,7 @@ export const FlashcardAudioWidget: React.FC<FlashcardAudioWidgetProps> = ({
         <button
           type="button"
           disabled={safeIdx <= 0}
-          onClick={() => { setIndex((i) => Math.max(0, i - 1)); setFlipped(false); }}
+          onClick={() => update((prev) => applyFlashcard(prev, { index: prev.index - 1 }))}
           className={`px-3 py-1.5 rounded-lg border inline-flex items-center gap-1 disabled:opacity-40 ${
             dark ? "border-slate-700 hover:bg-slate-800" : "border-slate-300 bg-white hover:bg-slate-100"
           }`}
@@ -155,7 +174,7 @@ export const FlashcardAudioWidget: React.FC<FlashcardAudioWidgetProps> = ({
         </button>
         <button
           type="button"
-          onClick={() => setFlipped((f) => !f)}
+          onClick={() => update((prev) => applyFlashcard(prev, { flipped: !prev.flipped }))}
           className={`px-3 py-1.5 rounded-lg border inline-flex items-center gap-1.5 ${
             dark ? "border-slate-700 hover:bg-slate-800" : "border-slate-300 bg-white hover:bg-slate-100"
           }`}
@@ -165,7 +184,7 @@ export const FlashcardAudioWidget: React.FC<FlashcardAudioWidgetProps> = ({
         <button
           type="button"
           disabled={safeIdx >= cards.length - 1}
-          onClick={() => { setIndex((i) => Math.min(cards.length - 1, i + 1)); setFlipped(false); }}
+          onClick={() => update((prev) => applyFlashcard(prev, { index: prev.index + 1 }))}
           className={`px-3 py-1.5 rounded-lg border inline-flex items-center gap-1 disabled:opacity-40 ${
             dark ? "border-slate-700 hover:bg-slate-800" : "border-slate-300 bg-white hover:bg-slate-100"
           }`}

@@ -285,6 +285,7 @@ class WhiteboardDB(LectureRepoMixin, LearningRepoMixin):
                     expected_solution TEXT NOT NULL DEFAULT '',
                     verify_code TEXT NOT NULL DEFAULT '',
                     student_answer TEXT NOT NULL DEFAULT '',
+                    student_method TEXT NOT NULL DEFAULT '',
                     verdict TEXT NOT NULL DEFAULT 'pending',
                     feedback TEXT NOT NULL DEFAULT '',
                     verified_by_python INTEGER NOT NULL DEFAULT 0,
@@ -316,6 +317,9 @@ class WhiteboardDB(LectureRepoMixin, LearningRepoMixin):
                 conn.execute("ALTER TABLE transactions ADD COLUMN changed_fields_json TEXT")
             except sqlite3.OperationalError:
                 pass
+            exercise_columns = {row[1] for row in conn.execute("PRAGMA table_info(exercises)")}
+            if "student_method" not in exercise_columns:
+                conn.execute("ALTER TABLE exercises ADD COLUMN student_method TEXT NOT NULL DEFAULT ''")
             conn.commit()
 
     # ------------------------------------------------------------------
@@ -362,11 +366,12 @@ class WhiteboardDB(LectureRepoMixin, LearningRepoMixin):
         )
 
     def ensure_default_session(self) -> SessionInfo:
+        return self.latest_session() or self.create_session(title="Bảng mới", subject="Tổng hợp")
+
+    def latest_session(self) -> SessionInfo | None:
         with self._lock, self._connect() as conn:
             row = conn.execute("SELECT * FROM sessions ORDER BY updated_at DESC LIMIT 1").fetchone()
-            if row:
-                return self._row_to_session(row)
-        return self.create_session(title="Bảng học Toán - Vật lý", subject="Toán học")
+            return self._row_to_session(row) if row else None
 
     def list_sessions(self) -> list[SessionInfo]:
         with self._lock, self._connect() as conn:
@@ -382,12 +387,18 @@ class WhiteboardDB(LectureRepoMixin, LearningRepoMixin):
                 raise KeyError(f"Session not found: {session_id}")
             return self._row_to_session(row)
 
-    def create_session(self, title: str = "Phiên học mới", subject: str = "Toán học", folder_id: str | None = None) -> SessionInfo:
+    def create_session(
+        self, title: str = "Phiên học mới", subject: str = "Toán học", folder_id: str | None = None,
+        *, organize: bool = False,
+    ) -> SessionInfo:
         now = utc_now_iso()
         sess_id = new_id("sess")
         page_id = new_id("page")
         viewport = Viewport().model_dump()
         with self._lock, self._connect() as conn:
+            if organize and not folder_id:
+                conn.execute("BEGIN IMMEDIATE")
+                folder_id = self._get_or_create_subject_folder_tx(conn, subject, title, now)
             conn.execute(
                 """
                 INSERT INTO sessions (id, title, subject, folder_id, active_page_id, viewport_json, theme, created_at, updated_at)
@@ -405,6 +416,68 @@ class WhiteboardDB(LectureRepoMixin, LearningRepoMixin):
             self._append_event_tx(conn, sess_id, page_id, "system", "session_created", None, None, {"title": title})
             conn.commit()
         return self.get_session(sess_id)
+
+    @staticmethod
+    def _get_or_create_subject_folder_tx(conn: sqlite3.Connection, subject: str, title: str, now: str) -> str:
+        folders = conn.execute("SELECT * FROM folders ORDER BY sort_order, created_at").fetchall()
+        matches = [folder for folder in folders if folder["name"].strip().casefold() == subject.casefold()]
+        root = next((folder for folder in matches if not folder["parent_id"]), None)
+        subject_folder = root or (matches[0] if len(matches) == 1 else None)
+        if subject_folder:
+            folder_id = subject_folder["id"]
+            topic = next((folder for folder in folders if folder["parent_id"] == folder_id
+                          and folder["name"].strip().casefold() == title.casefold()), None)
+            return topic["id"] if topic else folder_id
+        folder_id = new_id("fld")
+        sort_order = sum(folder["parent_id"] is None for folder in folders)
+        conn.execute(
+            "INSERT INTO folders (id, name, parent_id, color, sort_order, created_at, updated_at) VALUES (?, ?, NULL, ?, ?, ?, ?)",
+            (folder_id, subject, "#2563eb", sort_order, now, now),
+        )
+        return folder_id
+
+    def get_folder_path(self, folder_id: str | None) -> list[str]:
+        return self._folder_path(folder_id, {folder.id: folder for folder in self.list_folders()}) if folder_id else []
+
+    @staticmethod
+    def _folder_path(folder_id: str | None, folders: dict[str, FolderInfo]) -> list[str]:
+        path = []
+        seen = set()
+        while folder_id in folders and folder_id not in seen:
+            seen.add(folder_id)
+            folder = folders[folder_id]
+            path.append(folder.name)
+            folder_id = folder.parentId
+        return path[::-1]
+
+    def lesson_folder_paths(self, limit: int = 24) -> list[dict[str, str]]:
+        folders = {folder.id: folder for folder in self.list_folders()}
+        return [{"id": folder_id, "path": " / ".join(self._folder_path(folder_id, folders))[:240]}
+                for folder_id in list(folders)[:limit]]
+
+    def organize_lesson_session(
+        self, session_id: str, subject: str, title: str, *, original_folder_id: str | None, folder_id: str | None,
+    ) -> SessionInfo | None:
+        with self._lock, self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute("SELECT folder_id FROM sessions WHERE id = ?", (session_id,)).fetchone()
+            if not row or row["folder_id"] != original_folder_id:
+                return None
+            if folder_id and not conn.execute("SELECT 1 FROM folders WHERE id = ?", (folder_id,)).fetchone():
+                folder_id = None
+            destination = folder_id or self._get_or_create_subject_folder_tx(conn, subject, title, utc_now_iso())
+            conn.execute("UPDATE sessions SET folder_id = ?, subject = ?, updated_at = ? WHERE id = ?",
+                         (destination, subject, utc_now_iso(), session_id))
+            conn.commit()
+        return self.get_session(session_id)
+
+    def rename_generated_board(self, session_id: str, original_title: str, title: str) -> SessionInfo | None:
+        with self._lock, self._connect() as conn:
+            changed = conn.execute(
+                "UPDATE sessions SET title = ?, updated_at = ? WHERE id = ? AND title = ?",
+                (title, utc_now_iso(), session_id, original_title),
+            ).rowcount
+        return self.get_session(session_id) if changed else None
 
     def update_session(
         self,
@@ -426,6 +499,10 @@ class WhiteboardDB(LectureRepoMixin, LearningRepoMixin):
             row = conn.execute("SELECT * FROM sessions WHERE id = ?", (session_id,)).fetchone()
             if not row:
                 raise KeyError(f"Session not found: {session_id}")
+            if active_page_id is not None and not conn.execute(
+                "SELECT 1 FROM pages WHERE id = ? AND session_id = ?", (active_page_id, session_id),
+            ).fetchone():
+                raise KeyError(f"Page not found: {active_page_id}")
             new_title = title if title is not None else row["title"]
             new_subject = subject if subject is not None else row["subject"]
             new_folder = folder_id if set_folder_id else (row["folder_id"] if "folder_id" in row.keys() else None)  # noqa: SIM118 - sqlite3.Row __contains__ checks values
@@ -568,8 +645,13 @@ class WhiteboardDB(LectureRepoMixin, LearningRepoMixin):
         now = utc_now_iso()
         page_id = new_id("page")
         with self._lock, self._connect() as conn:
-            cnt = conn.execute("SELECT COUNT(*) FROM pages WHERE session_id = ?", (session_id,)).fetchone()[0]
-            page_title = title or f"Trang {cnt + 1}"
+            existing = conn.execute("SELECT title FROM pages WHERE session_id = ?", (session_id,)).fetchall()
+            cnt = len(existing)
+            taken = {row["title"] for row in existing}
+            number = cnt + 1
+            while f"Trang {number}" in taken:
+                number += 1
+            page_title = title or f"Trang {number}"
             conn.execute(
                 """
                 INSERT INTO pages (id, session_id, title, index_order, background, document_id, document_page, created_at)
@@ -584,10 +666,14 @@ class WhiteboardDB(LectureRepoMixin, LearningRepoMixin):
             row = conn.execute("SELECT * FROM pages WHERE id = ?", (page_id,)).fetchone()
             return self._row_to_page(row)
 
-    def update_page(self, page_id: str, *, title: str | None = None, background: str | None = None) -> PageInfo:
+    def update_page(
+        self, page_id: str, *, title: str | None = None, background: str | None = None, session_id: str | None = None,
+    ) -> PageInfo:
+        if background is not None and background not in {"grid", "dotted", "ruled", "blank"}:
+            raise ValueError("Kiểu nền trang không hợp lệ.")
         with self._lock, self._connect() as conn:
             row = conn.execute("SELECT * FROM pages WHERE id = ?", (page_id,)).fetchone()
-            if not row:
+            if not row or (session_id is not None and row["session_id"] != session_id):
                 raise KeyError(f"Page not found: {page_id}")
             conn.execute(
                 "UPDATE pages SET title=?, background=? WHERE id=?",
@@ -595,6 +681,40 @@ class WhiteboardDB(LectureRepoMixin, LearningRepoMixin):
             )
             conn.commit()
             return self._row_to_page(conn.execute("SELECT * FROM pages WHERE id = ?", (page_id,)).fetchone())
+
+    def delete_page(self, session_id: str, page_id: str) -> str:
+        """Remove a page and return the nearest surviving page."""
+        with self._lock, self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            rows = conn.execute(
+                "SELECT id FROM pages WHERE session_id = ? ORDER BY index_order, created_at, id", (session_id,),
+            ).fetchall()
+            page_ids = [row["id"] for row in rows]
+            if page_id not in page_ids:
+                raise KeyError(f"Page not found: {page_id}")
+            if len(page_ids) == 1:
+                raise ValueError("Bài học cần giữ ít nhất một trang.")
+            if conn.execute(
+                "SELECT 1 FROM pending_prompts WHERE page_id = ? AND status = 'waiting'", (page_id,),
+            ).fetchone():
+                raise ValueError("Hãy trả lời hoặc hủy câu hỏi đang chờ trên trang này trước khi xóa.")
+            index = page_ids.index(page_id)
+            page_ids.pop(index)
+            fallback = page_ids[min(index, len(page_ids) - 1)]
+            removed_ids = {row["id"] for row in conn.execute("SELECT id FROM elements WHERE page_id = ?", (page_id,))}
+            conn.execute("DELETE FROM lectures WHERE page_id = ?", (page_id,))
+            self._prune_deleted_page_links(conn, session_id, removed_ids)
+            for table in ("events", "transactions", "questions", "pending_prompts"):
+                conn.execute(f"DELETE FROM {table} WHERE page_id = ?", (page_id,))
+            conn.execute("DELETE FROM pages WHERE id = ?", (page_id,))
+            conn.executemany("UPDATE pages SET index_order = ? WHERE id = ?", enumerate(page_ids))
+            now = utc_now_iso()
+            conn.execute(
+                """UPDATE sessions SET active_page_id = ?, selection_ids_json = '[]', selection_box_json = NULL,
+                   viewport_json = ?, updated_at = ? WHERE id = ? AND active_page_id = ?""",
+                (fallback, Viewport().model_dump_json(), now, session_id, page_id),
+            )
+            return fallback
 
     # ------------------------------------------------------------------
     # Elements & Transactions
@@ -690,6 +810,21 @@ class WhiteboardDB(LectureRepoMixin, LearningRepoMixin):
         with self._lock, self._connect() as conn:
             row = conn.execute("SELECT * FROM elements WHERE id = ?", (element_id,)).fetchone()
             return self._row_to_element(row) if row else None
+
+    def get_visible_elements_by_ids(
+        self, session_id: str, ids: list[str], page_id: str | None = None,
+    ) -> list[BoardElement]:
+        """Read live selected or related elements without loading the page."""
+        if not ids:
+            return []
+        placeholders = ",".join("?" for _ in ids)
+        with self._lock, self._connect() as conn:
+            rows = conn.execute(
+                f"""SELECT * FROM elements WHERE id IN ({placeholders}) AND session_id = ?
+                    AND deleted = 0 AND (? IS NULL OR page_id = ?) ORDER BY z_index ASC""",
+                (*ids, session_id, page_id, page_id),
+            ).fetchall()
+        return [element for row in rows if not (element := self._row_to_element(row)).hidden]
 
     def _next_z(self, conn: sqlite3.Connection, page_id: str) -> int:
         val = conn.execute("SELECT MAX(z_index) FROM elements WHERE page_id = ?", (page_id,)).fetchone()[0]
@@ -1058,6 +1193,8 @@ class WhiteboardDB(LectureRepoMixin, LearningRepoMixin):
                                 raise KeyError(f"Element not found: {target_id}")
                             results.append({"op": op, "id": target_id, "ok": False, "skipped": True})
                             continue
+                        if act.get("expectedRevision") is not None and row["revision"] != act["expectedRevision"]:
+                            raise ValueError(f"Element changed during layout: {target_id}")
                         before = json.loads(row["data_json"])
                         updated = dict(before)
                         raw_patch = act.get("patch")
@@ -1109,6 +1246,8 @@ class WhiteboardDB(LectureRepoMixin, LearningRepoMixin):
                             results.append({"op": "delete", "id": target_id, "ok": False, "skipped": True})
                             continue
                         before = json.loads(row["data_json"])
+                        if act.get("expectedRevision") is not None and row["revision"] != act["expectedRevision"]:
+                            raise ValueError(f"Element changed before deletion: {target_id}")
                         new_rev = self._next_revision(row, before)
                         after_dump = dict(before)
                         after_dump["revision"] = new_rev
@@ -1522,6 +1661,19 @@ class WhiteboardDB(LectureRepoMixin, LearningRepoMixin):
     # ------------------------------------------------------------------
     # Events & Questions
     # ------------------------------------------------------------------
+    def get_student_board_revision(self, session_id: str, page_id: str) -> int:
+        """Return a cheap revision cursor for edits made outside the running tutor."""
+        with self._lock, self._connect() as conn:
+            row = conn.execute(
+                """SELECT id FROM events WHERE session_id = ? AND page_id = ? AND author <> 'agent'
+                   AND event_type IN (
+                       'element_added', 'element_updated', 'element_deleted', 'transaction_undone', 'transaction_redone'
+                   )
+                   ORDER BY id DESC LIMIT 1""",
+                (session_id, page_id),
+            ).fetchone()
+        return int(row["id"]) if row else 0
+
     def get_events(self, session_id: str, limit: int = 200, since_id: int = 0) -> list[BoardEvent]:
         with self._lock, self._connect() as conn:
             if since_id > 0:

@@ -52,7 +52,7 @@ const RichTextInner: React.FC<RichTextProps> = ({
     >
       <ReactMarkdown
         remarkPlugins={[remarkGfm, remarkMath]}
-        rehypePlugins={[[rehypeKatex, { throwOnError: false }]]}
+        rehypePlugins={[[rehypeKatex, { strict: false, throwOnError: false }]]}
         components={{
           p: ({ children }) => (
             <p className={compact ? "my-1 leading-[1.55] first:mt-0 last:mb-0" : "my-2.5 leading-[1.82] first:mt-0 last:mb-0"}>
@@ -79,18 +79,27 @@ const RichTextInner: React.FC<RichTextProps> = ({
             </blockquote>
           ),
           table: ({ children }) => (
-            <div className="my-2 overflow-x-auto rounded-lg border border-slate-300/60 dark:border-slate-700">
+            <div className="my-2 overflow-x-auto rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 shadow-sm">
               <table className="w-full text-left border-collapse text-[0.92em]">{children}</table>
             </div>
           ),
-          thead: ({ children }) => <thead className="bg-slate-500/10">{children}</thead>,
+          thead: ({ children }) => (
+            <thead className="bg-slate-100 dark:bg-slate-800 text-slate-900 dark:text-slate-100">
+              {children}
+            </thead>
+          ),
+          tbody: ({ children }) => (
+            <tbody className="bg-white dark:bg-slate-900 [&_tr:nth-child(even)]:bg-slate-50 dark:[&_tr:nth-child(even)]:bg-slate-800/45 [&_tr:last-child_td]:border-b-0">
+              {children}
+            </tbody>
+          ),
           th: ({ children }) => (
-            <th className="px-2.5 py-1.5 border-b border-slate-300/60 dark:border-slate-700 font-semibold">
+            <th className="px-2.5 py-1.5 border-b border-r last:border-r-0 border-slate-300 dark:border-slate-600 font-semibold">
               {children}
             </th>
           ),
           td: ({ children }) => (
-            <td className="px-2.5 py-1.5 border-b border-slate-300/30 dark:border-slate-800">
+            <td className="px-2.5 py-1.5 border-b border-r last:border-r-0 border-slate-200 dark:border-slate-700">
               {children}
             </td>
           ),

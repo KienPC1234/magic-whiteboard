@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 from pathlib import Path
-from typing import Any
+from typing import Any, Self
 
 import httpx
 import pytest
@@ -55,10 +55,10 @@ class _FakeStreamResponse:
         self._body = body
         self.status_code = status_code
 
-    async def __aenter__(self) -> _FakeStreamResponse:
+    async def __aenter__(self) -> Self:
         return self
 
-    async def __aexit__(self, *exc: Any) -> None:
+    async def __aexit__(self, *exc: object) -> None:
         return None
 
     async def aread(self) -> bytes:
@@ -80,10 +80,10 @@ class _FakeAsyncClient:
         self._responses = responses
         self._captured = captured_payloads
 
-    async def __aenter__(self) -> _FakeAsyncClient:
+    async def __aenter__(self) -> Self:
         return self
 
-    async def __aexit__(self, *exc: Any) -> None:
+    async def __aexit__(self, *exc: object) -> None:
         return None
 
     def stream(
@@ -267,6 +267,63 @@ def test_answer_resumes_once_and_evaluates(
     assert resolved[0]["status"] == "answered"
 
 
+@pytest.mark.parametrize("action", ["answer", "cancel"])
+def test_prompt_resolution_releases_queue_in_teaching_order(tmp_path, monkeypatch, action):
+    _, db, session_id, page_id, events, agent = _setup_session(tmp_path, action)
+    responses = [_tool_call_sse([{
+        "id": "ask", "name": "ask_student", "arguments": {"question": "Bước tiếp theo là gì?"},
+    }])]
+    if action == "answer":
+        responses.append(_text_sse("Phản hồi câu trả lời của học sinh."))
+    responses.append(_text_sse("Phản hồi yêu cầu đã xếp hàng."))
+    _patch_llm(monkeypatch, responses)
+
+    async def run():
+        await agent.enqueue_message("Dạy mình bài này", context={"pageId": page_id})
+        await agent._runner
+        prompt = db.get_active_pending_prompt(session_id)
+        assert prompt
+        await agent.enqueue_message("Câu hỏi xếp hàng", request_id="queued", context={"pageId": page_id})
+        assert agent.status == "WAITING_FOR_STUDENT" and len(agent.queue) == 1
+        result = await agent.respond_to_prompt(prompt["id"], action=action, response="Trừ 2 ở hai vế")
+        assert result["ok"]
+        await agent._runner
+        done = [event for event in events if event.get("type") == "chat_done"][-(2 if action == "answer" else 1):]
+        expected = [result["continuationRequestId"], "queued"] if action == "answer" else ["queued"]
+        assert [event["requestId"] for event in done] == expected
+        assert agent.status == "IDLE" and not agent.queue
+        latest = [event["agent"] for event in events if event.get("type") == "classroom_status"][-1]
+        assert latest["activeRequestId"] is None
+        assert latest["lastRunMetrics"]["requestId"] == "queued"
+
+    asyncio.run(run())
+
+
+def test_shutdown_and_restore_keep_the_student_checkpoint(tmp_path, monkeypatch):
+    _, db, session_id, page_id, events, agent = _setup_session(tmp_path, "shutdown")
+    _patch_llm(monkeypatch, [_tool_call_sse([{
+        "id": "ask", "name": "ask_student", "arguments": {"question": "Bạn thử bước đầu?"},
+    }])])
+
+    async def run():
+        await agent.enqueue_message("Dạy mình bài này", context={"pageId": page_id})
+        await agent._runner
+        original = db.get_active_pending_prompt(session_id)
+        assert original
+        await agent.enqueue_message("Một lượt trong hàng đợi", request_id="discarded", context={"pageId": page_id})
+        await agent.shutdown()
+        restored = OpenAICompatAgentSession(session_id, db, agent.broadcast)
+        assert await restored.ensure_started()
+        assert restored.snapshot()["activePrompt"]["id"] == original["id"]
+        await restored.enqueue_message("Một lượt mới", context={"pageId": page_id})
+        assert restored.status == "WAITING_FOR_STUDENT" and restored._runner is None
+        assert any(event.get("requestId") == "discarded" and event["type"] == "chat_cancelled" for event in events)
+        await restored.stop()
+        assert db.get_active_pending_prompt(session_id) is None
+
+    asyncio.run(run())
+
+
 def test_board_submit_resumes_with_board_context(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -304,7 +361,7 @@ def test_board_submit_resumes_with_board_context(
     assert res["prompt"]["status"] == "answered"
     assert len(captured) == 2
     last_msg = captured[1]["messages"][-1]["content"]
-    assert "nộp bài trực tiếp trên bảng" in last_msg
+    assert "submitted their work on the board" in last_msg
     assert "Đã vẽ đường thẳng qua (0,0) và (1,2)" in last_msg
     assert "el_work_1" in last_msg
     assert agent.status == "IDLE"

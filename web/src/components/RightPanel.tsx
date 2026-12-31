@@ -36,6 +36,7 @@ interface RightPanelProps {
   onStartResize: (e: React.MouseEvent) => void;
   onClearNewBadge: () => void;
   onSelectStep: (step: LectureStep, replay?: boolean) => void;
+  onReturnToBoard?: () => void;
   onChangeReadingMode: (mode: "step" | "all") => void;
   onUpdateStep: (stepId: string, patch: Partial<LectureStep>) => void;
   onAskFromText: (stepId: string, selectedText: string, actionType: string) => void;
@@ -48,9 +49,9 @@ interface RightPanelProps {
   onEmbedSimulation: EmbedSimulation;
   onOpenImport: () => void;
   onSelectPage: (pageId: string) => void;
-  onSubmitExercise: (exerciseId: string, answer: string) => Promise<void>;
+  onSubmitExercise: (exerciseId: string, answer: string, method: string) => Promise<void>;
   onRequestExercises: (difficulty: string) => void;
-  onAskExerciseHelp: (ex: ExerciseItem) => void;
+  onAskExerciseHelp: (ex: ExerciseItem, action: "hint" | "solution" | "similar") => void;
 }
 
 export const RightPanel: React.FC<RightPanelProps> = ({
@@ -71,6 +72,7 @@ export const RightPanel: React.FC<RightPanelProps> = ({
   onStartResize,
   onClearNewBadge,
   onSelectStep,
+  onReturnToBoard,
   onChangeReadingMode,
   onUpdateStep,
   onAskFromText,
@@ -175,6 +177,9 @@ export const RightPanel: React.FC<RightPanelProps> = ({
 
           {tab === "lecture" && (
             <div className="flex-1 min-h-0 flex flex-col">
+              {onReturnToBoard && (
+                <button type="button" className="studio-button m-2 self-start" onClick={onReturnToBoard}>Quay lại</button>
+              )}
               <LectureSidebar
                 lecture={lecture}
                 steps={lectureSteps}
@@ -199,7 +204,6 @@ export const RightPanel: React.FC<RightPanelProps> = ({
           {tab === "practice" && (
             <PracticePanel
               exercises={exercises}
-              dark={dark}
               onSubmitAnswer={onSubmitExercise}
               onRequestExercises={onRequestExercises}
               onAskHelp={onAskExerciseHelp}

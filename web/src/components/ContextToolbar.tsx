@@ -4,35 +4,69 @@ import type { BBox, Viewport } from "../types";
 import type { ChatMessage } from "./ChatSidebar";
 import { RichText } from "./RichText";
 
-const QUICK_ACTIONS = [
-  { type: "explain", label: "Giải thích", prompt: "Giải thích chỗ này giúp mình." },
-  { type: "hint", label: "Gợi ý", prompt: "Chỉ gợi ý hướng đi tiếp theo, đừng giải hết." },
-  { type: "find_error", label: "Tìm lỗi", prompt: "Kiểm tra bài làm trong vùng khoanh và chỉ ra chỗ sai nếu có." },
-  { type: "solve_next", label: "Giải tiếp trên bảng", prompt: "Giải tiếp từ bước này và viết lời giải trên bảng cạnh vùng chọn." },
-];
+const explain = { type: "explain", label: "Giải thích", prompt: "Giải thích chỗ này giúp mình." };
+const hint = { type: "hint", label: "Gợi ý", prompt: "Chỉ gợi ý hướng đi tiếp theo, đừng giải hết." };
+const example = { type: "example", label: "Ví dụ", prompt: "Cho mình một ví dụ cụ thể về phần này." };
+const quickActions = {
+  formula: [
+    { ...explain, label: "Ý nghĩa", prompt: "Giải thích ý nghĩa từng phần của công thức này." },
+    { type: "why", label: "Tại sao?", prompt: "Tại sao bước biến đổi hoặc công thức này lại đúng?" },
+    example,
+  ],
+  graph: [
+    { ...explain, label: "Phân tích đồ thị", prompt: "Đồ thị này cho thấy điều gì? Hãy giải thích các điểm và đường quan trọng." },
+    { type: "predict", label: "Thử thay đổi", prompt: "Nếu thay đổi tham số quan trọng của đồ thị này thì điều gì xảy ra?" },
+  ],
+  simulation: [
+    { ...explain, label: "Giải thích hiện tượng", prompt: "Giải thích hiện tượng với các thông số hiện tại của mô phỏng." },
+    { type: "predict", label: "Dự đoán", prompt: "Gợi ý một thay đổi tham số và giải thích điều gì có thể xảy ra." },
+  ],
+  document: [
+    explain,
+    { type: "summarize", label: "Tóm tắt", prompt: "Tóm tắt ý chính trong vùng tài liệu này." },
+    { type: "visualize", label: "Minh họa", prompt: "Minh họa nội dung vùng tài liệu này bằng hình trên bảng." },
+  ],
+  student: [
+    { type: "find_error", label: "Kiểm tra", prompt: "Kiểm tra bài làm trong vùng chọn và chỉ rõ nếu có bước chưa đúng." },
+    hint,
+    { type: "solve_next", label: "Giải tiếp", prompt: "Giải tiếp từ bước này và viết lời giải bên cạnh vùng chọn." },
+  ],
+  concept: [explain, example, hint],
+};
+
+export type ContextKind = keyof typeof quickActions;
 
 interface ContextToolbarProps {
   box: BBox;
   viewport: Viewport;
   selectedCount: number;
-  turn?: { prompt: string; actionType: string; answer?: ChatMessage; error?: string };
+  kind: ContextKind;
+  explanations: Array<{ id: string; title: string; primary: boolean }>;
+  turn?: { prompt: string; actionType: string; answer?: ChatMessage; error?: string; cancelled?: boolean };
   onAsk: (actionType: string, prompt: string) => void;
+  onCancel: () => void;
   onOpenChat: () => void;
+  onOpenExplanation: (id: string) => void;
+  onSaveExplanation?: () => void;
+  explanationSaved?: boolean;
   onClose: () => void;
 }
 
 export function ContextToolbar({
-  box, viewport, selectedCount, turn, onAsk, onOpenChat, onClose,
+  box, viewport, selectedCount, kind, explanations, turn, onAsk, onCancel, onOpenChat, onOpenExplanation,
+  onSaveExplanation, explanationSaved, onClose,
 }: ContextToolbarProps) {
   const [draft, setDraft] = useState("");
   const panelRef = useRef<HTMLElement>(null);
   const answerRef = useRef<HTMLDivElement>(null);
   const atBottom = useRef(true);
-  const waiting = Boolean(turn && !turn.error && (!turn.answer || turn.answer.status === "streaming"));
+  const cancelled = turn?.cancelled || turn?.answer?.status === "cancelled";
+  const waiting = Boolean(turn && !cancelled && !turn.error && (!turn.answer || turn.answer.status === "streaming"));
   const answer = turn?.answer;
   const x = viewport.x + box.x * viewport.zoom;
   const y = viewport.y + box.y * viewport.zoom;
   const lowerY = y + box.height * viewport.zoom;
+  const rightX = x + box.width * viewport.zoom;
 
   useLayoutEffect(() => {
     const panel = panelRef.current;
@@ -44,8 +78,14 @@ export function ContextToolbar({
       const { offsetWidth: width, offsetHeight: height } = panel;
       const below = lowerY + margin;
       const above = y - height - margin;
-      const preferredY = below + height <= bounds.clientHeight - margin || above < margin ? below : above;
-      panel.style.left = `${Math.max(margin, Math.min(x, bounds.clientWidth - width - margin))}px`;
+      const fitsBelow = below + height <= bounds.clientHeight - margin;
+      const fitsAbove = above >= margin;
+      const right = rightX + margin;
+      const left = x - width - margin;
+      const sideX = right + width <= bounds.clientWidth - margin ? right : left >= margin ? left : null;
+      const useSide = !fitsBelow && !fitsAbove && sideX !== null;
+      const preferredY = useSide ? y : fitsBelow || !fitsAbove ? below : above;
+      panel.style.left = `${Math.max(margin, Math.min(useSide ? sideX : x, bounds.clientWidth - width - margin))}px`;
       panel.style.top = `${Math.max(margin, Math.min(preferredY, bounds.clientHeight - height - margin))}px`;
     };
 
@@ -54,7 +94,7 @@ export function ContextToolbar({
     observer.observe(panel);
     observer.observe(bounds);
     return () => observer.disconnect();
-  }, [x, y, lowerY]);
+  }, [x, y, lowerY, rightX]);
 
   useLayoutEffect(() => {
     const scroller = answerRef.current;
@@ -94,9 +134,25 @@ export function ContextToolbar({
         </button>
       </header>
 
+      {explanations.length === 1 && (
+        <button type="button" className="studio-button studio-primary self-start" title={explanations[0].title}
+          onClick={() => onOpenExplanation(explanations[0].id)}>
+          Xem giải thích
+        </button>
+      )}
+      {explanations.length > 1 && (
+        <div className="studio-context-links" aria-label="Bài giảng liên quan">
+          {explanations.map((step) => (
+            <button key={step.id} type="button" className={`studio-button${step.primary ? " studio-primary" : ""}`}
+              onClick={() => onOpenExplanation(step.id)}>
+              {step.title}
+            </button>
+          ))}
+        </div>
+      )}
       {!turn && (
         <div className="flex flex-wrap gap-1">
-          {QUICK_ACTIONS.map((action) => (
+          {quickActions[kind].map((action) => (
             <button key={action.type} type="button" className="studio-button"
               onClick={() => submit(action.type, action.prompt)}>
               {action.label}
@@ -134,8 +190,22 @@ export function ContextToolbar({
                 </button>
               </div>
             )}
-            {answer?.status === "cancelled" && <p role="status">Đã dừng phản hồi</p>}
+            {cancelled && <p role="status">Đã dừng phản hồi</p>}
           </div>
+          {waiting && <button type="button" className="studio-button self-start" onClick={onCancel}>Dừng</button>}
+          {!waiting && answer?.status === "completed" && answer.content && (
+            <div className="flex flex-wrap gap-1">
+              <button type="button" className="studio-button" onClick={() =>
+                submit("write_to_board", "Ghi ý chính của lời giải thích vừa rồi lên bảng, bên cạnh phần mình chọn.")}>
+                Ghi lên bảng
+              </button>
+              {onSaveExplanation && (
+                <button type="button" className="studio-button" disabled={explanationSaved} onClick={onSaveExplanation}>
+                  {explanationSaved ? "Đã lưu vào bài giảng" : "Lưu vào bài giảng"}
+                </button>
+              )}
+            </div>
+          )}
         </>
       )}
 

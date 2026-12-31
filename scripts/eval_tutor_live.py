@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -62,9 +63,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--max-prompts",
         type=int,
-        default=len(SAMPLE_PROMPTS),
         help="Maximum number of sample prompts to evaluate (default: all).",
     )
+    parser.add_argument("--dataset", type=Path, help="JSON file of Vietnamese teaching cases with expected observations.")
     parser.add_argument(
         "--timeout",
         type=float,
@@ -92,12 +93,14 @@ def _evaluate_prompt(
         allow_full_solution=controller.is_explicit_full_solution_request(prompt_text),
     )
     directive = controller.build_pedagogy_directive(ctx)
+    board_context = sample.get("board_context")
+    user_content = f"Ngữ cảnh bảng: {board_context}\n\n{prompt_text}" if board_context else prompt_text
     payload = {
         "model": model,
         "temperature": temperature,
         "messages": [
             {"role": "system", "content": f"{SYSTEM_PROMPT}\n\n{directive}"},
-            {"role": "user", "content": prompt_text},
+            {"role": "user", "content": user_content},
         ],
     }
     response = client.post(
@@ -115,6 +118,8 @@ def _evaluate_prompt(
         "id": sample["id"],
         "mode": mode.value,
         "withhold_expected": controller.should_withhold_answer(ctx, prompt_text),
+        "expected": sample.get("expected", []),
+        "reply": reply,
         "reply_preview": reply[:400],
         "reply_length": len(reply),
     }
@@ -143,7 +148,9 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     temperature = float(cfg["temperature"]) if cfg.get("temperature") is not None else 0.3
-    samples = SAMPLE_PROMPTS[: max(1, args.max_prompts)]
+    samples = SAMPLE_PROMPTS if args.dataset is None else json.loads(args.dataset.read_text(encoding="utf-8"))
+    if args.max_prompts is not None:
+        samples = samples[: max(1, args.max_prompts)]
     results: list[dict[str, Any]] = []
 
     with httpx.Client(timeout=args.timeout) as client:

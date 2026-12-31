@@ -284,7 +284,9 @@ def test_api_batch_broadcast_failure_returns_warning(tmp_path) -> None:
         assert len(ctx.db.get_elements(pid)) == 1
 
 
-def test_classroom_prompts_list_and_respond(tmp_path) -> None:
+def test_classroom_prompts_list_and_respond(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("LLM_PROVIDER", "agy")
+    monkeypatch.setattr("whiteboard.llm_config.LLM_CONFIG_PATH", tmp_path / "llm.json")
     app, ctx = _make_test_app(tmp_path)
     sess = ctx.db.get_session()
     pid = sess.activePageId
@@ -323,6 +325,14 @@ def test_classroom_prompts_list_and_respond(tmp_path) -> None:
         )
         assert bad_action.status_code == 400
 
+        hint = client.post(
+            f"/api/classroom/prompts/{prompt['id']}/respond",
+            json={"sessionId": sess.id, "action": "hint"},
+        )
+        assert hint.status_code == 200 and hint.json()["hint"] == "Đếm thêm 2"
+        assert hint.json()["prompt"]["status"] == "waiting"
+        assert not any(event.get("type") == "student_prompt_resolved" for event in events)
+
         ok_resp = client.post(
             f"/api/classroom/prompts/{prompt['id']}/respond",
             json={"sessionId": sess.id, "action": "answer", "response": "4"},
@@ -341,33 +351,47 @@ def test_classroom_prompts_list_and_respond(tmp_path) -> None:
         assert already.status_code == 404
 
 
+def test_openai_checkpoint_protects_lifecycle_state(tmp_path, monkeypatch):
+    monkeypatch.setenv("LLM_PROVIDER", "openai_compat")
+    monkeypatch.setattr("whiteboard.llm_config.LLM_CONFIG_PATH", tmp_path / "llm.json")
+    app, ctx = _make_test_app(tmp_path)
+    session = ctx.db.get_session()
+    prompt = ctx.db.create_pending_prompt(session.id, session.activePageId, "request", "run", "Bạn thử bước nào?")
+    with TestClient(app) as client:
+        proposed = client.post("/api/classroom/status", json={"sessionId": session.id, "status": "IDLE"})
+        assert proposed.status_code == 409
+        clearing = client.delete("/api/classroom/messages", params={"session_id": session.id, "reset_agent": False})
+        assert clearing.status_code == 409
+        status = client.get("/api/classroom/status", params={"session_id": session.id}).json()["agent"]
+        assert status["status"] == "WAITING_FOR_STUDENT" and status["activePrompt"]["id"] == prompt["id"]
+
+
 def test_ws_structured_ack_and_malformed_viewport(tmp_path) -> None:
     app, ctx = _make_test_app(tmp_path)
     sess = ctx.db.get_session()
 
-    with TestClient(app) as client:
-        with client.websocket_connect("/ws") as ws:
-            hello = ws.receive_json()
-            assert hello["type"] == "connected"
+    with TestClient(app) as client, client.websocket_connect("/ws") as ws:
+        hello = ws.receive_json()
+        assert hello["type"] == "connected"
 
-            ws.send_json(
-                {
-                    "type": "element_ack",
-                    "eventId": "evt_7",
-                    "elementId": "el_ws_1",
-                    "revision": 3,
-                    "sessionId": sess.id,
-                    "pageId": sess.activePageId,
-                    "clientId": "tab-xyz",
-                    "status": "rendered",
-                    "error": None,
-                }
-            )
-            # Malformed viewport must not crash or close the socket
-            ws.send_json({"type": "viewport", "sessionId": sess.id, "viewport": {"x": "bad", "zoom": -999}})
-            ws.send_json({"type": "ping"})
-            pong = ws.receive_json()
-            assert pong["type"] == "pong"
+        ws.send_json(
+            {
+                "type": "element_ack",
+                "eventId": "evt_7",
+                "elementId": "el_ws_1",
+                "revision": 3,
+                "sessionId": sess.id,
+                "pageId": sess.activePageId,
+                "clientId": "tab-xyz",
+                "status": "rendered",
+                "error": None,
+            }
+        )
+        # Malformed viewport must not crash or close the socket
+        ws.send_json({"type": "viewport", "sessionId": sess.id, "viewport": {"x": "bad", "zoom": -999}})
+        ws.send_json({"type": "ping"})
+        pong = ws.receive_json()
+        assert pong["type"] == "pong"
 
     detail = ctx.hub.element_ack_details["el_ws_1"]
     assert detail["eventId"] == "evt_7"

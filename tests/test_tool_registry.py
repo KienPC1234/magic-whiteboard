@@ -87,11 +87,16 @@ def test_render_ack_flags() -> None:
         "add_text",
         "add_sticky",
         "add_shape",
+        "add_flowchart",
+        "add_mermaid_diagram",
         "add_arrow",
         "add_plot",
+        "add_python_figure",
         "add_simulation",
         "annotate_selection",
         "highlight_region",
+        "update_element",
+        "set_simulation_params",
     }
     actual_render_ack = {spec.name for spec in TOOL_REGISTRY if spec.requires_render_ack}
     assert actual_render_ack == expected_render_ack

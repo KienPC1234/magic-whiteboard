@@ -1,8 +1,8 @@
-import { Activity, ChartNoAxesCombined, MessageSquare, Pen } from "lucide-react";
+import { Activity, ChartNoAxesCombined, GitBranch, LayoutGrid, Loader2, MessageSquare, Paperclip, Pen, Send, X } from "lucide-react";
 import React, { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import { api } from "./api";
-import { ContextToolbar } from "./components/ContextToolbar";
+import { ContextToolbar, type ContextKind } from "./components/ContextToolbar";
 import { ChatSidebar, type AgentSnapshot, type ChatMessage } from "./components/ChatSidebar";
 import { ExportModal, FormulaModal, NewSessionModal } from "./components/Modals";
 import { FolderTreeModal } from "./components/FolderTreeModal";
@@ -15,12 +15,14 @@ import { RightPanel, type SidebarTab } from "./components/RightPanel";
 import { StudentPromptBanner } from "./components/StudentPromptBanner";
 import { ToolbarLeft, boardToolName } from "./components/ToolbarLeft";
 import { TopBar } from "./components/TopBar";
+import { Button, Input, Modal } from "./components/ui";
 import { WhiteboardCanvas, type ElementRenderStatusInfo } from "./components/WhiteboardCanvas";
 import { hasNativeWidget } from "./components/widgets/WidgetRegistry";
 import { useBoardHistory } from "./hooks/useBoardHistory";
 import { useBoardSocket } from "./hooks/useBoardSocket";
 import { useStudentPrompt } from "./hooks/useStudentPrompt";
-import { computeFitViewport, computeFocusViewport, getElementBBox } from "./utils/geometry";
+import { computeFitViewport, computeFocusViewport, computeReadingViewport, getElementBBox, placeBoardWidget } from "./utils/geometry";
+import { findLectureLinks } from "./utils/lectureLinks";
 import type {
   BBox,
   BackgroundType,
@@ -39,12 +41,29 @@ import type {
 } from "./types";
 
 const QuickPlotModal = lazy(() => import("./components/QuickPlotModal").then((module) => ({ default: module.QuickPlotModal })));
+const MermaidModal = lazy(() => import("./components/MermaidModal").then((module) => ({ default: module.MermaidModal })));
+const PrintView = lazy(() => import("./components/PrintView").then((module) => ({ default: module.PrintView })));
 
 const VIEWPORT_SAVE_DEBOUNCE_MS = 300;
 const MAX_DELETED_IDS_PER_PAGE = 200;
 const MAX_PENDING_ACK_EVENTS = 512;
 const screenshotParams = new URLSearchParams(window.location.search);
 const captureMode = screenshotParams.get("capture") === "board";
+const captureLectureMode = screenshotParams.get("capture") === "lecture";
+const captureAuthorOnly = screenshotParams.get("author") === "teacher";
+
+interface BoardNavigationPoint {
+  sessionId: string;
+  pageId: string;
+  viewport: Viewport;
+  stepId: string | null;
+  lecture: LectureInfo | null;
+  lectureSteps: LectureStep[];
+  selectedIds: string[];
+  selectionBox: BBox | null;
+  tab: SidebarTab;
+  panelOpen: boolean;
+}
 
 export default function App() {
   const [sessions, setSessions] = useState<SessionInfo[]>([]);
@@ -52,6 +71,11 @@ export default function App() {
   const [newSessionFolderId, setNewSessionFolderId] = useState<string | null>(null);
   const [session, setSession] = useState<SessionInfo | null>(null);
   const [pages, setPages] = useState<PageInfo[]>([]);
+  const [pageAction, setPageAction] = useState<{ page: PageInfo; kind: "rename" | "delete"; fromAgent?: boolean } | null>(null);
+  const [pageTitle, setPageTitle] = useState("");
+  const [pageActionError, setPageActionError] = useState("");
+  const [pageActionBusy, setPageActionBusy] = useState(false);
+  const lastDeletedPageRef = useRef("");
   const [activePageId, setActivePageId] = useState<string>("");
   const [elements, setElements] = useState<BoardElement[]>([]);
   const [questions, setQuestions] = useState<QuestionRecord[]>([]);
@@ -59,11 +83,14 @@ export default function App() {
   const [events, setEvents] = useState<BoardEvent[]>([]);
   const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
   const [agentSnap, setAgentSnap] = useState<AgentSnapshot | null>(null);
+  const [reflowing, setReflowing] = useState(false);
   const [loadingBoard, setLoadingBoard] = useState(true);
   const [visualPlaceholder, setVisualPlaceholder] = useState<{ elementId?: string; label: string; bbox?: BBox } | null>(null);
   const [lecture, setLecture] = useState<LectureInfo | null>(null);
   const [lectureSteps, setLectureSteps] = useState<LectureStep[]>([]);
   const [activeStepId, setActiveStepId] = useState<string | null>(null);
+  const [navigationHistory, setNavigationHistory] = useState<BoardNavigationPoint[]>([]);
+  const [boardPrompt, setBoardPrompt] = useState("");
   const [newStepBadge, setNewStepBadge] = useState(0);
   const [sidebarWidth, setSidebarWidth] = useState<number>(() =>
     Math.round(Math.min(460, Math.max(340, window.innerWidth * 0.29)))
@@ -83,7 +110,11 @@ export default function App() {
   const [simStates, setSimStates] = useState<Record<string, Record<string, any>>>({});
   const [simCommands, setSimCommands] = useState<Record<string, Record<string, any>>>({});
   const [quickPlotOpen, setQuickPlotOpen] = useState(false);
-  const [llmSettingsOpen, setLlmSettingsOpen] = useState(false);
+  const [mermaidOpen, setMermaidOpen] = useState(false);
+  const [printOpen, setPrintOpen] = useState(false);
+  const [exportingPdf, setExportingPdf] = useState<string | null>(null);
+  const [printMode, setPrintMode] = useState<{ kind: "lecture" } | { kind: "board"; scope: "current" | "all" | "teacher_only"; activePageId: string }>({ kind: "lecture" });
+  const [llmSettingsOpen, setLlmSettingsOpen] = useState(() => !captureMode && screenshotParams.get("settings") === "ai");
   const [dashboardOpen, setDashboardOpen] = useState(false);
   const [wrapupOpen, setWrapupOpen] = useState(false);
   const [exercises, setExercises] = useState<ExerciseItem[]>([]);
@@ -141,11 +172,16 @@ export default function App() {
   const viewportSaveTimer = useRef<number | undefined>(undefined);
   const laserClearTimer = useRef<number | undefined>(undefined);
   const pointerClearTimer = useRef<number | undefined>(undefined);
+  const recentAgentTimers = useRef(new Map<string, number>());
+  const lectureReplayTimers = useRef<number[]>([]);
+  const lectureNavigationId = useRef(0);
   const stateLoadId = useRef(0);
   const loadedBoardOnce = useRef(false);
   const socketWasConnected = useRef(false);
   const toastTimer = useRef<number | undefined>(undefined);
   const aiTurnAddedCountRef = useRef(0);
+  const blankTurnRef = useRef<{ viewportChange: number } | null>(null);
+  const viewportChangeId = useRef(0);
   const pendingRenderEventIdsRef = useRef<
     Map<string, { eventId?: string; revision: number; sessionId?: string; pageId?: string }>
   >(new Map());
@@ -158,8 +194,9 @@ export default function App() {
 
   const trackPendingAckEvent = useCallback(
     (elementId: string, revision: number, eventId?: string, sessionId?: string, pageId?: string) => {
-      if (!elementId) return;
+      if (!elementId || !eventId) return;
       const map = pendingRenderEventIdsRef.current;
+      if ((map.get(elementId)?.revision ?? -1) > revision) return;
       map.delete(elementId);
       map.set(elementId, { eventId, revision, sessionId, pageId });
       while (map.size > MAX_PENDING_ACK_EVENTS) {
@@ -205,6 +242,17 @@ export default function App() {
     }, action ? 6500 : 2800);
   }, []);
 
+  const emphasizeElements = useCallback((ids: string[], duration = 1100) => {
+    setRecentAgentIds((previous) => [...new Set([...previous, ...ids])]);
+    for (const id of ids) {
+      window.clearTimeout(recentAgentTimers.current.get(id));
+      recentAgentTimers.current.set(id, window.setTimeout(() => {
+        recentAgentTimers.current.delete(id);
+        setRecentAgentIds((previous) => previous.filter((value) => value !== id));
+      }, duration));
+    }
+  }, []);
+
   const focusBBox = useCallback((bbox: BBox, maxZoom = 1.8) => {
     if (!canvasRef.current) return;
     const vp = computeFocusViewport(bbox, canvasRef.current.clientWidth, canvasRef.current.clientHeight, maxZoom);
@@ -238,11 +286,15 @@ export default function App() {
 
   useEffect(() => {
     const pendingEvents = pendingRenderEventIdsRef.current;
+    const recentTimers = recentAgentTimers.current;
     return () => {
       if (viewportSaveTimer.current) window.clearTimeout(viewportSaveTimer.current);
       if (laserClearTimer.current) window.clearTimeout(laserClearTimer.current);
       if (pointerClearTimer.current) window.clearTimeout(pointerClearTimer.current);
       if (toastTimer.current) window.clearTimeout(toastTimer.current);
+      recentTimers.forEach((timer) => window.clearTimeout(timer));
+      recentTimers.clear();
+      lectureReplayTimers.current.forEach((timer) => window.clearTimeout(timer));
       pendingEvents.clear();
     };
   }, []);
@@ -251,11 +303,50 @@ export default function App() {
     const loadId = ++stateLoadId.current;
     setLoadingBoard(true);
     try {
-      const [sessList, folderRes, st] = await Promise.all([
+      const [sessList, folderRes] = await Promise.all([
         api.listSessions(),
         api.listFolders().catch(() => ({ folders: [] })),
-        api.getState(sid, pid),
       ]);
+      if (loadId !== stateLoadId.current) return;
+      const target = sid ? sessList.find((item) => item.id === sid) : undefined;
+      if (!target) {
+        loadedBoardOnce.current = true;
+        sessionRef.current = null;
+        activePageRef.current = "";
+        setSessions(sessList);
+        setFolders(folderRes.folders);
+        setSession(null);
+        setPages([]);
+        setActivePageId("");
+        setElements([]);
+        setQuestions([]);
+        setDocuments([]);
+        setEvents([]);
+        setLecture(null);
+        setLectureSteps([]);
+        setActiveStepId(null);
+        setNavigationHistory([]);
+        setChatMessages([]);
+        setAgentSnap(null);
+        setExercises([]);
+        setSelectedIds([]);
+        setSelectionBox(null);
+        setContextOpen(false);
+        setContextTurn(null);
+        setSimStates({});
+        setSimCommands({});
+        setReplayOpen(false);
+        setReplayPlaying(false);
+        setViewport({ x: 0, y: 0, zoom: 1 });
+        setRightOpen(false);
+        clearPrompt();
+        const url = new URL(window.location.href);
+        url.searchParams.delete("session_id");
+        url.searchParams.delete("page_id");
+        window.history.replaceState(window.history.state, "", url);
+        return;
+      }
+      const st = await api.getState(target.id, target.id === sid ? pid : undefined);
       if (loadId !== stateLoadId.current) return;
       const [evRes, lecRes, chatRes, promptRes, exRes, dashRes] = await Promise.all([
         api.getChanges(st.session.id, 300),
@@ -281,6 +372,8 @@ export default function App() {
         pendingRenderEventIdsRef.current.clear();
         if (sessionChanged) {
           clearPrompt();
+          setNavigationHistory([]);
+          setBoardPrompt("");
           deletedElementIdsRef.current.clear();
         }
       }
@@ -290,6 +383,12 @@ export default function App() {
       setSession(st.session);
       setPages(st.pages);
       setActivePageId(st.activePageId);
+      if (!captureMode) {
+        const url = new URL(window.location.href);
+        url.searchParams.set("session_id", st.session.id);
+        url.searchParams.set("page_id", st.activePageId);
+        window.history.replaceState(window.history.state, "", url);
+      }
       setElements(st.elements);
       for (const el of st.elements) {
         unmarkElementDeleted(st.activePageId, el.id);
@@ -317,6 +416,7 @@ export default function App() {
         setDueReviewCount(dashRes.stats.dueReviewCount || 0);
       }
       if (rememberPage) await api.patchSession(st.session.id, { activePageId: st.activePageId });
+      return st;
     } finally {
       if (loadId === stateLoadId.current) setLoadingBoard(false);
     }
@@ -326,7 +426,7 @@ export default function App() {
     sessionId: session?.id,
     pageId: activePageId,
     showToast,
-    onRefreshState: (sid, pid) => loadState(sid, pid),
+    onRefreshState: async (sid, pid) => { await loadState(sid, pid); },
   });
 
   useEffect(() => {
@@ -336,6 +436,7 @@ export default function App() {
   }, [loadState, showToast]);
 
   const handleViewportChange = useCallback((vp: Viewport) => {
+    viewportChangeId.current += 1;
     setViewport(vp);
     const sid = sessionRef.current?.id;
     if (!sid) return;
@@ -344,6 +445,59 @@ export default function App() {
       api.patchSession(sid, { viewport: vp }).catch(() => {});
     }, VIEWPORT_SAVE_DEBOUNCE_MS);
   }, []);
+
+  const handleReflow = async () => {
+    const canvas = canvasRef.current;
+    if (!canvas || !session || !activePageId || reflowing) return;
+    const sid = session.id;
+    const pid = activePageId;
+    const measurements: Record<string, { revision: number; height: number }> = {};
+    for (const element of elementsRef.current.filter(
+      (el) => !el.hidden && !el.locked && el.author === "agent" && (el.type === "text" || el.type === "sticky")
+    ).slice(0, 500)) {
+      const node = canvas.querySelector<HTMLElement>(`[data-el-id="${CSS.escape(element.id)}"]`);
+      if (!node) continue;
+      const height = element.type === "sticky" && node.firstElementChild instanceof HTMLElement
+        ? node.firstElementChild.offsetHeight + 26 : node.offsetHeight;
+      if (height >= 24 && height <= 10000) measurements[element.id] = { revision: element.revision, height };
+    }
+    setReflowing(true);
+    try {
+      const arranged = await api.reflowPage(sid, pid, {
+        width: Math.max(1220, Math.min(1640, canvas.clientWidth / 0.92 - 64)),
+        currentStepId: activeStepId,
+        measurements,
+      });
+      if (sessionRef.current?.id !== sid || activePageRef.current !== pid) return;
+      if (arranged.focus) {
+        handleViewportChange(computeReadingViewport(arranged.focus, canvas.clientWidth, canvas.clientHeight, 1));
+      }
+      if (arranged.changed) {
+        showToast("Đã sắp xếp phần AI trên trang", {
+          label: "Hoàn tác",
+          onClick: () => { void runUndo("agent", "Đã hoàn tác bố cục", sid, pid); },
+        });
+      } else {
+        showToast(arranged.focus ? "Các khối đã được sắp xếp" : "Trang chưa có khối AI có thể sắp xếp");
+      }
+    } catch (error) {
+      showToast((error as Error).message);
+    } finally {
+      setReflowing(false);
+    }
+  };
+
+  const handlePageDeleted = useCallback((sid: string, pid: string, fallbackPid: string) => {
+    if (sessionRef.current?.id !== sid || lastDeletedPageRef.current === pid) return;
+    lastDeletedPageRef.current = pid;
+    const viewingDeletedPage = activePageRef.current === pid;
+    if (viewingDeletedPage && viewportSaveTimer.current) window.clearTimeout(viewportSaveTimer.current);
+    setPageAction((previous) => previous?.page.id === pid ? null : previous);
+    setPages((previous) => previous.filter((p) => p.id !== pid));
+    setNavigationHistory((previous) => previous.filter((point) => point.pageId !== pid));
+    void loadState(sid, viewingDeletedPage ? fallbackPid : activePageRef.current)
+      .catch((error: Error) => showToast(error.message));
+  }, [loadState, showToast]);
 
   const handleWSMessage = useCallback(
     (msg: { type: string; [key: string]: any }) => {
@@ -359,7 +513,7 @@ export default function App() {
       }
       switch (msg.type) {
         case "element_added":
-          if (msg.element?.pageId === curPage && msg.element?.id) {
+          if (msg.element?.pageId === curPage && msg.element?.sessionId === curSession && msg.element?.id) {
             const incoming = msg.element as BoardElement;
             if (isElementDeleted(curPage, incoming.id)) break;
             const incomingRev = incoming.revision ?? 0;
@@ -378,19 +532,23 @@ export default function App() {
             });
             if (incoming.author === "agent") {
               aiTurnAddedCountRef.current += 1;
-              const eid = String(incoming.id);
-              setRecentAgentIds((prev) => (prev.includes(eid) ? prev : [...prev, eid]));
-              window.setTimeout(() => {
-                setRecentAgentIds((prev) => prev.filter((id) => id !== eid));
-              }, 1100);
+              emphasizeElements([incoming.id]);
             }
           }
           break;
         case "element_updated":
-          if (msg.element?.pageId === curPage && msg.element?.id) {
+          if (msg.element?.pageId === curPage && msg.element?.sessionId === curSession && msg.element?.id) {
             const incoming = msg.element as BoardElement;
             if (isElementDeleted(curPage, incoming.id)) break;
             const incomingRev = incoming.revision ?? 0;
+            const existing = elementsRef.current.find((element) => element.id === incoming.id);
+            if (incomingRev < (existing?.revision ?? 0)) break;
+            if (incoming.type === "simulation" && existing &&
+              JSON.stringify(incoming.meta?.simParams ?? incoming.meta?.state) !==
+              JSON.stringify(existing.meta?.simParams ?? existing.meta?.state)) {
+              setSimStates((previous) => Object.fromEntries(Object.entries(previous).filter(([id]) => id !== incoming.id)));
+              setSimCommands((previous) => Object.fromEntries(Object.entries(previous).filter(([id]) => id !== incoming.id)));
+            }
             trackPendingAckEvent(
               incoming.id,
               incomingRev,
@@ -407,14 +565,16 @@ export default function App() {
             );
           }
           break;
-        case "element_deleted":
-          if (msg.pageId === curPage && msg.id) {
-            markElementDeleted(curPage, String(msg.id));
-            pendingRenderEventIdsRef.current.delete(String(msg.id));
-            setElements((prev) => prev.filter((e) => e.id !== msg.id));
-            setSelectedIds((prev) => prev.filter((id) => id !== msg.id));
+        case "element_deleted": {
+          const deletedId = msg.id ?? msg.elementId;
+          if (msg.pageId === curPage && typeof deletedId === "string") {
+            markElementDeleted(curPage, deletedId);
+            pendingRenderEventIdsRef.current.delete(deletedId);
+            setElements((prev) => prev.filter((e) => e.id !== deletedId));
+            setSelectedIds((prev) => prev.filter((id) => id !== deletedId));
           }
           break;
+        }
         case "page_elements_replaced":
           if (msg.pageId === curPage) {
             const nextElements: BoardElement[] = msg.elements || [];
@@ -452,6 +612,15 @@ export default function App() {
         case "page_updated":
           setPages((prev) => prev.map((p) => (p.id === msg.page.id ? msg.page : p)));
           break;
+        case "page_deletion_requested":
+          if (msg.page?.sessionId === curSession && !captureMode) {
+            setPageActionError("");
+            setPageAction((previous) => previous ?? { page: msg.page, kind: "delete", fromAgent: true });
+          }
+          break;
+        case "page_deleted":
+          handlePageDeleted(msg.sessionId, msg.pageId, msg.fallbackPageId);
+          break;
         case "document_imported":
           if (sessionRef.current && msg.sessionId === curSession) {
             loadState(sessionRef.current.id, curPage).catch(() => {});
@@ -482,6 +651,7 @@ export default function App() {
           if (msg.lecture?.sessionId !== curSession || (msg.lecture?.pageId && msg.lecture.pageId !== curPage)) {
             break;
           }
+          lectureRef.current = msg.lecture;
           setLecture(msg.lecture);
           setLectureSteps([]);
           setActiveStepId(null);
@@ -514,7 +684,7 @@ export default function App() {
           }
           setLectureSteps((prev) => (prev.some((s) => s.stepId === msg.step.stepId) ? prev : [...prev, msg.step]));
           setNewStepBadge((n) => n + 1);
-          showToast(`AI vừa thêm bước giảng mới: ${msg.step.title}`);
+          setActiveStepId((current) => current ?? msg.step.stepId);
           break;
         case "lecture_step_updated":
           if (msg.step?.lectureId && msg.step.lectureId !== lectureRef.current?.id) {
@@ -551,6 +721,9 @@ export default function App() {
           break;
         case "chat_message":
           if (msg.message) {
+            if (msg.message.role === "user") {
+              blankTurnRef.current = elementsRef.current.length === 0 ? { viewportChange: viewportChangeId.current } : null;
+            }
             setChatMessages((prev) => (prev.some((m) => m.id === msg.message.id) ? prev : [...prev, msg.message]));
           }
           break;
@@ -563,6 +736,8 @@ export default function App() {
           if (pointerClearTimer.current) window.clearTimeout(pointerClearTimer.current);
           setTeacherPointer(null);
           const addedCount = aiTurnAddedCountRef.current;
+          const blankTurn = blankTurnRef.current;
+          blankTurnRef.current = null;
           aiTurnAddedCountRef.current = 0;
           if (msg.message) {
             setChatMessages((prev) => prev.some((m) => m.id === msg.message.id)
@@ -570,11 +745,12 @@ export default function App() {
               : [...prev, msg.message]);
           }
           if (addedCount > 0 && curSession && curPage) {
-            if (addedCount >= 2 && followRef.current && canvasRef.current) {
+            if (blankTurn?.viewportChange === viewportChangeId.current && followRef.current && canvasRef.current) {
               const fitted = computeFitViewport(
                 elementsRef.current,
                 canvasRef.current.clientWidth,
-                canvasRef.current.clientHeight
+                canvasRef.current.clientHeight,
+                true
               );
               setViewport(fitted);
             }
@@ -590,13 +766,17 @@ export default function App() {
           break;
         }
         case "chat_cancelled":
-          aiTurnAddedCountRef.current = 0;
-          if (pointerClearTimer.current) window.clearTimeout(pointerClearTimer.current);
-          setTeacherPointer(null);
+          if (!msg.queued) {
+            aiTurnAddedCountRef.current = 0;
+            blankTurnRef.current = null;
+            if (pointerClearTimer.current) window.clearTimeout(pointerClearTimer.current);
+            setTeacherPointer(null);
+          }
           setChatMessages((prev) => prev.map((m) => (m.id === msg.messageId ? { ...m, status: "cancelled" } : m)));
           break;
         case "chat_error":
           aiTurnAddedCountRef.current = 0;
+          blankTurnRef.current = null;
           if (pointerClearTimer.current) window.clearTimeout(pointerClearTimer.current);
           setTeacherPointer(null);
           setChatMessages((prev) =>
@@ -615,11 +795,12 @@ export default function App() {
           break;
         case "session_created":
         case "session_updated":
+          if (msg.session?.id === curSession) setSession(msg.session);
           api.listSessions().then(setSessions).catch(() => {});
           break;
         case "session_deleted":
-          if (msg.sessionId === sessionRef.current?.id && msg.fallbackSessionId) {
-            loadState(msg.fallbackSessionId).catch(() => {});
+          if (msg.sessionId === sessionRef.current?.id) {
+            loadState(msg.fallbackSessionId || undefined).catch(() => {});
           } else {
             api.listSessions().then(setSessions).catch(() => {});
           }
@@ -659,7 +840,14 @@ export default function App() {
           break;
         case "focus_region":
           if (followRef.current && msg.pageId === curPage && msg.bbox) {
-            focusBBox(msg.bbox, 2.0);
+            const canvas = canvasRef.current;
+            if (msg.reading && canvas) {
+              const target = computeReadingViewport(msg.bbox, canvas.clientWidth, canvas.clientHeight, 1);
+              if (msg.persist) handleViewportChange(target);
+              else setViewport(target);
+            } else {
+              focusBBox(msg.bbox, 2.0);
+            }
           }
           break;
         case "exercise_created":
@@ -678,26 +866,23 @@ export default function App() {
           break;
       }
     },
-    [clearPrompt, focusBBox, handlePromptWSMessage, isElementDeleted, loadState, markElementDeleted, runUndo, showToast, trackPendingAckEvent, unmarkElementDeleted]
+    [clearPrompt, emphasizeElements, focusBBox, handlePageDeleted, handlePromptWSMessage, handleViewportChange, isElementDeleted, loadState, markElementDeleted, runUndo, showToast, trackPendingAckEvent, unmarkElementDeleted]
   );
 
-  const { sendAck } = useBoardSocket(handleWSMessage, setWsConnected);
+  const { sendAck, clientId } = useBoardSocket(handleWSMessage, setWsConnected);
 
   const handleElementRenderStatus = useCallback(
     (info: ElementRenderStatusInfo) => {
       const pending = pendingRenderEventIdsRef.current.get(info.elementId);
-      const rev = info.revision ?? pending?.revision;
-      const matchesPending = pending && (info.revision === undefined || pending.revision === info.revision);
+      if (!pending || pending.revision !== info.revision || pending.sessionId !== info.sessionId
+        || pending.pageId !== info.pageId || pending.pageId !== activePageRef.current) return;
       sendAck({
-        eventId: matchesPending ? pending.eventId : undefined,
+        ...pending,
         elementId: info.elementId,
-        revision: rev,
-        sessionId: info.sessionId ?? pending?.sessionId ?? sessionRef.current?.id,
-        pageId: info.pageId ?? pending?.pageId ?? activePageRef.current,
         status: info.status,
         error: info.error ?? null,
       });
-      if (matchesPending && (info.status === "rendered" || info.status === "failed")) {
+      if (info.status === "rendered" || info.status === "failed") {
         pendingRenderEventIdsRef.current.delete(info.elementId);
       }
     },
@@ -725,59 +910,28 @@ export default function App() {
       if (sid) {
         api.patchSession(sid, { selectionIds: ids, selectionBox: box }).catch(() => {});
       }
-      if (ids.length > 0 && lectureSteps.length > 0) {
-        let matchedStep = lectureSteps.find(
-          (st) =>
-            st.elementIds.some((eid) => ids.includes(eid)) ||
-            st.highlightIds.some((hid) => ids.includes(hid))
-        );
-        if (!matchedStep) {
-          const norm = (s: string) => s.replace(/\s+/g, "").toLowerCase();
-          const selEls = elements.filter((e) => ids.includes(e.id));
-          for (const el of selEls) {
-            const needle = norm(el.mathSource || el.content || "");
-            if (needle.length < 4) continue;
-            matchedStep = lectureSteps.find(
-              (st) =>
-                st.formulas.some((f) => {
-                  const nf = norm(f);
-                  return nf.includes(needle) || needle.includes(nf);
-                }) || norm(st.narration).includes(needle.slice(0, 24))
-            );
-            if (matchedStep) break;
-          }
-        }
-        if (matchedStep) {
-          const targetId = `lecture-step-${matchedStep.stepId}`;
-          setActiveStepId(matchedStep.stepId);
-          setRightOpen(true);
-          setSidebarTab("lecture");
-          window.requestAnimationFrame(() => {
-            window.requestAnimationFrame(() => {
-              document.getElementById(targetId)?.scrollIntoView({ behavior: "smooth", block: "center" });
-            });
-          });
-        }
-      }
     },
-    [elements, lectureSteps]
+    []
   );
 
   const handleDeleteElement = useCallback(
     async (id: string) => {
       const curPage = activePageRef.current;
-      if (curPage) markElementDeleted(curPage, id);
-      pendingRenderEventIdsRef.current.delete(id);
-      setElements((prev) => prev.filter((e) => e.id !== id));
-      setSelectedIds((prev) => prev.filter((sid) => sid !== id));
+      const element = elementsRef.current.find((item) => item.id === id);
+      if (!curPage || !element || element.locked || element.type === "pdf_page") return;
       try {
         await api.deleteElement(id, "student");
+        markElementDeleted(curPage, id);
+        pendingRenderEventIdsRef.current.delete(id);
+        if (activePageRef.current === curPage) {
+          setElements((prev) => prev.filter((e) => e.id !== id));
+          setSelectedIds((prev) => prev.filter((sid) => sid !== id));
+        }
       } catch (err: any) {
-        if (curPage) unmarkElementDeleted(curPage, id);
         showToast(`Lỗi xóa đối tượng: ${err.message}`);
       }
     },
-    [markElementDeleted, showToast, unmarkElementDeleted]
+    [markElementDeleted, showToast]
   );
 
   // Global keyboard shortcuts
@@ -897,9 +1051,19 @@ export default function App() {
   }, [replayOpen, replayIdx, replayGroups, events, activePageId, elements]);
 
   const handleAddElement = async (el: Partial<BoardElement>) => {
-    if (!session || !activePageId) return;
     try {
-      const created = await api.createElement(session.id, { ...el, pageId: activePageId });
+      let sid = session?.id;
+      let pageId = activePageId;
+      if (!sid) {
+        if (el.type !== "text" && el.type !== "sticky") return;
+        const board = await api.createSession("Bảng mới", "");
+        sid = board.session.id;
+        const page = await loadState(sid);
+        if (!page) return;
+        pageId = page.activePageId;
+      }
+      if (!pageId) return;
+      const created = await api.createElement(sid, { ...el, pageId });
       if (activePageRef.current === created.pageId) {
         setElements((prev) => (prev.some((p) => p.id === created.id) ? prev : [...prev, created]));
       }
@@ -938,62 +1102,105 @@ export default function App() {
     api.patchElement(id, { width, height }, "student").catch((err: Error) => showToast(`Lỗi lưu kích thước: ${err.message}`));
   };
 
-  const handleSelectLectureStep = async (step: LectureStep, replay = false) => {
-    setActiveStepId(step.stepId);
-    if (lecture) {
-      api.patchLectureState(lecture.id, { currentStepId: step.stepId }).catch(() => {});
-    }
-    const targetIds = step.highlightIds.length ? step.highlightIds : step.elementIds;
+  const recordBoardPosition = () => {
+    if (!session) return;
+    const point: BoardNavigationPoint = {
+      sessionId: session.id, pageId: activePageId, viewport, stepId: activeStepId,
+      lecture, lectureSteps, selectedIds, selectionBox, tab: sidebarTab, panelOpen: rightOpen,
+    };
+    setNavigationHistory((history) => [...history.slice(-7), point]);
+  };
 
-    // Cross-page navigation: if target element belongs to another page, switch to it first
-    let currentElements = elements;
-    if (targetIds.length > 0 && session && !targetIds.some((id) => currentElements.some((el) => el.id === id))) {
-      for (const pg of pages) {
-        if (pg.id === activePageId) continue;
-        try {
-          const res = await api.getElements(session.id, pg.id);
-          if (res.elements.some((el) => targetIds.includes(el.id))) {
-            setActivePageId(pg.id);
-            api.patchSession(session.id, { activePageId: pg.id }).catch(() => {});
-            setElements(res.elements);
-            currentElements = res.elements;
-            showToast(`Đã chuyển sang trang "${pg.title}"`);
-            break;
-          }
-        } catch {
-          // ignore page fetch error
+  const openStepExplanation = (step: LectureStep) => {
+    if (!rightOpen || sidebarTab !== "lecture" || activeStepId !== step.stepId) recordBoardPosition();
+    setContextOpen(false);
+    setActiveStepId(step.stepId);
+    setRightOpen(true);
+    setSidebarTab("lecture");
+    if (lecture) void api.patchLectureState(lecture.id, { currentStepId: step.stepId }).catch(() => {});
+    window.requestAnimationFrame(() => {
+      document.getElementById("lecture-step-" + step.stepId)?.scrollIntoView({ block: "start", inline: "nearest" });
+    });
+  };
+
+  const returnToBoardPosition = async () => {
+    const point = navigationHistory[navigationHistory.length - 1];
+    if (!point || point.sessionId !== session?.id) return;
+    const operation = ++lectureNavigationId.current;
+    setNavigationHistory((history) => history.slice(0, -1));
+    try {
+      const restored = point.pageId !== activePageId
+        ? await loadState(point.sessionId, point.pageId, true)
+        : null;
+      if (operation !== lectureNavigationId.current || point.sessionId !== sessionRef.current?.id) return;
+      const existingIds = new Set((restored?.elements ?? elementsRef.current).map((element) => element.id));
+      handleSelect(point.selectedIds.filter((id) => existingIds.has(id)), point.selectionBox, false);
+      handleViewportChange(point.viewport);
+      if (restored) {
+        setLecture(point.lecture);
+        setLectureSteps(point.lectureSteps);
+      }
+      setActiveStepId(point.stepId);
+      setSidebarTab(point.tab);
+      setRightOpen(point.panelOpen);
+      if (point.lecture && point.stepId) {
+        void api.patchLectureState(point.lecture.id, { currentStepId: point.stepId }).catch(() => {});
+      }
+    } catch (error) {
+      showToast((error as Error).message);
+    }
+  };
+
+  const handleSelectLectureStep = async (step: LectureStep, replay = false) => {
+    if (!session || !lecture) return;
+    const operation = ++lectureNavigationId.current;
+    const loadedGeneration = stateLoadId.current;
+    lectureReplayTimers.current.forEach((timer) => window.clearTimeout(timer));
+    lectureReplayTimers.current = [];
+    recordBoardPosition();
+    setActiveStepId(step.stepId);
+    void api.patchLectureState(lecture.id, { currentStepId: step.stepId }).catch(() => {});
+    const targetIds = [...new Set([...step.highlightIds, ...step.elementIds])];
+    let targetElements = elements.filter((element) => !element.hidden && targetIds.includes(element.id));
+
+    try {
+      if (targetIds.length && !targetElements.length) {
+        const found = await api.locateElements(session.id, targetIds);
+        if (operation !== lectureNavigationId.current || loadedGeneration !== stateLoadId.current
+          || sessionRef.current?.id !== session.id) return;
+        const destination = targetIds.map((id) => found.locations[id]).find(Boolean);
+        if (destination && destination !== activePageId) {
+          const state = await loadState(session.id, destination, true);
+          if (!state || operation !== lectureNavigationId.current || sessionRef.current?.id !== session.id) return;
+          targetElements = state.elements.filter((element) => !element.hidden && targetIds.includes(element.id));
+          setLecture(lecture);
+          setLectureSteps(lectureSteps);
+          setActiveStepId(step.stepId);
         }
       }
-    }
 
-    if (followTeacher && step.focusBBox) {
-      focusBBox(step.focusBBox, 1.8);
-    } else if (followTeacher && targetIds.length > 0) {
-      const targetEls = currentElements.filter((el) => targetIds.includes(el.id));
-      if (targetEls.length > 0) {
-        const minX = Math.min(...targetEls.map((el) => el.x));
-        const minY = Math.min(...targetEls.map((el) => el.y));
-        const maxX = Math.max(...targetEls.map((el) => el.x + (el.width || 120)));
-        const maxY = Math.max(...targetEls.map((el) => el.y + (el.height || 60)));
-        focusBBox({ x: minX, y: minY, width: Math.max(80, maxX - minX), height: Math.max(60, maxY - minY) }, 1.15);
+      if (!targetElements.length) {
+        if (step.focusBBox && !targetIds.length && lecture.pageId === activePageId && followTeacher) focusBBox(step.focusBBox, 1.8);
+        return;
       }
-    }
-
-    if (replay && step.elementIds.length > 0) {
-      showToast(`Đang xem lại ${step.elementIds.length} thành phần của bước: ${step.title}`);
-      setSelectedIds([]);
-      step.elementIds.forEach((eid, idx) => {
-        window.setTimeout(() => {
-          setSelectedIds((prev) => (prev.includes(eid) ? prev : [...prev, eid]));
-          if (idx === step.elementIds.length - 1 && targetIds.length) {
-            window.setTimeout(() => setSelectedIds(targetIds), 600);
-          }
-        }, idx * 450);
-      });
-      return;
-    }
-    if (targetIds.length) {
-      setSelectedIds(targetIds);
+      if (followTeacher && canvasRef.current) {
+        const boxes = targetElements.map(getElementBBox);
+        const x = Math.min(...boxes.map((box) => box.x));
+        const y = Math.min(...boxes.map((box) => box.y));
+        const width = Math.max(...boxes.map((box) => box.x + box.width)) - x;
+        const height = Math.max(...boxes.map((box) => box.y + box.height)) - y;
+        setViewport(computeReadingViewport({ x, y, width, height }, canvasRef.current.clientWidth, canvasRef.current.clientHeight));
+      }
+      if (window.innerWidth < 900) setRightOpen(false);
+      if (replay) {
+        lectureReplayTimers.current = targetElements.map((element, index) =>
+          window.setTimeout(() => emphasizeElements([element.id], 1500), index * 350)
+        );
+      } else {
+        emphasizeElements(targetElements.map((element) => element.id), 1800);
+      }
+    } catch (error) {
+      showToast((error as Error).message);
     }
   };
 
@@ -1064,7 +1271,56 @@ export default function App() {
   };
 
   const selectedElement = selectedIds.length === 1 ? elements.find((element) => element.id === selectedIds[0]) : undefined;
+  const removeBoardBlock = (id: string) => {
+    if (selectedElement?.id === id) handleSelect([], null, false);
+    void handleDeleteElement(id);
+  };
+  const handleBoardSelect = (ids: string[], box: BBox | null, open: boolean, objectClick?: boolean) => {
+    handleSelect(ids, box, open);
+    if (!objectClick || ids.length !== 1) return;
+    const related = findLectureLinks(lectureSteps, elements.filter((element) => element.id === ids[0]), activeStepId);
+    const focus = related.filter((step) => step.highlightIds.includes(ids[0]));
+    const target = related.length === 1 ? related[0] : focus.length === 1 ? focus[0] : undefined;
+    if (target) openStepExplanation(target);
+    else if (related.length) setContextOpen(true);
+  };
+  const folderTrail = useMemo(() => {
+    const byId = new Map(folders.map((folder) => [folder.id, folder]));
+    const names: string[] = [];
+    let folderId = session?.folderId;
+    const visited = new Set<string>();
+    while (folderId && !visited.has(folderId)) {
+      visited.add(folderId);
+      const folder = byId.get(folderId);
+      if (!folder) break;
+      names.unshift(folder.name);
+      folderId = folder.parentId;
+    }
+    return names.join(" / ");
+  }, [folders, session?.folderId]);
   const contextBox = selectedElement && !selectionBox ? getElementBBox(selectedElement) : selectionBox;
+  const selectedObjects = elements.filter((element) => selectedIds.includes(element.id) && !element.hidden);
+  const links = findLectureLinks(lectureSteps, selectedObjects, activeStepId);
+  const focusedLinks = links.filter((step) => step.highlightIds.some((id) => selectedIds.includes(id)));
+  const primaryLink = links.length === 1 ? links[0] : focusedLinks.length === 1 ? focusedLinks[0] : undefined;
+  const contextAnswer = contextTurn && chatMessages.find(
+    (message) => message.role === "assistant" && message.requestId === contextTurn.requestId,
+  );
+  const contextWasCancelled = Boolean(contextTurn && chatMessages.some(
+    (message) => message.requestId === contextTurn.requestId && message.status === "cancelled",
+  ));
+  const saveExplanation = contextTurn && contextAnswer?.status === "completed" && primaryLink
+    ? { step: primaryLink, id: `inline_${contextAnswer.id}`, title: contextTurn.prompt.slice(0, 140), content: contextAnswer.content }
+    : null;
+  const contextKind: ContextKind = selectedObjects.some((element) => element.type === "graph")
+    ? "graph"
+    : selectedObjects.some((element) => element.type === "simulation")
+      ? "simulation"
+      : selectedObjects.some((element) => element.type === "image") || (selectionBox && pages.find((page) => page.id === activePageId)?.documentId)
+        ? "document"
+        : selectedElement?.type === "formula"
+          ? "formula"
+          : selectedObjects.some((element) => element.author === "student") ? "student" : "concept";
 
   const handleSendChat = async (
     prompt: string,
@@ -1101,10 +1357,12 @@ export default function App() {
         requestId: reqId,
         context: {
           pageId: activePageId,
+          clientId,
           selectedIds,
           selectionBox: contextBox,
           ...(attachedElements.length ? { attachedElements } : {}),
           currentStepId: activeStepId,
+          lectureId: lecture?.id,
           lectureTitle: lecture?.title,
           ...(Object.keys(liveSimStates).length ? { activeSimStates: liveSimStates } : {}),
           ...(extraContext || {}),
@@ -1125,7 +1383,14 @@ export default function App() {
     if (!session || !activePageId || loadingBoard || !contextBox) return;
     const requestId = `req_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
     setContextTurn({ requestId, prompt, actionType });
-    if (!await handleSendChat(prompt, { actionType, inlineBoard: true }, requestId)) {
+    const linkedStep = primaryLink || links.find((step) => step.stepId === activeStepId);
+    const previousStep = linkedStep ? lectureSteps[lectureSteps.indexOf(linkedStep) - 1] : undefined;
+    if (!await handleSendChat(prompt, {
+      actionType,
+      inlineBoard: true,
+      contextualFollowup: contextTurn?.prompt,
+      ...(linkedStep ? { currentStepId: linkedStep.stepId, previousStepId: previousStep?.stepId } : {}),
+    }, requestId)) {
       setContextTurn((current) => current?.requestId === requestId
         ? { ...current, error: "Chưa gửi được câu hỏi. Bạn có thể thử lại." }
         : current);
@@ -1153,7 +1418,7 @@ export default function App() {
     }
     if (sessionRef.current?.id === session.id) {
       const page = activePageRef.current === pageAtImport ? importedPage || pageAtImport : activePageRef.current;
-      await loadState(session.id, page).catch((error: Error) => showToast(error.message));
+      await loadState(session.id, page, Boolean(importedPage && page === importedPage)).catch((error: Error) => showToast(error.message));
     }
   }, [activePageId, loadState, session, showToast]);
 
@@ -1204,13 +1469,16 @@ export default function App() {
   };
 
   const handleExportPdf = async (mode: "current" | "all" | "teacher_only") => {
-    if (!session || !activePageId) return;
+    if (!session || !activePageId || exportingPdf) return;
+    setExportingPdf("Đang xuất PDF bảng trắng…");
     try {
       const res = await api.exportPdf(session.id, activePageId, mode);
       downloadFile(res.url, res.filename);
       showToast(`Đã xuất ${res.filename}`);
     } catch (err: any) {
       showToast(`Lỗi xuất PDF: ${err.message}`);
+    } finally {
+      setExportingPdf(null);
     }
   };
 
@@ -1251,16 +1519,6 @@ export default function App() {
         const srcWin = event.source as Window | null;
         srcWin?.postMessage({ type: "wb_sim_theme", theme: dark ? "dark" : "light" }, window.location.origin);
         const elementId = source.dataset.simId;
-        if (elementId) {
-          const targetEl = elementsRef.current.find((el) => el.id === elementId);
-          handleElementRenderStatus({
-            elementId,
-            revision: targetEl?.revision,
-            sessionId: targetEl?.sessionId ?? sessionRef.current?.id,
-            pageId: targetEl?.pageId ?? activePageRef.current,
-            status: "rendered",
-          });
-        }
         if (msg.state && typeof msg.state === "object" && elementId) {
           setSimStates((prev) => ({ ...prev, [elementId]: { ...msg.state, simKey: String(msg.simId) } }));
         }
@@ -1270,7 +1528,7 @@ export default function App() {
     };
     window.addEventListener("message", onMessage);
     return () => window.removeEventListener("message", onMessage);
-  }, [dark, handleElementRenderStatus]);
+  }, [dark]);
 
   useEffect(() => {
     document.querySelectorAll("iframe").forEach((frame) => {
@@ -1328,6 +1586,9 @@ export default function App() {
         onOpenDashboard={() => setDashboardOpen(true)}
         onOpenWrapup={() => setWrapupOpen(true)}
         onOpenSessions={() => setSessionsModalOpen(true)}
+        onOpenHome={session ? () => {
+          void loadState().catch((error: Error) => showToast(error.message));
+        } : undefined}
         onNewSession={() => setNewSessionOpen(true)}
         onSelectPage={(pid) => {
           if (!session) return;
@@ -1337,6 +1598,15 @@ export default function App() {
           if (!session) return;
           const pg = await api.addPage(session.id);
           await loadState(session.id, pg.id);
+        }}
+        onRenamePage={(page) => {
+          setPageTitle(page.title);
+          setPageActionError("");
+          setPageAction({ page, kind: "rename" });
+        }}
+        onDeletePage={(page) => {
+          setPageActionError("");
+          setPageAction({ page, kind: "delete" });
         }}
         onChangeBg={async (bg: BackgroundType) => {
           if (!activePageId) return;
@@ -1371,7 +1641,7 @@ export default function App() {
         onOpenLLMSettings={() => setLlmSettingsOpen(true)}
       />}
 
-      <div className="studio-workspace" aria-busy={loadingBoard} data-board-ready={session && !loadingBoard ? activePageId : undefined}>
+      <div className="studio-workspace" aria-busy={loadingBoard} data-board-ready={loadingBoard ? undefined : activePageId || "empty"}>
         <main className="studio-paper-area" ref={paperRef}>
           {!captureMode && (
             <ToolbarLeft
@@ -1397,9 +1667,28 @@ export default function App() {
               <header className="studio-board-bar">
                 <div className="studio-board-page">
                   <h1>{activePage?.title || "Bảng trắng"}</h1>
-                  <p>{tool === "question_pen" ? "Khoanh vùng bạn muốn hỏi" : selectedIds.length ? `Đã chọn ${selectedIds.length} đối tượng` : boardToolName(tool)}</p>
+                  <p className="truncate" title={folderTrail || undefined}>
+                    {tool === "question_pen" ? "Khoanh vùng bạn muốn hỏi" : selectedIds.length
+                      ? `Đã chọn ${selectedIds.length} đối tượng` : folderTrail || boardToolName(tool)}
+                  </p>
                 </div>
                 <div className="studio-board-actions">
+                  {session && elements.some((el) => el.author === "agent" && !el.hidden && !el.locked) && (
+                    <button type="button" className="studio-button" aria-label="Sắp xếp lại bảng"
+                      title="Sắp xếp các khối AI trên trang này"
+                      disabled={reflowing || Boolean(agentSnap?.activeRequestId &&
+                        !["IDLE", "READY", "COMPLETED", "CANCELLED", "ERROR", "WAITING_FOR_STUDENT"].includes(agentSnap.status))}
+                      onClick={() => void handleReflow()}>
+                      {reflowing ? <Loader2 size={16} className="animate-spin" /> : <LayoutGrid size={16} />}
+                      <span className="hidden xl:inline">Sắp xếp</span>
+                    </button>
+                  )}
+                  {session && (
+                    <button type="button" className="studio-icon" aria-label="Chèn sơ đồ Mermaid" title="Chèn sơ đồ Mermaid"
+                      onClick={() => setMermaidOpen(true)}>
+                      <GitBranch size={16} />
+                    </button>
+                  )}
                   <button type="button" className="studio-button" onClick={() => setQuickPlotOpen(true)}>
                     <ChartNoAxesCombined size={16} /> Đồ thị
                   </button>
@@ -1416,7 +1705,7 @@ export default function App() {
             )}
             <div className="studio-canvas-wrap">
           <WhiteboardCanvas
-            elements={replayElements}
+            elements={captureMode && captureAuthorOnly ? replayElements.filter((el) => el.author === "agent" || el.author === "system") : replayElements}
             viewport={viewport}
             background={activePage?.background || "grid"}
             dark={dark}
@@ -1440,8 +1729,8 @@ export default function App() {
             onMovePointsCommit={handleMovePointsCommit}
             onResizeElementPreview={handleResizeElementPreview}
             onResizeElementCommit={handleResizeElementCommit}
-            onDeleteElement={handleDeleteElement}
-            onSelect={handleSelect}
+            onDeleteElement={removeBoardBlock}
+            onSelect={handleBoardSelect}
             onEditFormula={(el) => setFormulaModal({ open: true, x: el.x, y: el.y, editEl: el })}
             onLaserMove={(wx, wy) => setLaserPoint({ x: wx, y: wy })}
             onOpenFormulaAt={(wx, wy) => setFormulaModal({ open: true, x: wx, y: wy })}
@@ -1452,21 +1741,60 @@ export default function App() {
             onElementRenderStatus={handleElementRenderStatus}
           />
 
+          {!captureMode && !loadingBoard && !replayOpen && tool === "select" && selectedElement && contextBox &&
+            selectedElement.type !== "simulation" && selectedElement.type !== "graph" &&
+            (!contextOpen || (!selectedElement.locked && selectedElement.type !== "pdf_page")) && (
+            <div className="studio-selected-actions"
+              style={{
+                left: `clamp(5px, ${viewport.x + (contextBox.x + contextBox.width) * viewport.zoom - 63}px, calc(100% - 68px))`,
+                top: `clamp(5px, ${viewport.y + contextBox.y * viewport.zoom - 35}px, calc(100% - 37px))`,
+              }}>
+              {!contextOpen && (
+                <button type="button" className="studio-icon" aria-label="Hỏi AI về khối này" title="Hỏi AI về khối này"
+                  onClick={() => setContextOpen(true)}><MessageSquare size={15} /></button>
+              )}
+              {!selectedElement.locked && selectedElement.type !== "pdf_page" && (
+                <button type="button" className="studio-icon studio-remove-block" aria-label="Xóa khối này" title="Xóa khối này"
+                  onClick={() => removeBoardBlock(selectedElement.id)}><X size={16} /></button>
+              )}
+            </div>
+          )}
+
           {!captureMode && !loadingBoard && !replayOpen && session && activePageId &&
             elements.length === 0 && !selectionBox && tool === "select" && (
             <div className="studio-board-start">
-              <div className="studio-board-start-content">
-                <h2>Trang này còn trống</h2>
-                <div className="studio-board-start-actions">
-                  <button type="button" className="studio-button studio-primary" onClick={() => setTool("pen")}>
-                    <Pen size={16} /> Vẽ lên bảng
-                  </button>
-                  <button type="button" className="studio-button" onClick={() => { setSidebarTab("chat"); setRightOpen(true); }}>
-                    <MessageSquare size={16} /> Hỏi AI
+              {!rightOpen && <form className="studio-board-start-content" onSubmit={(event) => {
+                event.preventDefault();
+                const prompt = boardPrompt.trim();
+                if (!prompt) return;
+                setSidebarTab("chat");
+                setRightOpen(true);
+                void handleSendChat(prompt, { startLearning: true }).then((sent) => { if (sent) setBoardPrompt(""); });
+              }}>
+                <label htmlFor="board-first-prompt">Hôm nay bạn muốn tìm hiểu điều gì?</label>
+                <div className="studio-board-start-input">
+                  <input id="board-first-prompt" value={boardPrompt} onChange={(event) => setBoardPrompt(event.target.value)}
+                    placeholder="Ví dụ: Đạo hàm là gì?" />
+                  <button type="submit" className="studio-button studio-primary" aria-label="Gửi câu hỏi" disabled={!boardPrompt.trim()}>
+                    <Send size={17} />
                   </button>
                 </div>
-              </div>
+                <div className="studio-board-start-actions">
+                  <button type="button" className="studio-button" onClick={() => fileInputRef.current?.click()}>
+                    <Paperclip size={15} /> Thêm ảnh hoặc PDF
+                  </button>
+                  <button type="button" className="studio-button" onClick={() => setTool("pen")}>
+                    <Pen size={15} /> Vẽ lên bảng
+                  </button>
+                </div>
+              </form>}
             </div>
+          )}
+
+          {!captureMode && !rightOpen && navigationHistory.length > 0 && (
+            <button type="button" className="studio-button studio-board-back" onClick={() => void returnToBoardPosition()}>
+              Quay lại
+            </button>
           )}
 
           {!captureMode && !loadingBoard && !replayOpen && contextOpen && contextBox && (
@@ -1475,11 +1803,31 @@ export default function App() {
               box={contextBox}
               viewport={viewport}
               selectedCount={selectedIds.length}
-              turn={contextTurn ? {
-                ...contextTurn,
-                answer: chatMessages.find((message) => message.role === "assistant" && message.requestId === contextTurn.requestId),
-              } : undefined}
+              kind={contextKind}
+              explanations={links.map((step) => ({ id: step.stepId, title: step.title, primary: step.stepId === primaryLink?.stepId }))}
+              turn={contextTurn ? { ...contextTurn, answer: contextAnswer || undefined, cancelled: contextWasCancelled } : undefined}
               onAsk={handleAsk}
+              explanationSaved={Boolean(saveExplanation?.step.explanations.some((block) => block.id === saveExplanation.id))}
+              onSaveExplanation={saveExplanation ? () => {
+                const { step, id, title, content } = saveExplanation;
+                void api.addLectureExplanation(step.lectureId, step.stepId, { id, title, content })
+                  .then((updated) => {
+                    if (lectureRef.current?.id === updated.lectureId) {
+                      setLectureSteps((previous) => previous.map((item) => item.id === updated.id ? updated : item));
+                    }
+                  })
+                  .catch((error: Error) => showToast(error.message));
+              } : undefined}
+              onCancel={() => {
+                if (!session || !contextTurn) return;
+                void api.cancelClassroomTask(session.id, contextTurn.requestId)
+                  .then((result) => { if (!result.ok && result.message) showToast(result.message); })
+                  .catch((error: Error) => showToast(error.message));
+              }}
+              onOpenExplanation={(id) => {
+                const step = links.find((candidate) => candidate.stepId === id);
+                if (step) openStepExplanation(step);
+              }}
               onOpenChat={() => {
                 setContextOpen(false);
                 setSidebarTab("chat");
@@ -1498,11 +1846,29 @@ export default function App() {
             />
           )}
 
-          {!session && !loadingBoard && (
-            <button className="absolute left-1/2 top-1/2 z-20 -translate-x-1/2 rounded-lg bg-blue-700 px-4 py-2 text-sm text-white"
-              onClick={() => loadState().catch((error: Error) => showToast(error.message))}>
-              Tải lại bảng
-            </button>
+          {!captureMode && !session && !loadingBoard && tool !== "text" && tool !== "sticky" && (
+            <div className="studio-board-start">
+              <div className="studio-board-start-content">
+                <h2 className="text-lg font-semibold">Bảng trống</h2>
+                <div className="studio-board-start-actions">
+                  <button type="button" className="studio-button studio-primary" onClick={() => {
+                    setNewSessionFolderId(null);
+                    setNewSessionOpen(true);
+                  }}>Tạo bài học</button>
+                  <button type="button" className="studio-button" onClick={async () => {
+                    if (loadingBoard) return;
+                    setLoadingBoard(true);
+                    try {
+                      const created = await api.createSession("Bảng mới", "");
+                      await loadState(created.session.id);
+                    } catch (error) {
+                      setLoadingBoard(false);
+                      showToast((error as Error).message);
+                    }
+                  }}>Mở bảng để vẽ</button>
+                </div>
+              </div>
+            </div>
           )}
             </div>
           </div>
@@ -1514,7 +1880,10 @@ export default function App() {
         <RightPanel
             open={rightOpen}
             tab={sidebarTab}
-            onTabChange={setSidebarTab}
+            onTabChange={(tab) => {
+              setSidebarTab(tab);
+              if (tab !== "chat") setContextOpen(false);
+            }}
             onClose={() => {
               setRightOpen(false);
               document.getElementById("classroom-sidebar-toggle")?.focus();
@@ -1522,7 +1891,9 @@ export default function App() {
             renderChat={(visible) => (
               <ChatSidebar
                 key={session?.id}
-                messages={chatMessages}
+                messages={contextOpen && contextTurn
+                  ? chatMessages.filter((message) => message.requestId !== contextTurn.requestId)
+                  : chatMessages}
                 agent={agentSnap}
                 ready={Boolean(session && activePageId && !loadingBoard)}
                 visible={visible}
@@ -1582,6 +1953,7 @@ export default function App() {
             onStartResize={handleStartResize}
             onClearNewBadge={() => setNewStepBadge(0)}
             onSelectStep={handleSelectLectureStep}
+            onReturnToBoard={navigationHistory.length ? () => void returnToBoardPosition() : undefined}
             onChangeReadingMode={(mode) => {
               if (!lecture) return;
               setLecture({ ...lecture, readingMode: mode });
@@ -1616,10 +1988,21 @@ export default function App() {
               api.patchLectureState(lecture.id, { scrollY }).catch(() => {});
             }}
             onExportLecture={async (format) => {
-              if (!lecture) return;
-              const res = await api.exportLecture(lecture.id, format);
-              window.open(res.url, "_blank");
-              showToast(`Đã xuất bài giảng ${format.toUpperCase()}: ${res.filename}`);
+              if (!lecture || (format === "pdf" && exportingPdf)) return;
+              if (format === "pdf") {
+                setExportingPdf("Đang xuất PDF bài giảng…");
+              }
+              try {
+                const res = await api.exportLecture(lecture.id, format);
+                downloadFile(res.url, res.filename);
+                showToast(`Đã xuất bài giảng ${format.toUpperCase()}: ${res.filename}`);
+              } catch (err: any) {
+                showToast(`Lỗi xuất bài giảng: ${err.message}`);
+              } finally {
+                if (format === "pdf") {
+                  setExportingPdf(null);
+                }
+              }
             }}
             onCopyToast={showToast}
             onOpenWrapup={() => setWrapupOpen(true)}
@@ -1627,12 +2010,7 @@ export default function App() {
               if (!session) return;
               setRightOpen(true);
               setSidebarTab("chat");
-              void handleSendChat(
-                `Hãy dạy bài "${session.title}" (môn ${session.subject}):\n` +
-                `1. Tạo Lecture Script (create_lecture + 3-4 bước add_lecture_step trình bày khoa học, tách đoạn ngắn và gạch đầu dòng).\n` +
-                `2. Vẽ các khối trực giác, công thức/sơ đồ/đồ thị hoặc mô phỏng phù hợp lên bảng không chồng chéo và gắn elementIds vào từng bước.\n` +
-                `3. Tạo 2 bài tập thực hành tự chấm đưa vào tab Luyện tập (create_exercise).`
-              );
+              void handleSendChat(`Hãy dạy mình về "${session.title}".`, { subject: session.subject });
             }}
             onEmbedSimulation={async (title, url, simKey, initialState, registryId) => {
               if (!canvasRef.current) return false;
@@ -1640,16 +2018,17 @@ export default function App() {
               const height = 520;
               const x = (canvasRef.current.clientWidth / 2 - viewport.x) / viewport.zoom - width / 2;
               const y = (canvasRef.current.clientHeight / 2 - viewport.y) / viewport.zoom - height / 2;
+              const box = placeBoardWidget(elements, { x, y, width, height });
               const created = await handleAddElement({
                 type: "simulation",
                 author: "system",
-                x, y, width, height,
+                ...box,
                 content: url,
                 meta: { title, simKey, registryId, ...(initialState ? { simParams: initialState } : {}) },
               });
               if (!created) return false;
               if (window.innerWidth < 900) setRightOpen(false);
-              focusBBox({ x, y, width, height }, 1);
+              focusBBox(box, 1);
               showToast(`Đã chèn mô phỏng: ${title}`);
               return true;
             }}
@@ -1660,30 +2039,31 @@ export default function App() {
                 if (window.innerWidth < 900) setRightOpen(false);
               }).catch((error: Error) => showToast(error.message));
             }}
-            onSubmitExercise={async (exerciseId, answer) => {
-              const res = await api.submitExercise(exerciseId, answer);
+            onSubmitExercise={async (exerciseId, answer, method) => {
+              const res = await api.submitExercise(exerciseId, answer, method);
               if (res.exercise) {
                 setExercises((prev) => prev.map((e) => (e.id === res.exercise.id ? res.exercise : e)));
-                showToast(
-                  res.exercise.verdict === "correct"
-                    ? "Chính xác! Đã kiểm chứng bài làm."
-                    : "Đã chấm bài tập, xem phản hồi bên dưới."
-                );
               }
             }}
             onRequestExercises={(difficulty) => {
               setRightOpen(true);
               setSidebarTab("chat");
               void handleSendChat(
-                `Hãy tạo ${difficulty} cho chủ đề "${session?.title || "hiện tại"}" và dùng tool create_exercise (kèm expectedSolution để chấm tự động bằng SymPy) đưa vào tab Luyện tập.`
+                `Cho mình ${difficulty} để luyện chủ đề đang học.`,
+                { actionType: "practice", topic: lecture?.title || session?.title }
               );
             }}
-            onAskExerciseHelp={(ex) => {
-              setRightOpen(true);
+            onAskExerciseHelp={(ex, action) => {
               setSidebarTab("chat");
-              void handleSendChat(
-                `Hãy hướng dẫn giải chi tiết bài tập sau (và chỉ lỗi nếu có trong đáp án "${ex.studentAnswer || "chưa làm"}"):\n${ex.promptMd}`
-              );
+              setRightOpen(true);
+              const request = action === "similar" ? "Cho mình một bài tương tự."
+                : action === "hint" ? "Cho mình một gợi ý tiếp theo, đừng cho đáp án."
+                  : "Cho mình xem lời giải từng bước, có thể minh họa trên bảng khi hữu ích.";
+              const attempt = action !== "similar" && ex.studentAnswer ? `\nĐáp án của mình: ${ex.studentAnswer}` : "";
+              const method = action !== "similar" && ex.studentMethod ? `\nCách làm của mình: ${ex.studentMethod}` : "";
+              void handleSendChat(`${request}\nBài tập: ${ex.promptMd}${attempt}${method}`, {
+                actionType: action === "similar" ? "practice" : action === "solution" ? "solve_problem" : "hint",
+              });
             }}
         />
       </div>
@@ -1738,22 +2118,22 @@ export default function App() {
 
       <NewSessionModal
         open={newSessionOpen}
-        dark={dark}
         onCreate={async (title, subject, options) => {
-          const res = await api.createSession(title, subject, newSessionFolderId);
+          const organizeLesson = Boolean(options.prompt && !newSessionFolderId && !subject);
+          const res = await api.createSession(title, subject, newSessionFolderId, options.prompt || undefined);
           setNewSessionFolderId(null);
           let targetPageId: string | undefined = res.pages?.[0]?.id;
-          let attachedInfo = "";
-          if (options?.attachmentFile) {
+          let importedAttachment: string | undefined;
+          let importedImage: BoardElement | undefined;
+          if (options.attachmentFile) {
             showToast(`Đang nhập ${options.attachmentFile.name}…`);
             try {
               const imp = await api.importDocument(res.session.id, options.attachmentFile, {
                 pageRange: options.pageRange,
               });
               targetPageId = imp.pages?.[0]?.id ?? targetPageId;
-              attachedInfo = `\nTài liệu đính kèm đã nhập vào bài: "${options.attachmentFile.name}"${
-                imp.pageCount ? ` (${imp.pageCount} trang, dùng search_documents để tra cứu nội dung)` : ""
-              }.`;
+              importedAttachment = options.attachmentFile.name;
+              importedImage = imp.element;
               if (imp.truncated) {
                 showToast(`Đã nhập ${imp.importedPages}/${imp.pageCount} trang từ ${options.attachmentFile.name}.`);
               }
@@ -1761,24 +2141,25 @@ export default function App() {
               showToast(`Lỗi nhập tệp đính kèm: ${err.message}`);
             }
           }
-          await loadState(res.session.id, targetPageId);
-          if (options?.autoTeach) {
+          await loadState(res.session.id, targetPageId, true);
+          if (options.prompt) {
             setRightOpen(true);
             setSidebarTab("chat");
-            const goalPart = options.goal ? `\nYêu cầu thêm: ${options.goal}` : "";
-            const autoPrompt =
-              `Hãy soạn và giảng bài mới về chủ đề "${title}" (môn ${subject}, mức độ: ${options.level}).${attachedInfo}${goalPart}\n` +
-              `1. Dùng create_lecture + 3-4 bước add_lecture_step (trình bày khoa học, gạch đầu dòng rõ ý, công thức để trong formulas).\n` +
-              `2. Vẽ trực quan lên bảng (ghi chú trực giác, công thức/sơ đồ/đồ thị hoặc mô phỏng phù hợp, không chồng chéo) và gắn elementIds.\n` +
-              `3. Tạo 2 bài tập thực hành tự chấm trong tab Luyện tập (create_exercise).`;
             const sendAutoTeach = async () => {
               try {
                 await api.sendClassroomChat({
                   sessionId: res.session.id,
                   pageId: targetPageId,
-                  prompt: autoPrompt,
+                  prompt: options.prompt,
+                  attachments: importedAttachment ? [{ filename: importedAttachment }] : undefined,
                   requestId: `req_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
-                  context: { pageId: targetPageId, subject, topic: title },
+                  context: {
+                    pageId: targetPageId, clientId, subject: res.session.subject, topic: title, startLearning: true,
+                    lessonWorkspace: true, organizeLesson, automaticTitle: !options.customTitle,
+                    ...(importedImage ? { selectedIds: [importedImage.id], selectionBox: getElementBBox(importedImage) } : {}),
+                    educationalLevel: options.level || undefined,
+                    additionalRequirements: options.goal || undefined,
+                  },
                 });
               } catch (err: any) {
                 showToast(`Không tự động gọi AI được: ${err.message}`, {
@@ -1811,7 +2192,7 @@ export default function App() {
           const res = await api.deleteSession(id);
           showToast("Đã xóa bài học");
           if (id === session?.id) {
-            await loadState(res.fallbackSessionId);
+            await loadState(res.fallbackSessionId || undefined);
           } else {
             setSessions((prev) => prev.filter((s) => s.id !== id));
           }
@@ -1874,6 +2255,102 @@ export default function App() {
         </div>
       )}
 
+      {pageAction && pageAction.page.sessionId === session?.id && (
+        <Modal open onClose={() => { if (!pageActionBusy) setPageAction(null); }}
+          title={pageAction.kind === "delete" ? "Xóa trang?" : "Đổi tên trang"}
+          footer={
+            <>
+              <Button disabled={pageActionBusy} data-autofocus={pageAction.kind === "delete" ? "" : undefined} onClick={() => setPageAction(null)}>Hủy</Button>
+              <Button type="submit" form="studio-page-action"
+                variant={pageAction.kind === "delete" ? "danger" : "primary"}
+                disabled={pageActionBusy || (pageAction.kind === "rename" && !pageTitle.trim())}>
+                {pageAction.kind === "delete" ? "Xóa trang" : "Lưu tên"}
+              </Button>
+            </>
+          }>
+          <form id="studio-page-action" onSubmit={async (event) => {
+            event.preventDefault();
+            if (pageActionBusy) return;
+            const { page, kind } = pageAction;
+            setPageActionBusy(true);
+            setPageActionError("");
+            try {
+              if (kind === "delete") {
+                const result = await api.deletePage(page.sessionId, page.id);
+                if (sessionRef.current?.id === page.sessionId) {
+                  handlePageDeleted(page.sessionId, page.id, result.fallbackPageId);
+                  showToast("Đã xóa trang");
+                }
+              } else {
+                const title = pageTitle.trim();
+                if (!title) return;
+                const updated = await api.patchPage(page.id, { title });
+                setPages((previous) => previous.map((p) => p.id === updated.id ? updated : p));
+              }
+              setPageAction(null);
+            } catch (error) {
+              setPageActionError((error as Error).message);
+            } finally {
+              setPageActionBusy(false);
+            }
+          }}>
+            {pageAction.kind === "delete" ? (
+              <p>{pageAction.fromAgent ? "AI đề nghị xóa" : "Bạn đang xóa"} <strong>{pageAction.page.title}</strong> cùng nội dung trên trang. Thao tác này không thể hoàn tác.</p>
+            ) : (
+              <Input data-autofocus aria-label="Tên trang" value={pageTitle} onChange={(event) => setPageTitle(event.target.value)} />
+            )}
+            {pageActionError && <p role="alert" className="mt-3 text-sm text-red-600 dark:text-red-400">{pageActionError}</p>}
+          </form>
+        </Modal>
+      )}
+
+      {exportingPdf && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="fixed bottom-5 right-5 z-[300] flex items-center gap-2.5 rounded-xl border border-blue-200 bg-white/95 px-4 py-2.5 text-sm font-medium text-slate-800 shadow-lg backdrop-blur dark:border-blue-800 dark:bg-slate-900/95 dark:text-slate-100"
+        >
+          <Loader2 size={16} className="animate-spin text-blue-600 dark:text-blue-400" />
+          <span>{exportingPdf}</span>
+        </div>
+      )}
+
+      {(printOpen || captureLectureMode) && session && (printMode.kind === "board" || lecture) && (
+        <Suspense fallback={null}>
+          <PrintView
+            open={printOpen || captureLectureMode}
+            raw={captureLectureMode}
+            sessionId={session.id}
+            sessionTitle={session.title}
+            sessionSubject={session.subject}
+            pages={pages}
+            lecture={lecture}
+            steps={lectureSteps}
+            mode={captureLectureMode ? { kind: "lecture" } : printMode}
+            onClose={() => setPrintOpen(false)}
+          />
+        </Suspense>
+      )}
+
+      {mermaidOpen && (
+        <Suspense fallback={null}>
+          <MermaidModal onClose={() => setMermaidOpen(false)} onAdd={async (title, source) => {
+            const width = 620;
+            const height = 340;
+            const dims = canvasRef.current;
+            const x = ((dims?.clientWidth ?? width) / 2 - viewport.x) / viewport.zoom - width / 2;
+            const y = ((dims?.clientHeight ?? height) / 2 - viewport.y) / viewport.zoom - height / 2;
+            const box = placeBoardWidget(elements, { x, y, width, height });
+            const created = await handleAddElement({
+              type: "graph", author: "student", ...box, content: source,
+              meta: { title, mermaid: source },
+            });
+            if (created && box.y !== y) focusBBox(box, 1);
+            return Boolean(created);
+          }} />
+        </Suspense>
+      )}
+
       {quickPlotOpen && (
         <Suspense fallback={<div role="status" className="fixed inset-0 z-50 grid place-items-center bg-black/25 text-white">Đang tải đồ thị…</div>}>
           <QuickPlotModal
@@ -1899,7 +2376,14 @@ export default function App() {
 
       <LLMSettingsModal
         open={llmSettingsOpen}
-        onClose={() => setLlmSettingsOpen(false)}
+        onClose={() => {
+          setLlmSettingsOpen(false);
+          const url = new URL(window.location.href);
+          if (url.searchParams.get("settings") === "ai") {
+            url.searchParams.delete("settings");
+            window.history.replaceState(window.history.state, "", url);
+          }
+        }}
         onSaved={(cfg) => {
           showToast(
             cfg.provider === "openai_compat"
@@ -1954,7 +2438,7 @@ export default function App() {
             exit={{ opacity: 0, y: 8 }}
             transition={{ duration: 0.18 }}
             role="status"
-            className="fixed bottom-4 right-4 max-w-[calc(100%-2rem)] z-50 px-3.5 py-2 rounded-lg bg-slate-900 text-white text-xs shadow-xl border border-slate-700 flex items-center gap-3"
+            className="studio-toast fixed left-1/2 w-max max-w-[calc(100%-2rem)] z-50 px-3.5 py-2 rounded-lg bg-slate-900 text-white text-xs shadow-xl border border-slate-700 flex items-center gap-3"
           >
             <span>{toast}</span>
             {toastAction && (

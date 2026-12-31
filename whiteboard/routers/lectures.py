@@ -4,14 +4,14 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
 
 from ..context import AppContext
 from ..lecture_export import (
     export_lecture_html,
     export_lecture_markdown,
-    export_lecture_pdf,
 )
+from ..raw_pdf_export import export_via_local_frontend_pdf
 from ..models import (
     ExplanationBlock,
     LectureSelection,
@@ -195,7 +195,7 @@ def build_lectures_router(ctx: AppContext) -> APIRouter:
         return {"lectureId": lec.id, "title": lec.title, "items": confusing}
 
     @router.post("/api/lectures/{lecture_id}/export")
-    async def export_lecture(lecture_id: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
+    async def export_lecture(lecture_id: str, request: Request, payload: dict[str, Any] | None = None) -> dict[str, Any]:
         data = payload or {}
         fmt = str(data.get("format") or "pdf").lower()
         try:
@@ -203,13 +203,30 @@ def build_lectures_router(ctx: AppContext) -> APIRouter:
         except KeyError as exc:
             raise HTTPException(404, str(exc)) from exc
         steps = db.list_lecture_steps(lecture_id)
-        elements = db.get_elements(lec.pageId)
-        if fmt == "markdown" or fmt == "md":
-            path = export_lecture_markdown(lec, steps)
-        elif fmt == "html":
-            path = export_lecture_html(lec, steps, elements)
+        pages = db.list_pages(lec.sessionId)
+        elements = []
+        if pages:
+            for p in pages:
+                elements.extend(db.get_elements(p.id))
         else:
-            path = await export_lecture_pdf(lec, steps, elements)
+            elements = db.get_elements(lec.pageId)
+        if fmt == "markdown" or fmt == "md":
+            path = export_lecture_markdown(lec, steps, elements, pages)
+        elif fmt == "html":
+            path = export_lecture_html(lec, steps, elements, pages)
+        else:
+            try:
+                path = await export_via_local_frontend_pdf(
+                    str(request.base_url),
+                    session_id=lec.sessionId,
+                    board_pages=[],
+                    teacher_only=False,
+                    lecture_id=lec.id,
+                    lecture_first=True,
+                    output_name=f"lecture_{lec.id}_{fmt}.pdf",
+                )
+            except Exception as exc:  # noqa: BLE001
+                raise HTTPException(503, f"Không xuất được PDF bài giảng qua trình duyệt nội bộ: {exc}") from exc
         return {"ok": True, "format": fmt, "path": str(path), "url": f"/files/exports/{path.name}", "filename": path.name}
 
     return router

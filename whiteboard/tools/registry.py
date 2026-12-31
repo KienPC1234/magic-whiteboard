@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 from collections.abc import Iterator
 from dataclasses import dataclass
 from typing import Any, Literal
@@ -22,11 +23,16 @@ RENDER_ACK_TOOLS: frozenset[str] = frozenset({
     "add_text",
     "add_sticky",
     "add_shape",
+    "add_flowchart",
+    "add_mermaid_diagram",
     "add_arrow",
     "add_plot",
+    "add_python_figure",
     "add_simulation",
     "annotate_selection",
     "highlight_region",
+    "set_simulation_params",
+    "update_element",
 })
 
 PAUSE_EXECUTION_TOOLS: frozenset[str] = frozenset({
@@ -146,6 +152,8 @@ def _matches_json_type(value: Any, expected_type: str) -> bool:
 
 
 def _validate_value(value: Any, prop_schema: dict[str, Any], path: str) -> str | None:
+    if isinstance(value, float) and not math.isfinite(value):
+        return f"Parameter '{path}' must be a finite number."
     expected = prop_schema.get("type")
     if isinstance(expected, str):
         if not _matches_json_type(value, expected):

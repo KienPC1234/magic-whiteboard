@@ -158,9 +158,192 @@ def import_pdf_to_images(
     }
 
 
+def _insert_textbox_safe(
+    page: pymupdf.Page,
+    rect: pymupdf.Rect,
+    text: str,
+    *,
+    fontsize: float,
+    color: tuple[float, float, float],
+    text_font_kwargs: dict[str, object],
+) -> None:
+    """Try inserting text without silently dropping content when rect is slightly tight."""
+    base_size = max(7.0, fontsize)
+    for size in (base_size, max(7.0, base_size * 0.85), max(6.5, base_size * 0.7)):
+        rc = page.insert_textbox(rect, text, fontsize=size, color=color, **text_font_kwargs)
+        if rc >= 0:
+            return
+    expanded = pymupdf.Rect(rect.x0, rect.y0, max(rect.x1, page.rect.width - 16), max(rect.y1 + 120, page.rect.height - 16))
+    rc = page.insert_textbox(expanded, text, fontsize=7.5, color=color, **text_font_kwargs)
+    if rc < 0:
+        page.insert_text(
+            pymupdf.Point(rect.x0, rect.y0 + 10),
+            text[:160].replace("\n", " "),
+            fontsize=7.5,
+            color=color,
+            **text_font_kwargs,
+        )
+
+
+def _clean_text_for_pdf(raw: str) -> str:
+    """Convert light Markdown/LaTeX markup into clean readable Unicode text for PyMuPDF fallback."""
+    if not raw:
+        return ""
+    txt = raw.replace("\r\n", "\n").replace("\r", "\n")
+    # Unwrap simple LaTeX text helpers
+    txt = re.sub(r"\\text\{([^}]*)\}", r"\1", txt)
+    txt = re.sub(r"\\mathrm\{([^}]*)\}", r"\1", txt)
+    txt = re.sub(r"\\textbf\{([^}]*)\}", r"\1", txt)
+    txt = re.sub(r"\\textit\{([^}]*)\}", r"\1", txt)
+    txt = txt.replace(r"\qquad", "   ").replace(r"\quad", "  ").replace(r"\,", " ")
+    txt = txt.replace(r"\_", "_").replace(r"\{", "{").replace(r"\}", "}")
+    txt = txt.replace(r"\rightarrow", "→").replace(r"\to", "→").replace(r"\leftarrow", "←")
+    txt = txt.replace(r"\times", "×").replace(r"\cdot", "·").replace(r"\pm", "±")
+    txt = txt.replace(r"\neq", "≠").replace(r"\le", "≤").replace(r"\ge", "≥")
+    txt = re.sub(r"\\(?:left|right)", "", txt)
+    # Strip basic Markdown markers while preserving structure
+    cleaned_lines: list[str] = []
+    for line in txt.split("\n"):
+        stripped = line.strip()
+        if re.match(r"^\|?[\s:\-|]+\|?$", stripped) and "-" in stripped and "|" in stripped:
+            continue
+        line = re.sub(r"^#{1,6}\s+", "", line)
+        line = re.sub(r"\*\*([^*]+)\*\*", r"\1", line)
+        line = re.sub(r"~~([^~]+)~~", r"\1", line)
+        line = re.sub(r"(?<!\*)\*([^*\n]+)\*(?!\*)", r"\1", line)
+        cleaned_lines.append(line)
+    return "\n".join(cleaned_lines).strip()
+
+
+def _wrap_text_lines(text: str, font: pymupdf.Font, fontsize: float, max_width: float) -> list[str]:
+    lines: list[str] = []
+    for para in text.split("\n"):
+        if not para.strip():
+            lines.append("")
+            continue
+        words = para.split(" ")
+        cur = ""
+        for w in words:
+            cand = f"{cur} {w}".strip() if cur else w
+            if font.text_length(cand, fontsize=fontsize) <= max_width:
+                cur = cand
+            else:
+                if cur:
+                    lines.append(cur)
+                if font.text_length(w, fontsize=fontsize) <= max_width:
+                    cur = w
+                else:
+                    chunk = ""
+                    for ch in w:
+                        if font.text_length(chunk + ch, fontsize=fontsize) <= max_width:
+                            chunk += ch
+                        else:
+                            if chunk:
+                                lines.append(chunk)
+                            chunk = ch
+                    cur = chunk
+        if cur:
+            lines.append(cur)
+    return lines
+
+
+def _export_flow_page_pymupdf(
+    out_doc: pymupdf.Document,
+    elements: list[BoardElement],
+    unicode_font_path: str | None,
+) -> None:
+    """Flow board elements sequentially across A4 portrait pages with zero overlap."""
+    page_w, page_h = 595.0, 842.0
+    margin_x, margin_top, margin_bottom = 42.0, 44.0, 44.0
+    content_w = page_w - margin_x * 2
+    font_obj = pymupdf.Font(fontfile=unicode_font_path) if unicode_font_path else pymupdf.Font("helv")
+    font_kwargs: dict[str, object] = {"fontname": "vi_unicode", "fontfile": unicode_font_path} if unicode_font_path else {}
+
+    def new_page() -> pymupdf.Page:
+        p = out_doc.new_page(width=page_w, height=page_h)
+        if unicode_font_path:
+            p.insert_font(fontname="vi_unicode", fontfile=unicode_font_path)
+        return p
+
+    page = new_page()
+    y = margin_top
+
+    def ensure_space(needed: float) -> None:
+        nonlocal page, y
+        if y + needed > page_h - margin_bottom and y > margin_top + 10:
+            page = new_page()
+            y = margin_top
+
+    def draw_text_block(raw_text: str, fontsize: float = 10.5, color: tuple[float, float, float] = (0.08, 0.11, 0.17), pad_bg: tuple[float, float, float] | None = None, border: tuple[float, float, float] | None = None) -> None:
+        nonlocal page, y
+        text = _clean_text_for_pdf(raw_text)
+        if not text:
+            return
+        inner_w = content_w - (20.0 if (pad_bg or border) else 0.0)
+        lines = _wrap_text_lines(text, font_obj, fontsize, inner_w)
+        line_h = fontsize * 1.42
+        idx = 0
+        while idx < len(lines):
+            avail = (page_h - margin_bottom) - y - (14.0 if (pad_bg or border) else 0.0)
+            fit = int(avail // line_h)
+            if fit < 1:
+                page = new_page()
+                y = margin_top
+                continue
+            chunk = lines[idx : idx + fit]
+            block_h = len(chunk) * line_h + (14.0 if (pad_bg or border) else 0.0)
+            if pad_bg or border:
+                rect = pymupdf.Rect(margin_x, y, margin_x + content_w, y + block_h)
+                sh = page.new_shape()
+                sh.draw_rect(rect)
+                sh.finish(color=border, fill=pad_bg, width=0.6)
+                sh.commit()
+            tx0 = margin_x + (10.0 if (pad_bg or border) else 0.0)
+            ty0 = y + (7.0 if (pad_bg or border) else 0.0)
+            for li, line_txt in enumerate(chunk):
+                if line_txt:
+                    page.insert_text(pymupdf.Point(tx0, ty0 + (li + 0.82) * line_h), line_txt, fontsize=fontsize, color=color, **font_kwargs)
+            y += block_h + 10.0
+            idx += fit
+
+    content_els = [e for e in elements if not e.hidden and e.type not in ("pdf_page", "stroke", "highlight", "arrow", "shape")]
+    content_els.sort(key=lambda e: (round(e.y / 16.0), e.x))
+
+    if not content_els:
+        draw_text_block("Trang này chưa có nội dung văn bản, công thức, ảnh hoặc mô phỏng.", fontsize=10.5, color=(0.4, 0.45, 0.55))
+        return
+
+    for el in content_els:
+        if el.type == "formula":
+            draw_text_block(el.mathSource or el.content, fontsize=11.0, color=(0.06, 0.14, 0.32), pad_bg=(0.95, 0.97, 1.0), border=(0.78, 0.84, 0.95))
+        elif el.type == "sticky":
+            draw_text_block(el.content, fontsize=10.0, color=(0.25, 0.16, 0.04), pad_bg=(1.0, 0.98, 0.88), border=(0.92, 0.78, 0.42))
+        elif el.type == "image" and el.content and el.content.startswith("/files/uploads/"):
+            from urllib.parse import unquote, urlsplit
+            rel = unquote(urlsplit(el.content).path[len("/files/uploads/"):])
+            img_path = (UPLOADS_DIR / rel).resolve()
+            if img_path.is_file() and img_path.is_relative_to(UPLOADS_DIR.resolve()):
+                aspect = (el.height / el.width) if el.width > 0 and el.height > 0 else 0.6
+                draw_h = min(320.0, max(120.0, content_w * aspect))
+                ensure_space(draw_h + 12.0)
+                rect = pymupdf.Rect(margin_x, y, margin_x + content_w, y + draw_h)
+                try:
+                    page.insert_image(rect, filename=str(img_path), keep_proportion=True)
+                    y += draw_h + 12.0
+                except Exception:  # noqa: BLE001
+                    draw_text_block(f"[Hình ảnh: {img_path.name}]", fontsize=9.5, color=(0.35, 0.4, 0.5))
+        elif el.type in ("simulation", "graph"):
+            label = str((el.meta or {}).get("title") or ("Đồ thị tương tác" if el.type == "graph" else "Mô phỏng tương tác"))
+            sub = (el.meta or {}).get("mermaid")
+            body = f"[{label}]" + (f"\n(Sơ đồ Mermaid - dùng nút In / Lưu PDF trên trình duyệt để xuất đồ họa sắc nét)\n{str(sub)}" if isinstance(sub, str) else "")
+            draw_text_block(body, fontsize=9.5, color=(0.15, 0.22, 0.35), pad_bg=(0.96, 0.97, 0.99), border=(0.72, 0.78, 0.86))
+        else:
+            draw_text_block(el.content or el.mathSource or "", fontsize=10.5)
+
+
 def export_page_annotations_to_pdf(
     source_pdf_path: str | None,
-    page_elements_list: list[tuple[int | None, list[BoardElement]]],
+    page_elements_list: list[tuple[int | None, list[BoardElement]]] | list[tuple[str | None, int | None, list[BoardElement]]],
     output_name: str | None = None,
 ) -> Path:
     """Export one or more board pages to a PDF file, preserving original PDF pages when present."""
@@ -168,13 +351,27 @@ def export_page_annotations_to_pdf(
     out_path = EXPORTS_DIR / (output_name or f"board_export_{new_id('pdf')}.pdf")
 
     out_doc = pymupdf.open()
-    src_doc = pymupdf.open(source_pdf_path) if (source_pdf_path and Path(source_pdf_path).exists()) else None
+    open_docs: dict[str, pymupdf.Document] = {}
+
+    def get_src_doc(path_str: str | None) -> pymupdf.Document | None:
+        if not path_str or not Path(path_str).exists():
+            return None
+        if path_str not in open_docs:
+            open_docs[path_str] = pymupdf.open(path_str)
+        return open_docs[path_str]
+
     unicode_font_path = pick_unicode_font_path()
     text_font_kwargs: dict[str, object] = {}
     if unicode_font_path:
         text_font_kwargs = {"fontname": "vi_unicode", "fontfile": unicode_font_path}
 
-    for doc_page_idx, elements in page_elements_list:
+    for entry in page_elements_list:
+        if len(entry) == 3:
+            page_src_path, doc_page_idx, elements = entry
+        else:
+            page_src_path = source_pdf_path
+            doc_page_idx, elements = entry
+        src_doc = get_src_doc(page_src_path)
         pdf_bg = next((e for e in elements if e.type == "pdf_page"), None)
         if src_doc is not None and doc_page_idx is not None and 1 <= doc_page_idx <= len(src_doc):
             out_doc.insert_pdf(src_doc, from_page=doc_page_idx - 1, to_page=doc_page_idx - 1)
@@ -184,23 +381,8 @@ def export_page_annotations_to_pdf(
             ox = pdf_bg.x if pdf_bg else 0.0
             oy = pdf_bg.y if pdf_bg else 0.0
         else:
-            page = out_doc.new_page(width=842, height=595)
-            # Fit elements into A4 landscape comfortably
-            content_els = [e for e in elements if not e.hidden and e.type != "pdf_page"]
-            if content_els:
-                min_x = min(e.x for e in content_els) - 30
-                min_y = min(e.y for e in content_els) - 30
-                max_x = max(e.x + max(e.width, 40) for e in content_els) + 30
-                max_y = max(e.y + max(e.height, 30) for e in content_els) + 30
-                bw = max(max_x - min_x, 400)
-                bh = max(max_y - min_y, 300)
-                fit_scale = min((page.rect.width - 40) / bw, (page.rect.height - 40) / bh, 1.0)
-                sx = sy = fit_scale
-                ox = min_x - 20 / fit_scale
-                oy = min_y - 20 / fit_scale
-            else:
-                sx = sy = 1.0
-                ox = oy = 0.0
+            _export_flow_page_pymupdf(out_doc, elements, unicode_font_path)
+            continue
 
         def tx(x: float, _ox: float = ox, _sx: float = sx) -> float:
             return (x - _ox) * _sx
@@ -247,15 +429,58 @@ def export_page_annotations_to_pdf(
                 )
                 shape.commit()
                 if el.content:
-                    page.insert_textbox(rect, el.content, fontsize=max(8, el.style.fontSize * sx), color=(0.06, 0.09, 0.16), **text_font_kwargs)
+                    _insert_textbox_safe(
+                        page,
+                        rect,
+                        el.content,
+                        fontsize=max(8, el.style.fontSize * sx),
+                        color=(0.06, 0.09, 0.16),
+                        text_font_kwargs=text_font_kwargs,
+                    )
             elif el.type in ("text", "formula", "question_marker"):
                 txt = el.mathSource or el.content
                 if txt:
                     rect = pymupdf.Rect(tx(el.x), ty(el.y), tx(el.x + max(el.width, 160)), ty(el.y + max(el.height, 40)))
-                    page.insert_textbox(rect, txt, fontsize=max(8, el.style.fontSize * sx), color=color, **text_font_kwargs)
+                    _insert_textbox_safe(
+                        page,
+                        rect,
+                        txt,
+                        fontsize=max(8, el.style.fontSize * sx),
+                        color=color,
+                        text_font_kwargs=text_font_kwargs,
+                    )
+            elif el.type == "image" and el.content:
+                prefix = "/files/uploads/"
+                if el.content.startswith(prefix):
+                    from urllib.parse import unquote, urlsplit
+                    rel = unquote(urlsplit(el.content).path[len(prefix):])
+                    img_path = (UPLOADS_DIR / rel).resolve()
+                    if img_path.is_file() and img_path.is_relative_to(UPLOADS_DIR.resolve()):
+                        rect = pymupdf.Rect(tx(el.x), ty(el.y), tx(el.x + max(el.width, 40)), ty(el.y + max(el.height, 40)))
+                        try:
+                            page.insert_image(rect, filename=str(img_path), keep_proportion=True)
+                        except Exception:  # noqa: BLE001 - corrupt/unsupported image should not abort PDF export
+                            pass
+            elif el.type in ("simulation", "graph"):
+                rect = pymupdf.Rect(tx(el.x), ty(el.y), tx(el.x + max(el.width, 120)), ty(el.y + max(el.height, 60)))
+                shape = page.new_shape()
+                shape.draw_rect(rect)
+                shape.finish(color=(0.58, 0.64, 0.72), fill=(0.96, 0.97, 0.99), width=0.8)
+                shape.commit()
+                label = str((el.meta or {}).get("title") or ("Đồ thị tương tác" if el.type == "graph" else "Mô phỏng tương tác"))
+                sub = (el.meta or {}).get("mermaid")
+                body = f"[{el.type}] {label}" + (f"\n{str(sub)[:180]}" if isinstance(sub, str) else "")
+                _insert_textbox_safe(
+                    page,
+                    pymupdf.Rect(rect.x0 + 8, rect.y0 + 8, rect.x1 - 8, rect.y1 - 8),
+                    body,
+                    fontsize=max(8, 10 * sx),
+                    color=(0.15, 0.22, 0.35),
+                    text_font_kwargs=text_font_kwargs,
+                )
 
     out_doc.save(str(out_path))
     out_doc.close()
-    if src_doc is not None:
+    for src_doc in open_docs.values():
         src_doc.close()
     return out_path

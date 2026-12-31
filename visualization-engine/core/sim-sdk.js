@@ -156,17 +156,24 @@
     var lastPayload = null;
     var delay = typeof throttleMs === "number" ? throttleMs : 120;
 
-    return function emitState(state) {
+    function publish() {
+      timer = null;
+      window.parent.postMessage(
+        { type: "wb_sim_state", simId: simId, state: lastPayload },
+        window.location.origin
+      );
+    }
+
+    return function emitState(state, immediate) {
       lastPayload = state;
       if (!window.parent || window.parent === window) return;
+      if (immediate) {
+        if (timer) window.clearTimeout(timer);
+        publish();
+        return;
+      }
       if (timer) return;
-      timer = window.setTimeout(function () {
-        timer = null;
-        window.parent.postMessage(
-          { type: "wb_sim_state", simId: simId, state: lastPayload },
-          window.location.origin
-        );
-      }, delay);
+      timer = window.setTimeout(publish, delay);
     };
   }
 
@@ -197,11 +204,18 @@
               type: "wb_sim_state",
               simId: simId,
               state: typeof getState === "function" ? getState() : params,
+              renderRevision: msg.renderRevision,
             },
             window.location.origin
           );
         }
       } catch (err) {
+        if (msg.renderRevision !== undefined && window.parent && window.parent !== window) {
+          window.parent.postMessage(
+            { type: "wb_sim_error", simId: simId, renderRevision: msg.renderRevision },
+            window.location.origin
+          );
+        }
         if (window.console && console.warn) {
           console.warn("[SimSDK] action error:", err);
         }

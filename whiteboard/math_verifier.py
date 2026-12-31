@@ -379,6 +379,31 @@ def _parse_set(raw: str) -> list[sp.Expr]:
     return [_safe_parse_expr(p) for p in parts]
 
 
+def _normalize_student_set(raw: str) -> str:
+    _validate_raw_input(raw.replace(";", ","))
+    text = raw.strip()
+    if _is_set_str(text):
+        inner = text[1:-1].strip()
+        if ";" not in inner:
+            return text
+    else:
+        inner = text
+    inner = re.sub(r"\s+(?:hoặc|hoac|và|va)\s+", ";", inner, flags=re.IGNORECASE)
+    if ";" in inner:
+        parts = _split_top_level(inner, ";")
+    else:
+        if re.fullmatch(r"[+\-−]?\d+,\d+", inner):
+            raise InvalidMathInputError("Dấu phẩy có thể là dấu thập phân. Viết 2; 3 cho hai nghiệm hoặc {2, 3}.")
+        parts = _split_top_level(inner, ",")
+    values = []
+    for part in parts:
+        value = re.sub(r"^[A-Za-z]\w*\s*=\s*", "", part)
+        if re.fullmatch(r"[+\-−]?\d+,\d+", value):
+            value = value.replace(",", ".")
+        values.append(value)
+    return "{" + ", ".join(values) + "}"
+
+
 def _is_vector_str(text: str) -> bool:
     s = text.strip()
     if _is_matrix_str(s):
@@ -668,6 +693,8 @@ def verify_answer(
         )
 
     try:
+        if detected_type in ("number", "quantity"):
+            student_str = re.sub(r"(?<=\d),(?=\d+(?:\s|$))", ".", student_str, count=1)
         if detected_type == "quantity":
             return _verify_quantity(expected_str, student_str, abs_tol, rel_tol)
         if detected_type == "equation":
@@ -675,7 +702,7 @@ def verify_answer(
         if detected_type == "matrix":
             return _verify_matrix(expected_str, student_str, abs_tol, rel_tol)
         if detected_type == "set":
-            return _verify_set(expected_str, student_str, abs_tol, rel_tol)
+            return _verify_set(expected_str, _normalize_student_set(student_str), abs_tol, rel_tol)
         if detected_type == "vector":
             return _verify_vector(expected_str, student_str, abs_tol, rel_tol)
         return _verify_expr_or_number(expected_str, student_str, detected_type, abs_tol, rel_tol)

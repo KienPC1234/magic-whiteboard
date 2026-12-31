@@ -1,39 +1,25 @@
 ---
 name: learning-memory
-description: >-
-  Đọc và cập nhật hệ thống ghi nhớ quá trình học tập trong thư mục memory/
-  (hồ sơ người học, tiến độ theo môn, lỗ hổng kiến thức, lỗi sai thường gặp,
-  lịch ôn tập ngắt quãng). Kích hoạt khi bắt đầu phiên học mới, khi người học
-  nói "tiếp tục", "xem tiến độ", hoặc sau khi hoàn thành một cột mốc học tập.
+description: Read and update the learner's profile, progress, gaps, recurring errors, and spaced-review schedule.
 ---
 
 # Learning Memory
 
-Duy trì tính liên tục lâu dài giữa các buổi học mà không làm phình to hoặc ghi rác vào hệ thống tệp.
+Keep a short record of facts useful across lessons.
 
-## Cấu trúc bộ nhớ trong `memory/`
+| File | Contents and update triggers |
+| --- | --- |
+| `memory/learner-profile.md` | Long-term goals, current level, and explanation preferences. Read at a new session or subject change and update when goals or effective approaches change. |
+| `memory/learning-progress.md` | Current topics and mastery by skill on a 0–5 scale. Update after a completed lesson, exercise, or assessment. |
+| `memory/knowledge-gaps.md` | Missing prerequisites. Read when planning a lesson or exercise and update when a gap is found or addressed. |
+| `memory/mistakes.md` | Recurring reasoning, sign, and assumption errors. Read before designing review or practice and record systematic mistakes. |
+| `memory/review-schedule.md` | Spaced-review dates. Read at session start and update after a new lesson or review. |
 
-| Tệp | Vai trò | Khi nào đọc | Khi nào cập nhật |
-| :--- | :--- | :--- | :--- |
-| `memory/learner-profile.md` | Mục tiêu dài hạn, trình độ tổng quan, cách giải thích phù hợp | Đầu phiên mới / khi đổi môn | Khi người học chia sẻ mục tiêu mới hoặc phát hiện cách học hiệu quả |
-| `memory/learning-progress.md` | Chủ đề đang học, bảng mức độ 0-5 theo từng kỹ năng | Đầu phiên / khi nói "tiếp tục" | Sau khi hoàn thành bài học, bài tập hoặc bài kiểm tra |
-| `memory/knowledge-gaps.md` | Các kiến thức nền còn hổng cần bù đắp | Khi chọn bài giảng / tạo bài tập | Khi phát hiện hổng kiến thức hoặc khi đã bù đắp xong |
-| `memory/mistakes.md` | Các lỗi tư duy, nhầm dấu, nhầm điều kiện hay gặp | Trước khi tạo đề ôn / bài tập | Khi người học mắc lỗi có tính hệ thống |
-| `memory/review-schedule.md` | Lịch ôn tập ngắt quãng (Spaced Repetition) | Đầu phiên học / phiên ôn tập | Sau mỗi bài học mới hoặc mỗi lượt ôn tập |
+At session start or when asked to continue, read progress and the schedule first. Open the other files if relevant. Summarize the last stopping point in two or three lines and ask whether to resume or switch topics.
 
-## Quy trình đọc (Đầu phiên hoặc khi nói "Tiếp tục")
+At a milestone, record durable learning evidence, specific errors, or the next review date. Keep transcripts and unrelated private details out. Assign mastery of 4/5 or 5/5 only with clear evidence from independent work and cite that evidence in the mastery table. Update the file date in `YYYY-MM-DD` format.
 
-1. Đọc `memory/learning-progress.md` và `memory/review-schedule.md` (chỉ đọc các file còn lại khi cần thiết để tiết kiệm ngữ cảnh).
-2. Tóm tắt ngắn 2 đến 3 dòng về chỗ đang dừng ở buổi trước và hỏi người học muốn tiếp tục hay chuyển sang chủ đề mới.
+## References
 
-## Quy trình cập nhật (Cuối cột mốc học tập)
-
-1. Chỉ lưu thông tin có giá trị sư phạm lâu dài (trạng thái kỹ năng, lỗ hổng, lỗi sai cụ thể, ngày ôn tiếp theo).
-2. **Không** chép lại toàn bộ nội dung hội thoại và **không** lưu thông tin riêng tư không liên quan đến việc học.
-3. **Không** tự ý nâng mức độ lên 4/5 hoặc 5/5 nếu chưa có bằng chứng rõ ràng từ câu trả lời hoặc bài làm độc lập của người học; luôn ghi rõ bằng chứng trong cột "Bằng chứng đánh giá".
-4. Cập nhật ngày sửa đổi ở đầu tệp theo định dạng `YYYY-MM-DD`.
-
-## Tài nguyên liên quan
-
-- Thư mục bộ nhớ: `memory/`
-- Quy trình phiên học: `.agents/workflows/study-session.md`
+- Memory files: `memory/`
+- Session workflow: `.agents/workflows/study-session.md`

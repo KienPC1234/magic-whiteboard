@@ -6,6 +6,7 @@ import type {
   BoardElement,
   BoardEvent,
   BoardStateResponse,
+  ExplanationBlock,
   FolderInfo,
   LectureInfo,
   LectureStep,
@@ -38,10 +39,10 @@ export const api = {
     return req<BoardStateResponse>(`/api/state?${p.toString()}`);
   },
   listSessions: () => req<SessionInfo[]>("/api/sessions"),
-  createSession: (title: string, subject: string, folderId?: string | null) =>
-    req<{ session: SessionInfo; pages: PageInfo[] }>("/api/sessions", {
+  createSession: (title: string, subject: string, folderId?: string | null, learningRequest?: string) =>
+    req<{ session: SessionInfo; pages: PageInfo[]; folderPath: string[] }>("/api/sessions", {
       method: "POST",
-      body: JSON.stringify({ title, subject, folderId: folderId ?? null }),
+      body: JSON.stringify({ title, subject, folderId: folderId ?? null, learningRequest }),
     }),
   listFolders: () => req<{ folders: FolderInfo[] }>("/api/folders"),
   createFolder: (name: string, parentId?: string | null, color = "#2563eb") =>
@@ -59,7 +60,7 @@ export const api = {
       method: "DELETE",
     }),
   deleteSession: (sessionId: string) =>
-    req<{ ok: boolean; deleted: string; fallbackSessionId: string }>(`/api/sessions/${encodeURIComponent(sessionId)}`, {
+    req<{ ok: boolean; deleted: string; fallbackSessionId: string | null }>(`/api/sessions/${encodeURIComponent(sessionId)}`, {
       method: "DELETE",
     }),
   patchSession: (
@@ -89,6 +90,18 @@ export const api = {
       method: "PATCH",
       body: JSON.stringify(payload),
     }),
+  deletePage: (sessionId: string, pageId: string) =>
+    req<{ pageId: string; fallbackPageId: string }>(
+      `/api/sessions/${encodeURIComponent(sessionId)}/pages/${encodeURIComponent(pageId)}`, { method: "DELETE" },
+    ),
+  reflowPage: (sessionId: string, pageId: string, payload: {
+    width: number;
+    currentStepId: string | null;
+    measurements: Record<string, { revision: number; height: number }>;
+  }) => req<{ changed: number; focus: BBox | null }>(
+    `/api/sessions/${encodeURIComponent(sessionId)}/pages/${encodeURIComponent(pageId)}/reflow`,
+    { method: "POST", body: JSON.stringify(payload) },
+  ),
   createElement: (sessionId: string, el: Partial<BoardElement>) =>
     req<BoardElement>(`/api/elements?session_id=${encodeURIComponent(sessionId)}`, {
       method: "POST",
@@ -103,6 +116,11 @@ export const api = {
     req<{ ok?: boolean; deleted?: boolean }>(`/api/elements/${id}?author=${author}`, {
       method: "DELETE",
     }),
+  locateElements: (sessionId: string, ids: string[]) => {
+    const params = new URLSearchParams({ session_id: sessionId });
+    ids.slice(0, 100).forEach((id) => params.append("ids", id));
+    return req<{ locations: Record<string, string> }>(`/api/elements/locations?${params}`);
+  },
   undo: (sessionId: string, author?: AuthorType, pageId?: string) => {
     const p = new URLSearchParams({ session_id: sessionId });
     if (author) p.set("author", author);
@@ -150,7 +168,14 @@ export const api = {
       body: form,
     });
     if (!res.ok) throw new Error(await res.text());
-    return res.json();
+    return res.json() as Promise<{
+      documentId?: string;
+      pages?: PageInfo[];
+      element?: BoardElement;
+      pageCount?: number;
+      importedPages?: number;
+      truncated?: boolean;
+    }>;
   },
   exportPdf: (sessionId: string, pageId: string, mode: "current" | "all" | "teacher_only") =>
     req<{ ok: boolean; url: string; filename: string }>("/api/export/pdf", {
@@ -197,6 +222,11 @@ export const api = {
       method: "PATCH",
       body: JSON.stringify(patch),
     }),
+  addLectureExplanation: (lectureId: string, stepId: string, block: Pick<ExplanationBlock, "id" | "title" | "content">) =>
+    req<LectureStep>(`/api/lectures/${lectureId}/steps/${stepId}/explanations`, {
+      method: "POST",
+      body: JSON.stringify(block),
+    }),
   sendLectureSelection: (
     lectureId: string,
     payload: { stepId?: string | null; text: string; actionType: string; prompt?: string; enqueue?: boolean }
@@ -226,10 +256,10 @@ export const api = {
       method: "POST",
       body: JSON.stringify(payload),
     }),
-  cancelClassroomTask: (sessionId: string) =>
+  cancelClassroomTask: (sessionId: string, requestId?: string) =>
     req<{ ok: boolean; agent?: AgentSnapshot; message?: string }>("/api/classroom/cancel", {
       method: "POST",
-      body: JSON.stringify({ sessionId }),
+      body: JSON.stringify({ sessionId, requestId }),
     }),
   clearClassroomMessages: (sessionId: string, resetAgent = true) =>
     req<{ ok: boolean; sessionId: string; deleted: number }>(
@@ -279,6 +309,7 @@ export const api = {
         id: string;
         widgetKey?: string;
         renderer?: "native" | "iframe";
+        catalog?: "foundation" | "legacy";
         category: string;
         subject?: string;
         title: string;
@@ -360,16 +391,17 @@ export const api = {
         hints: string[];
         expectedSolution: string;
         studentAnswer: string;
+        studentMethod?: string;
         verdict: string;
         feedback: string;
         verifiedByPython: boolean;
         createdAt: string;
       }>;
     }>(`/api/learning/exercises?session_id=${encodeURIComponent(sessionId)}`),
-  submitExercise: (exerciseId: string, answer: string) =>
+  submitExercise: (exerciseId: string, answer: string, method?: string) =>
     req<{ ok: boolean; exercise: any }>(`/api/learning/exercises/${encodeURIComponent(exerciseId)}/submit`, {
       method: "POST",
-      body: JSON.stringify({ answer }),
+      body: JSON.stringify({ answer, method }),
     }),
   completeReview: (reviewId: string, quality: "again" | "hard" | "good") =>
     req<{ ok: boolean; item: any }>(`/api/learning/reviews/${encodeURIComponent(reviewId)}/complete`, {

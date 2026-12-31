@@ -56,7 +56,7 @@ def simulation_context_lines(context: dict[str, Any]) -> list[str]:
             if isinstance(value, (int, float, bool, str)) and not key.startswith("_")
         }
         if controls:
-            lines.append(f"- Mô phỏng {str(element_id)[:80]}: {json.dumps(controls, ensure_ascii=False)}")
+            lines.append(f"- Simulation {str(element_id)[:80]}: {json.dumps(controls, ensure_ascii=False)}")
         if len(lines) >= 8:
             break
     return lines

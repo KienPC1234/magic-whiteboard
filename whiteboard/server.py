@@ -9,6 +9,7 @@ Security model:
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse, JSONResponse
@@ -44,7 +45,6 @@ from .routers.ws import build_ws_router
 def create_app() -> FastAPI:
     ensure_data_dirs()
     db = WhiteboardDB()
-    db.ensure_default_session()
     hub = ConnectionHub()
     agent_mgr = AgentSessionManager(db, hub.broadcast, hub=hub)
     ctx = AppContext(db=db, hub=hub, agent_mgr=agent_mgr)
@@ -75,6 +75,9 @@ def create_app() -> FastAPI:
     app.mount("/files/uploads", StaticFiles(directory=str(UPLOADS_DIR)), name="uploads")
     app.mount("/files/screenshots", StaticFiles(directory=str(SCREENSHOTS_DIR)), name="screenshots")
     app.mount("/files/exports", StaticFiles(directory=str(EXPORTS_DIR)), name="exports")
+    katex_dist_dir = Path(__file__).resolve().parent.parent / "web" / "node_modules" / "katex" / "dist"
+    if katex_dist_dir.exists():
+        app.mount("/files/katex", StaticFiles(directory=str(katex_dist_dir)), name="katex")
     if SIMULATIONS_DIR.exists():
         app.mount("/simulations", StaticFiles(directory=str(SIMULATIONS_DIR), html=True), name="simulations")
     if ENGINE_DIR.exists():

@@ -34,6 +34,7 @@ export interface AgentSnapshot {
   status: string;
   statusMessage: string;
   activeRequestId?: string | null;
+  currentTask?: { tool?: string } | null;
   queueLength: number;
   lastError?: string | null;
 }
@@ -99,12 +100,15 @@ export function ChatSidebar({
             {busy && agent?.status !== "WAITING_FOR_STUDENT" && (
               <Loader2 size={13} className="mt-0.5 shrink-0 animate-spin motion-reduce:animate-none" />
             )}
-            <span className="line-clamp-2 break-words" title={agent?.statusMessage}>
+            <span className="line-clamp-2 break-words">
               {ready
                 ? agent?.status === "WAITING_FOR_STUDENT"
                   ? "Đang chờ bạn trả lời…"
                   : agent?.statusMessage || "Sẵn sàng nhận câu hỏi"
                 : "Đang tải cuộc trò chuyện…"}
+              {busy && agent?.currentTask?.tool && (
+                <code className="ml-1.5 text-[0.68rem]">{agent.currentTask.tool}</code>
+              )}
             </span>
           </p>
         </div>
@@ -158,7 +162,7 @@ export function ChatSidebar({
           </div>
         )}
         <div className="space-y-4">
-          {messages.map((message) => (
+          {messages.filter((message) => message.status !== "streaming" || message.content).map((message) => (
             <article key={message.id} className={message.role === "user" ? "pl-5" : "pr-2"}>
               <p className="mb-1 text-xs font-medium text-[var(--studio-muted)]">
                 {message.role === "user" ? "Bạn" : message.role === "assistant" ? "Giáo viên AI" : "Hệ thống"}
@@ -199,7 +203,6 @@ export function ChatSidebar({
                 {message.role === "assistant" && message.content
                   ? <RichText text={message.content} compact />
                   : message.content}
-                {message.status === "streaming" && !message.content && <span>Đang trả lời…</span>}
                 {message.status === "cancelled" && <p className="text-xs opacity-70">Đã dừng phản hồi</p>}
                 {message.status === "error" && (
                   <div className="mt-1 space-y-1.5">

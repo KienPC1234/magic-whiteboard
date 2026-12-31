@@ -14,6 +14,7 @@ logger = logging.getLogger(__name__)
 
 LLM_CONFIG_PATH: Path = DATA_DIR / "llm_config.json"
 ENV_FILE_PATH: Path = WORKSPACE_ROOT / ".env"
+RESPONSE_LANGUAGES = ("auto", "vi", "en")
 
 DEFAULT_LLM_CONFIG: dict[str, Any] = {
     "provider": "agy",
@@ -26,6 +27,7 @@ DEFAULT_LLM_CONFIG: dict[str, Any] = {
     "temperature": 0.3,
     "maxSteps": 10,
     "adaptiveTools": True,
+    "responseLanguage": "vi",
 }
 
 
@@ -69,6 +71,8 @@ def load_llm_config() -> dict[str, Any]:
                 cfg.update({k: v for k, v in raw.items() if k in DEFAULT_LLM_CONFIG})
         except (OSError, json.JSONDecodeError) as exc:
             logger.warning("Failed to load LLM config from %s: %s", LLM_CONFIG_PATH, exc)
+    if cfg["responseLanguage"] not in RESPONSE_LANGUAGES:
+        cfg["responseLanguage"] = DEFAULT_LLM_CONFIG["responseLanguage"]
     return cfg
 
 
