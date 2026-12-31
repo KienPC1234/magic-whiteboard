@@ -1,7 +1,7 @@
 import { Activity, ChartNoAxesCombined, GitBranch, LayoutGrid, Loader2, MessageSquare, Paperclip, Pen, Send, X } from "lucide-react";
 import React, { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
-import { api } from "./api";
+import { api, type ElementEdit } from "./api";
 import { ContextToolbar, type ContextKind } from "./components/ContextToolbar";
 import { ChatSidebar, type AgentSnapshot, type ChatMessage } from "./components/ChatSidebar";
 import { ExportModal, FormulaModal, NewSessionModal } from "./components/Modals";
@@ -19,15 +19,19 @@ import { Button, Input, Modal } from "./components/ui";
 import { WhiteboardCanvas, type ElementRenderStatusInfo } from "./components/WhiteboardCanvas";
 import { hasNativeWidget } from "./components/widgets/WidgetRegistry";
 import { useBoardHistory } from "./hooks/useBoardHistory";
+import { useBoardFiles } from "./hooks/useBoardFiles";
+import { useBoardReplay } from "./hooks/useBoardReplay";
 import { useBoardSocket } from "./hooks/useBoardSocket";
+import { useBoardShortcuts } from "./hooks/useBoardShortcuts";
+import { useStableEvent } from "./hooks/useStableEvent";
 import { useStudentPrompt } from "./hooks/useStudentPrompt";
 import { computeFitViewport, computeFocusViewport, computeReadingViewport, getElementBBox, placeBoardWidget } from "./utils/geometry";
 import { findLectureLinks } from "./utils/lectureLinks";
+import { boardMutation, mergeBoardSnapshot, type BoardMutation } from "./utils/boardRealtime";
 import type {
   BBox,
   BackgroundType,
   BoardElement,
-  BoardEvent,
   FolderInfo,
   LectureInfo,
   LectureStep,
@@ -80,7 +84,6 @@ export default function App() {
   const [elements, setElements] = useState<BoardElement[]>([]);
   const [questions, setQuestions] = useState<QuestionRecord[]>([]);
   const [documents, setDocuments] = useState<Array<{ id: string; filename: string; pageCount: number; createdAt: string }>>([]);
-  const [events, setEvents] = useState<BoardEvent[]>([]);
   const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
   const [agentSnap, setAgentSnap] = useState<AgentSnapshot | null>(null);
   const [reflowing, setReflowing] = useState(false);
@@ -112,7 +115,6 @@ export default function App() {
   const [quickPlotOpen, setQuickPlotOpen] = useState(false);
   const [mermaidOpen, setMermaidOpen] = useState(false);
   const [printOpen, setPrintOpen] = useState(false);
-  const [exportingPdf, setExportingPdf] = useState<string | null>(null);
   const [printMode, setPrintMode] = useState<{ kind: "lecture" } | { kind: "board"; scope: "current" | "all" | "teacher_only"; activePageId: string }>({ kind: "lecture" });
   const [llmSettingsOpen, setLlmSettingsOpen] = useState(() => !captureMode && screenshotParams.get("settings") === "ai");
   const [dashboardOpen, setDashboardOpen] = useState(false);
@@ -156,13 +158,10 @@ export default function App() {
   const [sessionsModalOpen, setSessionsModalOpen] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
 
-  const [replayOpen, setReplayOpen] = useState(false);
-  const [replayIdx, setReplayIdx] = useState(0);
-  const [replayPlaying, setReplayPlaying] = useState(false);
-  const [replaySpeed, setReplaySpeed] = useState(1);
+  const replay = useBoardReplay(session?.id, activePageId, elements);
+  const { close: closeReplay, open: replayOpen, elements: replayElements } = replay;
 
   const canvasRef = useRef<HTMLDivElement>(null);
-  const fileInputRef = useRef<HTMLInputElement>(null);
   const activePageRef = useRef(activePageId);
   const elementsRef = useRef(elements);
   elementsRef.current = elements;
@@ -176,8 +175,6 @@ export default function App() {
   const lectureReplayTimers = useRef<number[]>([]);
   const lectureNavigationId = useRef(0);
   const stateLoadId = useRef(0);
-  const loadedBoardOnce = useRef(false);
-  const socketWasConnected = useRef(false);
   const toastTimer = useRef<number | undefined>(undefined);
   const aiTurnAddedCountRef = useRef(0);
   const blankTurnRef = useRef<{ viewportChange: number } | null>(null);
@@ -299,29 +296,42 @@ export default function App() {
     };
   }, []);
 
+  const pageRequestRef = useRef<AbortController | null>(null);
+  const pendingPageSave = useRef<Promise<unknown>>(Promise.resolve());
+  const pendingSnapshot = useRef<{ sid?: string; pid?: string; rememberPage: boolean; events: BoardMutation[]; overflow: boolean } | null>(null);
+
+  useEffect(() => () => pageRequestRef.current?.abort(), []);
+
   const loadState = useCallback(async (sid?: string, pid?: string, rememberPage = false) => {
     const loadId = ++stateLoadId.current;
+    pageRequestRef.current?.abort();
+    const request = new AbortController();
+    pageRequestRef.current = request;
+    const snapshot = { sid, pid, rememberPage, events: [] as BoardMutation[], overflow: false };
+    pendingSnapshot.current = snapshot;
+    const existingSession = sessionRef.current;
+    const pageNavigation = !!(rememberPage && pid && sid && existingSession?.id === sid);
     setLoadingBoard(true);
     try {
-      const [sessList, folderRes] = await Promise.all([
+      const metadata = pageNavigation ? null : await Promise.all([
         api.listSessions(),
         api.listFolders().catch(() => ({ folders: [] })),
       ]);
       if (loadId !== stateLoadId.current) return;
-      const target = sid ? sessList.find((item) => item.id === sid) : undefined;
+      const target = pageNavigation ? existingSession : metadata?.[0].find((item) => item.id === sid);
+      if (metadata) {
+        setSessions(metadata[0]);
+        setFolders(metadata[1].folders);
+      }
       if (!target) {
-        loadedBoardOnce.current = true;
         sessionRef.current = null;
         activePageRef.current = "";
-        setSessions(sessList);
-        setFolders(folderRes.folders);
         setSession(null);
         setPages([]);
         setActivePageId("");
         setElements([]);
         setQuestions([]);
         setDocuments([]);
-        setEvents([]);
         setLecture(null);
         setLectureSteps([]);
         setActiveStepId(null);
@@ -335,8 +345,7 @@ export default function App() {
         setContextTurn(null);
         setSimStates({});
         setSimCommands({});
-        setReplayOpen(false);
-        setReplayPlaying(false);
+        closeReplay();
         setViewport({ x: 0, y: 0, zoom: 1 });
         setRightOpen(false);
         clearPrompt();
@@ -346,17 +355,24 @@ export default function App() {
         window.history.replaceState(window.history.state, "", url);
         return;
       }
-      const st = await api.getState(target.id, target.id === sid ? pid : undefined);
-      if (loadId !== stateLoadId.current) return;
-      const [evRes, lecRes, chatRes, promptRes, exRes, dashRes] = await Promise.all([
-        api.getChanges(st.session.id, 300),
-        api.getActiveLecture(st.session.id, st.activePageId),
-        api.getClassroomMessages(st.session.id),
-        api.getPendingPrompts(st.session.id).catch(() => null),
-        api.listExercises(st.session.id).catch(() => ({ ok: true, exercises: [] })),
-        api.getLearningDashboard().catch(() => null),
+      const [st, sessionData] = await Promise.all([
+        api.getState(target.id, pid, { includeLecture: true, signal: request.signal }),
+        pageNavigation ? null : Promise.all([
+          api.getClassroomMessages(target.id),
+          api.getPendingPrompts(target.id).catch(() => null),
+          api.listExercises(target.id).catch(() => ({ ok: true, exercises: [] })),
+          api.getLearningDashboard().catch(() => null),
+        ]),
       ]);
       if (loadId !== stateLoadId.current) return;
+      if (snapshot.overflow) {
+        snapshot.events.length = 0;
+        snapshot.overflow = false;
+        const refreshed = await api.getState(target.id, pid, { includeLecture: true, signal: request.signal });
+        if (loadId !== stateLoadId.current) return;
+        if (snapshot.overflow) throw new Error("Bảng đang có quá nhiều thay đổi. Hãy thử mở lại trang.");
+        Object.assign(st, refreshed);
+      }
       const sessionChanged = st.session.id !== sessionRef.current?.id;
       if (sessionChanged || st.activePageId !== activePageRef.current) {
         setSelectedIds([]);
@@ -367,8 +383,7 @@ export default function App() {
         setLaserPoint(null);
         setSimStates({});
         setSimCommands({});
-        setReplayOpen(false);
-        setReplayPlaying(false);
+        closeReplay();
         pendingRenderEventIdsRef.current.clear();
         if (sessionChanged) {
           clearPrompt();
@@ -377,9 +392,8 @@ export default function App() {
           deletedElementIdsRef.current.clear();
         }
       }
-      loadedBoardOnce.current = true;
-      setSessions(sessList);
-      setFolders(folderRes.folders || []);
+      sessionRef.current = st.session;
+      activePageRef.current = st.activePageId;
       setSession(st.session);
       setPages(st.pages);
       setActivePageId(st.activePageId);
@@ -389,6 +403,14 @@ export default function App() {
         url.searchParams.set("page_id", st.activePageId);
         window.history.replaceState(window.history.state, "", url);
       }
+      if (snapshot.events.length) {
+        const merged = mergeBoardSnapshot(st.elements, snapshot.events, st.session.id, st.activePageId);
+        st.elements = merged.elements;
+        for (const event of merged.renderEvents.values()) {
+          trackPendingAckEvent(event.element.id, event.element.revision, event.eventId, event.sessionId, event.pageId);
+        }
+      }
+      pendingSnapshot.current = null;
       setElements(st.elements);
       for (const el of st.elements) {
         unmarkElementDeleted(st.activePageId, el.id);
@@ -403,24 +425,38 @@ export default function App() {
         ? { x, y, zoom } : savedViewport);
       setAgentStatus(st.agentStatus || "idle");
       setAgentBridgeSeenAt(st.agentBridgeSeenAt);
-      setEvents(evRes.events);
+      const lecRes = st.activeLecture ?? { lecture: null, steps: [] };
       setLecture(lecRes.lecture);
       setLectureSteps(lecRes.steps);
       setActiveStepId(lecRes.lecture?.currentStepId || lecRes.steps[0]?.stepId || null);
       setNewStepBadge(0);
-      setChatMessages(chatRes.messages);
-      setAgentSnap(chatRes.agent);
-      applyPendingPrompt(promptRes?.activePrompt, st.session.id);
-      setExercises(exRes.exercises || []);
-      if (dashRes?.ok) {
-        setDueReviewCount(dashRes.stats.dueReviewCount || 0);
+      if (sessionData) {
+        const [chatRes, promptRes, exRes, dashRes] = sessionData;
+        setChatMessages(chatRes.messages);
+        setAgentSnap(chatRes.agent);
+        applyPendingPrompt(promptRes?.activePrompt, st.session.id);
+        setExercises(exRes.exercises || []);
+        if (dashRes?.ok) setDueReviewCount(dashRes.stats.dueReviewCount || 0);
       }
-      if (rememberPage) await api.patchSession(st.session.id, { activePageId: st.activePageId });
-      return st;
+      if (rememberPage) {
+        const save = pendingPageSave.current.catch(() => undefined).then(() => {
+          if (loadId === stateLoadId.current) {
+            return api.patchSession(st.session.id, { activePageId: st.activePageId });
+          }
+        });
+        pendingPageSave.current = save;
+        await save;
+      }
+      if (loadId === stateLoadId.current) return st;
+    } catch (error) {
+      if (loadId === stateLoadId.current && !request.signal.aborted) throw error;
     } finally {
-      if (loadId === stateLoadId.current) setLoadingBoard(false);
+      if (loadId === stateLoadId.current) {
+        pendingSnapshot.current = null;
+        setLoadingBoard(false);
+      }
     }
-  }, [applyPendingPrompt, clearPrompt, unmarkElementDeleted]);
+  }, [applyPendingPrompt, clearPrompt, closeReplay, trackPendingAckEvent, unmarkElementDeleted]);
 
   const { runUndo, runRedo } = useBoardHistory({
     sessionId: session?.id,
@@ -501,6 +537,14 @@ export default function App() {
 
   const handleWSMessage = useCallback(
     (msg: { type: string; [key: string]: any }) => {
+      const loading = pendingSnapshot.current;
+      if (loading) {
+        const event = boardMutation(msg);
+        if (event && (!loading.pid || event.pageId === loading.pid)) {
+          if (loading.events.length < 8192) loading.events.push(event);
+          else loading.overflow = true;
+        }
+      }
       const curPage = activePageRef.current;
       const curSession = sessionRef.current?.id;
       if (
@@ -794,15 +838,25 @@ export default function App() {
           handlePromptWSMessage(msg, curSession);
           break;
         case "session_created":
-        case "session_updated":
-          if (msg.session?.id === curSession) setSession(msg.session);
-          api.listSessions().then(setSessions).catch(() => {});
+        case "session_updated": {
+          const updated = msg.session as SessionInfo | undefined;
+          if (!updated?.id) break;
+          if (updated.id === curSession) {
+            setSession((previous) => previous?.id === updated.id && previous.updatedAt <= updated.updatedAt ? updated : previous);
+          }
+          setSessions((previous) => {
+            const existing = previous.find((item) => item.id === updated.id);
+            if (existing && existing.updatedAt > updated.updatedAt) return previous;
+            return [updated, ...previous.filter((item) => item.id !== updated.id)]
+              .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+          });
           break;
+        }
         case "session_deleted":
           if (msg.sessionId === sessionRef.current?.id) {
             loadState(msg.fallbackSessionId || undefined).catch(() => {});
           } else {
-            api.listSessions().then(setSessions).catch(() => {});
+            setSessions((previous) => previous.filter((item) => item.id !== msg.sessionId));
           }
           break;
         case "folder_created":
@@ -891,14 +945,11 @@ export default function App() {
 
   useEffect(() => {
     if (!wsConnected) return;
-    const reconnecting = socketWasConnected.current;
-    socketWasConnected.current = true;
-    if (reconnecting && loadedBoardOnce.current && !loadingBoard && session) {
-      loadState(session.id, activePageId).catch((error: Error) => showToast(error.message));
-    }
-    // Refresh once for each connection restored by the socket.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [wsConnected]);
+    const pending = pendingSnapshot.current;
+    const sid = pending ? pending.sid : sessionRef.current?.id;
+    const pid = pending ? pending.pid : activePageRef.current;
+    if (sid) void loadState(sid, pid, pending?.rememberPage).catch((error: Error) => showToast(error.message));
+  }, [wsConnected, loadState, showToast]);
 
   const handleSelect = useCallback(
     (ids: string[], box: BBox | null, openCtx: boolean) => {
@@ -934,121 +985,9 @@ export default function App() {
     [markElementDeleted, showToast]
   );
 
-  // Global keyboard shortcuts
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.defaultPrevented || e.isComposing) return;
-      const target = e.target;
-      if (
-        target instanceof HTMLInputElement ||
-        target instanceof HTMLTextAreaElement ||
-        target instanceof HTMLSelectElement ||
-        (target instanceof HTMLElement && (target.isContentEditable || target.closest("aside, dialog, [role=dialog], [role=combobox], .studio-select-menu, .studio-context-card")))
-      ) {
-        return;
-      }
-      const k = e.key.toLowerCase();
-      if ((e.ctrlKey || e.metaKey) && k === "z" && session) {
-        e.preventDefault();
-        void (e.shiftKey ? runRedo("student") : runUndo("student"));
-        return;
-      }
-      if ((e.ctrlKey || e.metaKey) && k === "y" && session) {
-        e.preventDefault();
-        void runRedo("student");
-        return;
-      }
-      if (e.key === "Escape") {
-        handleSelect([], null, false);
-        return;
-      }
-      if ((e.key === "Delete" || e.key === "Backspace") && selectedIds.length > 0) {
-        e.preventDefault();
-        const toDelete = [...selectedIds];
-        Promise.all(toDelete.map((id) => handleDeleteElement(id))).then(() => handleSelect([], null, false));
-        return;
-      }
-      const map: Record<string, ToolType> = {
-        v: "select",
-        l: "lasso",
-        h: "pan",
-        p: "pen",
-        m: "marker",
-        g: "highlighter",
-        q: "question_pen",
-        e: "eraser",
-        k: "laser",
-        r: "rect",
-        o: "circle",
-        n: "line",
-        a: "arrow",
-        t: "text",
-        f: "formula",
-        s: "sticky",
-      };
-      if (map[k] && !e.ctrlKey && !e.metaKey && !e.altKey) setTool(map[k]);
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [session, activePageId, selectedIds, handleDeleteElement, handleSelect, runRedo, runUndo]);
-
-  const replayGroups = useMemo(() => {
-    const groups: Array<{ key: string; author: string; label: string; endIndex: number; count: number }> = [];
-    const seen = new Map<string, number>();
-    events.forEach((ev, idx) => {
-      const txKey = ev.transactionId || `ev_${ev.id ?? idx}`;
-      if (seen.has(txKey)) {
-        const gIdx = seen.get(txKey)!;
-        groups[gIdx].endIndex = idx;
-        groups[gIdx].count += 1;
-      } else {
-        seen.set(txKey, groups.length);
-        groups.push({
-          key: txKey,
-          author: ev.author,
-          label: `[${ev.author}] ${ev.eventType}`,
-          endIndex: idx,
-          count: 1,
-        });
-      }
-    });
-    return groups;
-  }, [events]);
-
-  // Replay timer (steps by transaction group)
-  useEffect(() => {
-    if (!replayPlaying || !replayOpen || replayGroups.length === 0) return;
-    const t = window.setInterval(() => {
-      setReplayIdx((cur) => {
-        if (cur >= replayGroups.length - 1) {
-          setReplayPlaying(false);
-          return cur;
-        }
-        return cur + 1;
-      });
-    }, Math.max(160, 700 / replaySpeed));
-    return () => window.clearInterval(t);
-  }, [replayPlaying, replayOpen, replayGroups.length, replaySpeed]);
-
-  const replayElements = useMemo(() => {
-    if (!replayOpen) return elements;
-    const clampedGroup = Math.min(replayIdx, Math.max(replayGroups.length - 1, 0));
-    const endEventIdx = replayGroups[clampedGroup]?.endIndex ?? -1;
-    const map = new Map<string, BoardElement>();
-    const slice = endEventIdx >= 0 ? events.slice(0, endEventIdx + 1) : [];
-    for (const ev of slice) {
-      if (ev.pageId !== activePageId) continue;
-      if (ev.eventType === "element_added" && ev.elementId) {
-        map.set(ev.elementId, ev.payload as BoardElement);
-      } else if (ev.eventType === "element_updated" && ev.elementId && map.has(ev.elementId)) {
-        const cur = map.get(ev.elementId)!;
-        map.set(ev.elementId, { ...cur, ...(ev.payload?.patch || {}) });
-      } else if (ev.eventType === "element_deleted" && ev.elementId) {
-        map.delete(ev.elementId);
-      }
-    }
-    return Array.from(map.values());
-  }, [replayOpen, replayIdx, replayGroups, events, activePageId, elements]);
+  useBoardShortcuts({
+    sessionId: session?.id, activePageId, selectedIds, handleDeleteElement, handleSelect, runRedo, runUndo, setTool,
+  });
 
   const handleAddElement = async (el: Partial<BoardElement>) => {
     try {
@@ -1073,34 +1012,33 @@ export default function App() {
     }
   };
 
-  const handleUpdateElement = (id: string, patch: Partial<BoardElement>) => {
-    setElements((prev) => prev.map((e) => (e.id === id ? { ...e, ...patch } : e)));
-    api.patchElement(id, patch, "student").catch((err: Error) => showToast(`Lỗi cập nhật đối tượng: ${err.message}`));
-  };
+  const reconcileElementEdits = useCallback((updated: BoardElement[]) => {
+    const currentPage = activePageRef.current;
+    const currentSession = sessionRef.current?.id;
+    const byId = new Map(updated.filter((element) =>
+      element.pageId === currentPage && element.sessionId === currentSession
+    ).map((element) => [element.id, element]));
+    if (!byId.size) return;
+    setElements((previous) => previous.map((element) => {
+      const incoming = byId.get(element.id);
+      return incoming && incoming.revision > element.revision ? incoming : element;
+    }));
+  }, []);
 
-  const handleMoveElementPreview = (id: string, x: number, y: number) => {
-    setElements((prev) => prev.map((e) => (e.id === id ? { ...e, x, y } : e)));
-  };
+  const handleUpdateElement = useCallback((id: string, patch: Partial<BoardElement>) => {
+    void api.patchElement(id, patch, "student")
+      .then((updated) => reconcileElementEdits([updated]))
+      .catch((err: Error) => showToast(`Lỗi cập nhật đối tượng: ${err.message}`));
+  }, [reconcileElementEdits, showToast]);
 
-  const handleMoveElementCommit = (id: string, x: number, y: number) => {
-    api.patchElement(id, { x, y }, "student").catch((err: Error) => showToast(`Lỗi lưu vị trí: ${err.message}`));
-  };
-
-  const handleMovePointsPreview = (id: string, points: number[][]) => {
-    setElements((prev) => prev.map((e) => (e.id === id ? { ...e, points } : e)));
-  };
-
-  const handleMovePointsCommit = (id: string, points: number[][]) => {
-    api.patchElement(id, { points }, "student").catch((err: Error) => showToast(`Lỗi lưu vị trí nét vẽ: ${err.message}`));
-  };
-
-  const handleResizeElementPreview = (id: string, width: number, height: number) => {
-    setElements((prev) => prev.map((e) => (e.id === id ? { ...e, width, height } : e)));
-  };
-
-  const handleResizeElementCommit = (id: string, width: number, height: number) => {
-    api.patchElement(id, { width, height }, "student").catch((err: Error) => showToast(`Lỗi lưu kích thước: ${err.message}`));
-  };
+  const handleCommitGeometry = useCallback((edits: ElementEdit[], label: string) => {
+    const sid = sessionRef.current?.id;
+    const pid = activePageRef.current;
+    if (!sid || !pid || !edits.length) return;
+    void api.editElements(sid, pid, edits, label)
+      .then(({ results }) => reconcileElementEdits(results.flatMap(({ element }) => element ? [element] : [])))
+      .catch((err: Error) => showToast(`Lỗi lưu thay đổi: ${err.message}`));
+  }, [reconcileElementEdits, showToast]);
 
   const recordBoardPosition = () => {
     if (!session) return;
@@ -1397,105 +1335,8 @@ export default function App() {
     }
   };
 
-  const handleImportFiles = useCallback(async (files: FileList | File[] | null, options?: { pageRange?: string }) => {
-    const list = files ? Array.from(files) : [];
-    if (!list.length || !session) return;
-    const pageAtImport = activePageId;
-    let importedPage: string | undefined;
-    for (const file of list) {
-      showToast(`Đang nhập ${file.name}…`);
-      try {
-        const result = await api.importDocument(session.id, file, options);
-        importedPage = result.pages?.[0]?.id ?? importedPage;
-        if (result.truncated) {
-          showToast(`Đã nhập ${result.importedPages}/${result.pageCount} trang từ ${file.name} (toàn bộ văn bản vẫn tìm được).`);
-        } else {
-          showToast(`Đã nhập ${file.name}`);
-        }
-      } catch (err: any) {
-        showToast(`Lỗi nhập file: ${err.message}`);
-      }
-    }
-    if (sessionRef.current?.id === session.id) {
-      const page = activePageRef.current === pageAtImport ? importedPage || pageAtImport : activePageRef.current;
-      await loadState(session.id, page, Boolean(importedPage && page === importedPage)).catch((error: Error) => showToast(error.message));
-    }
-  }, [activePageId, loadState, session, showToast]);
-
-  useEffect(() => {
-    const onPaste = (event: ClipboardEvent) => {
-      const target = event.target as HTMLElement | null;
-      if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable)) {
-        return;
-      }
-      const items = event.clipboardData?.items;
-      if (!items?.length) return;
-      const imageFiles: File[] = [];
-      for (const item of Array.from(items)) {
-        if (item.kind === "file" && item.type.startsWith("image/")) {
-          const blob = item.getAsFile();
-          if (blob) {
-            const ext = blob.type.split("/")[1] || "png";
-            imageFiles.push(new File([blob], `clipboard_${Date.now()}.${ext}`, { type: blob.type }));
-          }
-        }
-      }
-      if (imageFiles.length > 0) {
-        event.preventDefault();
-        void handleImportFiles(imageFiles);
-      }
-    };
-    window.addEventListener("paste", onPaste);
-    return () => window.removeEventListener("paste", onPaste);
-  }, [handleImportFiles]);
-
-  const downloadFile = (url: string, filename: string) => {
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = filename;
-    link.click();
-  };
-
-  const handleExportPng = async () => {
-    if (!session || !activePageId || !canvasRef.current) return;
-    const { clientWidth: width, clientHeight: height } = canvasRef.current;
-    try {
-      const result = await api.captureBoardPng(session.id, activePageId, viewport, { width, height });
-      downloadFile(result.url, "bang-trang.png");
-      showToast("Đã tải ảnh PNG");
-    } catch (error) {
-      showToast(`Lỗi xuất PNG: ${(error as Error).message}`);
-    }
-  };
-
-  const handleExportPdf = async (mode: "current" | "all" | "teacher_only") => {
-    if (!session || !activePageId || exportingPdf) return;
-    setExportingPdf("Đang xuất PDF bảng trắng…");
-    try {
-      const res = await api.exportPdf(session.id, activePageId, mode);
-      downloadFile(res.url, res.filename);
-      showToast(`Đã xuất ${res.filename}`);
-    } catch (err: any) {
-      showToast(`Lỗi xuất PDF: ${err.message}`);
-    } finally {
-      setExportingPdf(null);
-    }
-  };
-
-  const handleExportJson = async () => {
-    if (!session) return;
-    try {
-      const data = await api.exportJson(session.id);
-      const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
-      const a = document.createElement("a");
-      a.href = URL.createObjectURL(blob);
-      a.download = `${session.id}.json`;
-      a.click();
-      showToast("Đã tải file JSON sao lưu");
-    } catch (err: any) {
-      showToast(`Lỗi xuất JSON: ${err.message}`);
-    }
-  };
+  const { fileInputRef, handleImportFiles, handleExportPng, handleExportPdf, handleExportJson, handleExportLecture, exportingPdf } =
+    useBoardFiles({ session, sessionRef, activePageId, activePageRef, canvasRef, viewport, loadState, showToast });
 
   const activePage = pages.find((p) => p.id === activePageId);
   const dark = session?.theme === "dark";
@@ -1557,6 +1398,19 @@ export default function App() {
     const minZ = elements.reduce((acc, el) => Math.min(acc, el.zIndex || 1), 1);
     selectedElementsList.forEach((el, i) => handleUpdateElement(el.id, { zIndex: Math.max(0, minZ - 1 - i) }));
   };
+
+  const canvasAddElement = useStableEvent(handleAddElement);
+  const canvasRemoveElement = useStableEvent(removeBoardBlock);
+  const canvasSelect = useStableEvent(handleBoardSelect);
+  const canvasDropFiles = useStableEvent(handleImportFiles);
+  const canvasEditFormula = useCallback((el: BoardElement) => {
+    setFormulaModal({ open: true, x: el.x, y: el.y, editEl: el });
+  }, []);
+  const canvasOpenFormula = useCallback((x: number, y: number) => setFormulaModal({ open: true, x, y }), []);
+  const canvasMoveLaser = useCallback((x: number, y: number) => setLaserPoint({ x, y }), []);
+  const canvasUpdateSimulation = useCallback((id: string, state: Record<string, unknown>) => {
+    setSimStates((previous) => ({ ...previous, [id]: state }));
+  }, []);
 
   return (
     <div className={`studio h-dvh w-full flex flex-col overflow-hidden ${dark ? "dark" : ""} ${captureMode ? "studio-capture" : ""}`}>
@@ -1627,16 +1481,7 @@ export default function App() {
         onToggleFollowTeacher={() => setFollowTeacher((v) => !v)}
         onOpenImport={() => fileInputRef.current?.click()}
         onOpenExport={() => setExportOpen(true)}
-        onToggleReplay={async () => {
-          if (!session) return;
-          if (!replayOpen) {
-            const evRes = await api.getChanges(session.id, 500);
-            setEvents(evRes.events);
-            setReplayIdx(Math.max(evRes.events.length - 1, 0));
-          }
-          setReplayPlaying(false);
-          setReplayOpen((v) => !v);
-        }}
+        onToggleReplay={() => void replay.toggle().catch((error: Error) => showToast(error.message))}
         onToggleRight={() => setRightOpen((v) => !v)}
         onOpenLLMSettings={() => setLlmSettingsOpen(true)}
       />}
@@ -1705,6 +1550,7 @@ export default function App() {
             )}
             <div className="studio-canvas-wrap">
           <WhiteboardCanvas
+            key={activePageId}
             elements={captureMode && captureAuthorOnly ? replayElements.filter((el) => el.author === "agent" || el.author === "system") : replayElements}
             viewport={viewport}
             background={activePage?.background || "grid"}
@@ -1721,23 +1567,18 @@ export default function App() {
             laserPoint={laserPoint}
             canvasRef={canvasRef}
             onChangeViewport={handleViewportChange}
-            onAddElement={handleAddElement}
+            onAddElement={canvasAddElement}
             onUpdateElement={handleUpdateElement}
-            onMoveElementPreview={handleMoveElementPreview}
-            onMoveElementCommit={handleMoveElementCommit}
-            onMovePointsPreview={handleMovePointsPreview}
-            onMovePointsCommit={handleMovePointsCommit}
-            onResizeElementPreview={handleResizeElementPreview}
-            onResizeElementCommit={handleResizeElementCommit}
-            onDeleteElement={removeBoardBlock}
-            onSelect={handleBoardSelect}
-            onEditFormula={(el) => setFormulaModal({ open: true, x: el.x, y: el.y, editEl: el })}
-            onLaserMove={(wx, wy) => setLaserPoint({ x: wx, y: wy })}
-            onOpenFormulaAt={(wx, wy) => setFormulaModal({ open: true, x: wx, y: wy })}
-            onDropFiles={(files) => handleImportFiles(files)}
+            onCommitGeometry={handleCommitGeometry}
+            onDeleteElement={canvasRemoveElement}
+            onSelect={canvasSelect}
+            onEditFormula={canvasEditFormula}
+            onLaserMove={canvasMoveLaser}
+            onOpenFormulaAt={canvasOpenFormula}
+            onDropFiles={canvasDropFiles}
             simCommands={simCommands}
             simStates={simStates}
-            onSimStateChange={(simId, st) => setSimStates((prev) => ({ ...prev, [simId]: st }))}
+            onSimStateChange={canvasUpdateSimulation}
             onElementRenderStatus={handleElementRenderStatus}
           />
 
@@ -1987,23 +1828,7 @@ export default function App() {
               if (!lecture) return;
               api.patchLectureState(lecture.id, { scrollY }).catch(() => {});
             }}
-            onExportLecture={async (format) => {
-              if (!lecture || (format === "pdf" && exportingPdf)) return;
-              if (format === "pdf") {
-                setExportingPdf("Đang xuất PDF bài giảng…");
-              }
-              try {
-                const res = await api.exportLecture(lecture.id, format);
-                downloadFile(res.url, res.filename);
-                showToast(`Đã xuất bài giảng ${format.toUpperCase()}: ${res.filename}`);
-              } catch (err: any) {
-                showToast(`Lỗi xuất bài giảng: ${err.message}`);
-              } finally {
-                if (format === "pdf") {
-                  setExportingPdf(null);
-                }
-              }
-            }}
+            onExportLecture={async (format) => { if (lecture) await handleExportLecture(lecture.id, format); }}
             onCopyToast={showToast}
             onOpenWrapup={() => setWrapupOpen(true)}
             onGenerateLecture={() => {
@@ -2070,25 +1895,18 @@ export default function App() {
 
       {replayOpen && (
         <ReplayBar
-          total={replayGroups.length}
-          index={Math.min(replayIdx, Math.max(replayGroups.length - 1, 0))}
-          playing={replayPlaying}
-          speed={replaySpeed}
+          total={replay.total}
+          index={replay.index}
+          playing={replay.playing}
+          speed={replay.speed}
           dark={dark}
-          label={
-            replayGroups[replayIdx]
-              ? `${replayGroups[replayIdx].label}${replayGroups[replayIdx].count > 1 ? ` (${replayGroups[replayIdx].count})` : ""}`
-              : ""
-          }
-          onTogglePlay={() => setReplayPlaying((v) => !v)}
-          onPrev={() => setReplayIdx((i) => Math.max(0, i - 1))}
-          onNext={() => setReplayIdx((i) => Math.min(Math.max(replayGroups.length - 1, 0), i + 1))}
-          onSeek={(i) => setReplayIdx(i)}
-          onSpeed={setReplaySpeed}
-          onClose={() => {
-            setReplayOpen(false);
-            setReplayPlaying(false);
-          }}
+          label={replay.label}
+          onTogglePlay={() => replay.setPlaying((value) => !value)}
+          onPrev={() => replay.setIndex((index) => Math.max(0, index - 1))}
+          onNext={() => replay.setIndex((index) => Math.min(Math.max(replay.total - 1, 0), index + 1))}
+          onSeek={replay.setIndex}
+          onSpeed={replay.setSpeed}
+          onClose={closeReplay}
         />
       )}
 

@@ -86,6 +86,18 @@ export interface BoardElement {
   updatedAt: string;
 }
 
+export interface ReplayHistory {
+  status: "complete" | "incomplete" | "limit";
+  elements: BoardElement[];
+  frames: Array<{
+    id: number;
+    author: AuthorType;
+    eventType: string;
+    count: number;
+    changes: Record<string, BoardElement | null>;
+  }>;
+}
+
 export interface PageInfo {
   id: string;
   sessionId: string;
@@ -175,6 +187,7 @@ export interface BoardStateResponse {
   }>;
   agentStatus: string;
   agentBridgeSeenAt?: string | null;
+  activeLecture?: ActiveLectureResponse;
 }
 
 export type ExplanationLevel = "intuition" | "basic" | "detailed" | "proof" | "application" | "advanced";

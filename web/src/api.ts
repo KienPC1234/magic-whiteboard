@@ -4,7 +4,6 @@ import type {
   AuthorType,
   BBox,
   BoardElement,
-  BoardEvent,
   BoardStateResponse,
   ExplanationBlock,
   FolderInfo,
@@ -12,12 +11,19 @@ import type {
   LectureStep,
   PageInfo,
   QuestionRecord,
+  ReplayHistory,
   SessionInfo,
   StudentPrompt,
   StudentPromptAction,
   UndoRedoResponse,
   Viewport,
 } from "./types";
+
+export interface ElementEdit {
+  id: string;
+  expectedRevision?: number;
+  patch: Partial<BoardElement>;
+}
 
 async function req<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, {
@@ -32,11 +38,12 @@ async function req<T>(url: string, init?: RequestInit): Promise<T> {
 }
 
 export const api = {
-  getState: (sessionId?: string, pageId?: string) => {
+  getState: (sessionId?: string, pageId?: string, options?: { includeLecture?: boolean; signal?: AbortSignal }) => {
     const p = new URLSearchParams();
     if (sessionId) p.set("session_id", sessionId);
     if (pageId) p.set("page_id", pageId);
-    return req<BoardStateResponse>(`/api/state?${p.toString()}`);
+    if (options?.includeLecture) p.set("include_lecture", "true");
+    return req<BoardStateResponse>(`/api/state?${p.toString()}`, { signal: options?.signal });
   },
   listSessions: () => req<SessionInfo[]>("/api/sessions"),
   createSession: (title: string, subject: string, folderId?: string | null, learningRequest?: string) =>
@@ -112,6 +119,14 @@ export const api = {
       method: "PATCH",
       body: JSON.stringify(patch),
     }),
+  editElements: (sessionId: string, pageId: string, edits: ElementEdit[], label: string) =>
+    req<{ results: Array<{ element?: BoardElement }> }>("/api/batch", {
+      method: "POST",
+      body: JSON.stringify({
+        sessionId, pageId, author: "student", label,
+        actions: edits.map((edit) => ({ ...edit, op: "update", author: "student" })),
+      }),
+    }),
   deleteElement: (id: string, author: AuthorType = "student") =>
     req<{ ok?: boolean; deleted?: boolean }>(`/api/elements/${id}?author=${author}`, {
       method: "DELETE",
@@ -149,10 +164,8 @@ export const api = {
       method: "POST",
       body: JSON.stringify(q),
     }),
-  getChanges: (sessionId: string, limit = 300) =>
-    req<{ sessionId: string; events: BoardEvent[] }>(
-      `/api/changes?session_id=${encodeURIComponent(sessionId)}&limit=${limit}`
-    ),
+  getReplay: (sessionId: string, pageId: string, signal: AbortSignal) =>
+    req<ReplayHistory>(`/api/sessions/${encodeURIComponent(sessionId)}/pages/${encodeURIComponent(pageId)}/replay`, { signal }),
   importDocument: async (
     sessionId: string,
     file: File,

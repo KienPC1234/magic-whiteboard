@@ -85,62 +85,58 @@ export function useBoardSocket(
       if (stopped) return;
       const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
       const url = `${proto}//${window.location.host}/ws`;
-      ws = new WebSocket(url);
-      wsRef.current = ws;
+      const socket = new WebSocket(url);
+      ws = socket;
+      wsRef.current = socket;
 
-      ws.onopen = () => {
+      socket.onopen = () => {
+        if (stopped) return;
         retryDelay = INITIAL_RETRY_MS;
-        onStatusRef.current(true);
         pingTimer = window.setInterval(() => {
-          if (ws?.readyState === WebSocket.OPEN) {
-            ws.send(JSON.stringify({ type: "ping" }));
+          if (socket.readyState === WebSocket.OPEN) {
+            socket.send(JSON.stringify({ type: "ping" }));
           }
         }, PING_INTERVAL_MS);
       };
 
-      ws.onclose = () => {
+      socket.onclose = () => {
         clearTimers();
-        if (wsRef.current === ws) {
+        if (wsRef.current === socket) {
           wsRef.current = null;
         }
-        onStatusRef.current(false);
         if (!stopped) {
+          onStatusRef.current(false);
           retryTimer = window.setTimeout(connect, retryDelay);
           retryDelay = Math.min(retryDelay * 1.6, MAX_RETRY_MS);
         }
       };
 
-      ws.onerror = () => {
-        onStatusRef.current(false);
+      socket.onerror = () => {
+        if (!stopped) onStatusRef.current(false);
       };
 
-      ws.onmessage = (ev) => {
+      socket.onmessage = (ev) => {
+        if (stopped || wsRef.current !== socket) return;
+        let parsed: BoardWSMessage;
         try {
-          const parsed = JSON.parse(ev.data) as BoardWSMessage;
-          if (parsed.type === "pong") return;
-          if (parsed.type === "page_deletion_requested" && parsed.clientId !== clientIdRef.current) return;
-          if (
-            (parsed.type === "element_added" || parsed.type === "element_updated") &&
-            parsed.element?.id &&
-            ws?.readyState === WebSocket.OPEN
-          ) {
-            ws.send(
-              JSON.stringify({
-                type: "element_ack",
-                eventId: parsed.eventId,
-                elementId: parsed.element.id,
-                revision: parsed.element.revision,
-                sessionId: parsed.sessionId ?? parsed.element.sessionId,
-                pageId: parsed.pageId ?? parsed.element.pageId,
-                clientId: clientIdRef.current,
-                status: "received",
-              })
-            );
-          }
-          onMessageRef.current(parsed);
+          parsed = JSON.parse(ev.data) as BoardWSMessage;
         } catch {
-          // ignore malformed frames
+          return;
         }
+        if (!parsed || typeof parsed.type !== "string" || parsed.type === "pong") return;
+        if (parsed.type === "connected") onStatusRef.current(true);
+        if (parsed.type === "page_deletion_requested" && parsed.clientId !== clientIdRef.current) return;
+        if ((parsed.type === "element_added" || parsed.type === "element_updated") && parsed.element?.id) {
+          sendAck({
+            eventId: parsed.eventId,
+            elementId: parsed.element.id,
+            revision: parsed.element.revision,
+            sessionId: parsed.sessionId ?? parsed.element.sessionId,
+            pageId: parsed.pageId ?? parsed.element.pageId,
+            status: "received",
+          });
+        }
+        onMessageRef.current(parsed);
       };
     };
 
@@ -151,7 +147,7 @@ export function useBoardSocket(
       ws?.close();
       wsRef.current = null;
     };
-  }, []);
+  }, [sendAck]);
 
   return { sendAck, clientId: clientIdRef.current };
 }

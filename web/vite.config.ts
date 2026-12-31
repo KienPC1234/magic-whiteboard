@@ -27,7 +27,6 @@ export default defineConfig({
           "react-vendor": ["react", "react-dom"],
           katex: ["katex"],
           icons: ["lucide-react"],
-          recharts: ["recharts"],
           motion: ["framer-motion"],
           markdown: ["react-markdown", "rehype-katex", "remark-gfm", "remark-math"],
         },

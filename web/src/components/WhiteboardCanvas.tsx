@@ -1,6 +1,8 @@
 import React, { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import type { ElementEdit } from "../api";
+import { clearDragPreview, collectDragItems, dragEdits, previewDrag, type DragItem } from "../utils/boardDrag";
 import { createPortal } from "react-dom";
-import katex from "katex";
+import { KatexBlock } from "./KatexBlock";
 import { getStroke } from "perfect-freehand";
 import { Maximize2, MessageSquare, Minimize2, Minus, Plus, X } from "lucide-react";
 import { hasNativeWidget, NativeWidgetRenderer } from "./widgets/WidgetRegistry";
@@ -55,12 +57,7 @@ interface WhiteboardCanvasProps {
   onChangeViewport: (vp: Viewport) => void;
   onAddElement: (el: Partial<BoardElement>) => Promise<BoardElement | void> | void;
   onUpdateElement: (id: string, patch: Partial<BoardElement>) => void;
-  onMoveElementPreview: (id: string, x: number, y: number) => void;
-  onMoveElementCommit: (id: string, x: number, y: number) => void;
-  onMovePointsPreview?: (id: string, points: number[][]) => void;
-  onMovePointsCommit?: (id: string, points: number[][]) => void;
-  onResizeElementPreview?: (id: string, width: number, height: number) => void;
-  onResizeElementCommit?: (id: string, width: number, height: number) => void;
+  onCommitGeometry: (edits: ElementEdit[], label: string) => void;
   onDeleteElement: (id: string) => void;
   onSelect: (ids: string[], box: BBox | null, openContextMenu: boolean, objectClick?: boolean) => void;
   onEditFormula: (el: BoardElement) => void;
@@ -73,13 +70,6 @@ interface WhiteboardCanvasProps {
   onElementRenderStatus?: (info: ElementRenderStatusInfo) => void;
 }
 
-interface DragItem {
-  id: string;
-  origX: number;
-  origY: number;
-  origPoints?: number[][];
-}
-
 interface DragState {
   startWX: number;
   startWY: number;
@@ -90,81 +80,18 @@ interface DragState {
 
 interface ResizeState {
   id: string;
+  revision: number;
+  node: HTMLElement | null;
+  dimensions: { width: string; height: string; minHeight: string } | null;
   startWX: number;
   startWY: number;
   origW: number;
   origH: number;
-  lastW: number;
-  lastH: number;
   minW: number;
   minH: number;
 }
 
 const MAX_EMITTED_ACK_KEYS = 1024;
-
-const KatexBlock = React.memo<{
-  source: string;
-  onRenderStatus?: (status: "rendered" | "failed", error?: string) => void;
-}>(({ source, onRenderStatus }) => {
-  const containerRef = useRef<HTMLDivElement>(null);
-  const formulaRef = useRef<HTMLDivElement>(null);
-  const rendered = useMemo(() => {
-    try {
-      return {
-        html: katex.renderToString(source, { displayMode: true, strict: false, throwOnError: false }),
-        error: null as string | null,
-      };
-    } catch (err) {
-      return {
-        html: "",
-        error: err instanceof Error ? err.message : String(err),
-      };
-    }
-  }, [source]);
-
-  useLayoutEffect(() => {
-    const box = containerRef.current;
-    const formula = formulaRef.current;
-    if (!box || !formula) return;
-    const fit = () => {
-      const scale = Math.min(1, (box.clientWidth - 1) / Math.max(formula.offsetWidth, 1));
-      formula.style.transform = `scale(${scale})`;
-      box.style.height = `${Math.ceil(formula.offsetHeight * scale)}px`;
-    };
-    const resize = new ResizeObserver(fit);
-    resize.observe(box);
-    resize.observe(formula);
-    fit();
-    return () => resize.disconnect();
-  }, [rendered]);
-
-  useEffect(() => {
-    if (!onRenderStatus) return;
-    if (rendered.error) {
-      onRenderStatus("failed", rendered.error);
-      return;
-    }
-    const errNode = containerRef.current?.querySelector(".katex-error");
-    if (errNode) {
-      const msg =
-        errNode.getAttribute("title")?.trim() ||
-        errNode.textContent?.trim() ||
-        "KaTeX render error";
-      onRenderStatus("failed", msg);
-      return;
-    }
-    onRenderStatus("rendered");
-  }, [rendered, onRenderStatus]);
-
-  return (
-    <div
-      ref={containerRef}
-      className="studio-formula-fit"
-    >
-      <div ref={formulaRef} className="studio-formula-math" dangerouslySetInnerHTML={{ __html: rendered.html }} />
-    </div>
-  );
-});
 
 interface InlineDraft {
   type: "text" | "sticky";
@@ -173,7 +100,7 @@ interface InlineDraft {
   value: string;
 }
 
-export const WhiteboardCanvas: React.FC<WhiteboardCanvasProps> = ({
+export const WhiteboardCanvas = React.memo(function WhiteboardCanvas({
   elements: sourceElements,
   viewport,
   background,
@@ -192,12 +119,7 @@ export const WhiteboardCanvas: React.FC<WhiteboardCanvasProps> = ({
   onChangeViewport,
   onAddElement,
   onUpdateElement,
-  onMoveElementPreview,
-  onMoveElementCommit,
-  onMovePointsPreview,
-  onMovePointsCommit,
-  onResizeElementPreview,
-  onResizeElementCommit,
+  onCommitGeometry,
   onDeleteElement,
   onSelect,
   onEditFormula,
@@ -208,7 +130,7 @@ export const WhiteboardCanvas: React.FC<WhiteboardCanvasProps> = ({
   simStates,
   onSimStateChange,
   onElementRenderStatus,
-}) => {
+}: WhiteboardCanvasProps) {
   const [draftPoints, setDraftPoints] = useState<number[][] | null>(null);
   const [draftShape, setDraftShape] = useState<{ x1: number; y1: number; x2: number; y2: number } | null>(null);
   const [marquee, setMarquee] = useState<BBox | null>(null);
@@ -541,18 +463,6 @@ export const WhiteboardCanvas: React.FC<WhiteboardCanvasProps> = ({
       return;
     }
 
-    const buildDragItems = (primary: BoardElement): DragItem[] => {
-      const targetIds = selectedIds.includes(primary.id) && selectedIds.length > 1 ? selectedIds : [primary.id];
-      return elements
-        .filter((e) => targetIds.includes(e.id) && !e.locked && e.type !== "pdf_page")
-        .map((e) => ({
-          id: e.id,
-          origX: e.x,
-          origY: e.y,
-          origPoints: e.points ? e.points.map((pt) => [...pt]) : undefined,
-        }));
-    };
-
     if (tool === "select") {
       // Allow clicking directly on SVG shapes/arrows/strokes/highlights to select and drag them
       const hitSvg = [...elements].reverse().find((el) => {
@@ -565,7 +475,7 @@ export const WhiteboardCanvas: React.FC<WhiteboardCanvasProps> = ({
         const nextIds = alreadyGroupSelected ? selectedIds : [hitSvg.id];
         const b = alreadyGroupSelected ? selectionBox : getElementBBox(hitSvg);
         capturePointer(e.pointerId);
-        const svgItems = hitSvg.locked ? [] : buildDragItems(hitSvg);
+        const svgItems = hitSvg.locked ? [] : collectDragItems(elements, nextIds, worldRef.current);
         dragItemsRef.current = svgItems;
         dragDeltaRef.current = { dx: 0, dy: 0 };
         dragActiveRef.current = false;
@@ -624,7 +534,7 @@ export const WhiteboardCanvas: React.FC<WhiteboardCanvasProps> = ({
           const t = resizeTargetRef.current;
           const root = worldRef.current;
           if (!t || !root) return;
-          const node = root.querySelector<HTMLElement>(`[data-el-id="${t.id}"]`);
+          const node = resizingEl.node;
           if (node) {
             node.style.width = `${t.w}px`;
             if (node.dataset.elType === "sticky" || node.dataset.elType === "formula") {
@@ -651,15 +561,7 @@ export const WhiteboardCanvas: React.FC<WhiteboardCanvasProps> = ({
         dragRafRef.current = window.requestAnimationFrame(() => {
           dragRafRef.current = null;
           const { dx: rdx, dy: rdy } = dragDeltaRef.current;
-          const root = worldRef.current;
-          if (!root) return;
-          for (const item of dragItemsRef.current) {
-            const nodes = root.querySelectorAll<HTMLElement | SVGElement>(`[data-el-id="${item.id}"]`);
-            nodes.forEach((node) => {
-              node.style.transform = `translate3d(${rdx}px, ${rdy}px, 0)`;
-              node.style.willChange = "transform";
-            });
-          }
+          previewDrag(dragItemsRef.current, rdx, rdy);
         });
       }
       return;
@@ -713,12 +615,12 @@ export const WhiteboardCanvas: React.FC<WhiteboardCanvasProps> = ({
       }
       const t = resizeTargetRef.current;
       resizeTargetRef.current = null;
-      const finalW = t ? t.w : resizingEl.lastW;
-      const finalH = t ? t.h : resizingEl.lastH;
-      if (onResizeElementCommit) {
-        onResizeElementCommit(resizingEl.id, finalW, finalH);
-      } else {
-        onUpdateElement(resizingEl.id, { width: finalW, height: finalH });
+      if (resizingEl.node && resizingEl.dimensions) {
+        Object.assign(resizingEl.node.style, resizingEl.dimensions);
+      }
+      if (t && e.type !== "pointercancel") {
+        onCommitGeometry([{ id: resizingEl.id, expectedRevision: resizingEl.revision,
+          patch: { width: t.w, height: t.h } }], "Đổi kích thước đối tượng");
       }
       setResizingEl(null);
       return;
@@ -730,27 +632,9 @@ export const WhiteboardCanvas: React.FC<WhiteboardCanvasProps> = ({
       }
       const { dx, dy } = dragDeltaRef.current;
       const moved = Math.abs(dx) > 1 || Math.abs(dy) > 1;
-      const root = worldRef.current;
-      if (root) {
-        for (const item of draggingEl.items) {
-          const nodes = root.querySelectorAll<HTMLElement | SVGElement>(`[data-el-id="${item.id}"]`);
-          nodes.forEach((node) => {
-            node.style.transform = "";
-            node.style.willChange = "";
-          });
-        }
-      }
+      clearDragPreview(draggingEl.items);
       if (moved && e.type !== "pointercancel") {
-        for (const item of draggingEl.items) {
-          if (item.origPoints && onMovePointsCommit) {
-            onMovePointsCommit(
-              item.id,
-              item.origPoints.map((pt) => [pt[0] + dx, pt[1] + dy, ...pt.slice(2)])
-            );
-          } else {
-            onMoveElementCommit(item.id, item.origX + dx, item.origY + dy);
-          }
-        }
+        onCommitGeometry(dragEdits(draggingEl.items, dx, dy), "Di chuyển đối tượng");
       } else if (!dragActiveRef.current && e.type !== "pointercancel") {
         onSelect(draggingEl.selectedIds, draggingEl.selectionBox, false, true);
       }
@@ -761,6 +645,12 @@ export const WhiteboardCanvas: React.FC<WhiteboardCanvasProps> = ({
       return;
     }
 
+    if (e.type === "pointercancel") {
+      setDraftPoints(null);
+      setDraftShape(null);
+      setMarquee(null);
+      return;
+    }
     if (draftPoints && draftPoints.length >= 2) {
       if (tool === "lasso" || tool === "question_pen") {
         const xs = draftPoints.map((p) => p[0]);
@@ -891,14 +781,7 @@ export const WhiteboardCanvas: React.FC<WhiteboardCanvasProps> = ({
     if (tool === "select" && editingElId !== el.id) {
       capturePointer(e.pointerId);
       const wp = screenToWorld(e.clientX, e.clientY);
-      const items = el.locked ? [] : elements
-        .filter((item) => nextIds.includes(item.id) && !item.locked && item.type !== "pdf_page")
-        .map((item) => ({
-          id: item.id,
-          origX: item.x,
-          origY: item.y,
-          origPoints: item.points ? item.points.map((pt) => [...pt]) : undefined,
-        }));
+      const items = el.locked ? [] : collectDragItems(elements, nextIds, worldRef.current);
       dragItemsRef.current = items;
       dragDeltaRef.current = { dx: 0, dy: 0 };
       dragActiveRef.current = false;
@@ -918,14 +801,17 @@ export const WhiteboardCanvas: React.FC<WhiteboardCanvasProps> = ({
     onSelect(selectedIds, selectionBox, false);
     capturePointer(e.pointerId);
     const wp = screenToWorld(e.clientX, e.clientY);
+    const node = worldRef.current?.querySelector<HTMLElement>(`[data-el-id="${CSS.escape(el.id)}"]`) ?? null;
+    const style = node?.style;
     setResizingEl({
       id: el.id,
+      revision: el.revision,
+      node,
+      dimensions: style ? { width: style.width, height: style.height, minHeight: style.minHeight } : null,
       startWX: wp.x,
       startWY: wp.y,
       origW: el.width,
       origH: el.height,
-      lastW: el.width,
-      lastH: el.height,
       minW,
       minH,
     });
@@ -1628,4 +1514,4 @@ export const WhiteboardCanvas: React.FC<WhiteboardCanvasProps> = ({
       </div>
     </div>
   );
-};
+});
