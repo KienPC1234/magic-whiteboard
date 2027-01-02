@@ -26,7 +26,7 @@ class TestDetectTeachingMode:
             ("Chỉ dẫn một chút thôi", TeachingMode.HINT),
             ("Dạy mình theo kiểu socratic", TeachingMode.SOCRATIC),
             ("Hỏi từng bước để mình tự nghĩ", TeachingMode.SOCRATIC),
-            ("Dạy mình phần đạo hàm", TeachingMode.GUIDED_DISCOVERY),
+            ("Dạy mình phần đạo hàm", TeachingMode.LIVE_LECTURE),
             ("Gợi mở hướng làm giúp mình", TeachingMode.GUIDED_DISCOVERY),
             ("Cho mình thêm bài tập tương tự", TeachingMode.PRACTICE),
             ("Luyện tập chương tích phân", TeachingMode.PRACTICE),

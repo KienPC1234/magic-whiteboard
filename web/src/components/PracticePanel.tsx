@@ -1,5 +1,6 @@
 import React, { useRef, useState } from "react";
 import { CheckCircle2, Lightbulb, Send, XCircle } from "lucide-react";
+import { api } from "../api";
 import { RichText } from "./RichText";
 
 export interface ExerciseItem {
@@ -103,12 +104,30 @@ export const PracticePanel: React.FC<PracticePanelProps> = ({
             <div className="flex flex-wrap gap-1.5">
               <button type="button" className="studio-button" onClick={() => {
                 if (hintCount < exercise.hints.length) {
-                  setRevealedHints((previous) => ({ ...previous, [exercise.id]: hintCount + 1 }));
+                  const nextLevel = hintCount + 1;
+                  setRevealedHints((previous) => ({ ...previous, [exercise.id]: nextLevel }));
+                  void api.recordExerciseAssistance(exercise.id, {
+                    eventType: "predefined_hint",
+                    hintLevel: nextLevel,
+                    detail: `Opened predefined hint #${nextLevel}`,
+                  }).catch(() => {});
                 } else {
+                  void api.recordExerciseAssistance(exercise.id, {
+                    eventType: "ai_hint",
+                    hintLevel: Math.min(4, hintCount + 1),
+                    detail: "Requested AI hint",
+                  }).catch(() => {});
                   onAskHelp(exercise, "hint");
                 }
               }}><Lightbulb size={14} /> {hintCount === 0 ? "Gợi ý" : "Gợi ý tiếp"}</button>
-              <button type="button" className="studio-button" onClick={() => onAskHelp(exercise, "solution")}>Xem lời giải</button>
+              <button type="button" className="studio-button" onClick={() => {
+                void api.recordExerciseAssistance(exercise.id, {
+                  eventType: "full_solution",
+                  hintLevel: 4,
+                  detail: "Requested full solution",
+                }).catch(() => {});
+                onAskHelp(exercise, "solution");
+              }}>Xem lời giải</button>
               <button type="button" className="studio-button" onClick={() => onAskHelp(exercise, "similar")}>Bài tương tự</button>
             </div>
           </section>

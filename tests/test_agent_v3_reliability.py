@@ -171,8 +171,16 @@ def test_advanced_multi_part_lesson_requirements_and_constraints():
     assert by_kind["exercise"].reveal_answers is False
     assert plan.constraints.get("withholdAnswers") is True
 
-    # Assistant text satisfies worked examples without requiring DB rows
+    # Bare headings or future announcements must NOT satisfy worked example deliverables
     plan.observe_assistant_text("Ví dụ 1: easy\n\nVí dụ 2: medium\n\nVí dụ 3: hard")
+    assert not by_kind["worked_example"].verified
+
+    # Substantive worked examples with concrete problems, steps, and results satisfy the deliverable
+    plan.observe_assistant_text(
+        "Ví dụ 1: Tính đạo hàm của f(x) = x^2. Áp dụng quy tắc lũy thừa (x^n)' = n*x^(n-1), ta có f'(x) = 2x.\n\n"
+        "Ví dụ 2: Tính đạo hàm của g(x) = 3x^3 - 2x + 5. Lấy đạo hàm từng hạng tử, ta có g'(x) = 9x^2 - 2.\n\n"
+        "Ví dụ 3: Tính đạo hàm của h(x) = sin(2x). Áp dụng quy tắc hàm hợp u = 2x, u' = 2, suy ra h'(x) = 2cos(2x)."
+    )
     assert by_kind["worked_example"].verified
 
 

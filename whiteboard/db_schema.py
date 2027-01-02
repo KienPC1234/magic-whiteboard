@@ -7,7 +7,7 @@ from contextlib import closing
 from pathlib import Path
 from uuid import uuid4
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 _SCHEMA_SQL = """
 BEGIN IMMEDIATE;
@@ -257,6 +257,8 @@ CREATE TABLE IF NOT EXISTS learner_misconceptions (
     subject TEXT NOT NULL DEFAULT 'Toán học',
     topic TEXT NOT NULL,
     concept TEXT NOT NULL,
+    skill_id TEXT NOT NULL DEFAULT '',
+    error_category TEXT NOT NULL DEFAULT 'unknown',
     observed_mistake TEXT NOT NULL,
     evidence TEXT NOT NULL DEFAULT '',
     evidence_count INTEGER NOT NULL DEFAULT 1,
@@ -269,6 +271,101 @@ CREATE TABLE IF NOT EXISTS learner_misconceptions (
     UNIQUE(subject, topic, concept)
 );
 CREATE INDEX IF NOT EXISTS idx_misconceptions_subject ON learner_misconceptions(subject, status, updated_at);
+
+CREATE TABLE IF NOT EXISTS exercise_attempts (
+    id TEXT PRIMARY KEY,
+    exercise_id TEXT NOT NULL,
+    session_id TEXT NOT NULL,
+    skill_ids_json TEXT NOT NULL DEFAULT '[]',
+    attempt_number INTEGER NOT NULL DEFAULT 1,
+    client_submission_id TEXT,
+    student_answer TEXT NOT NULL,
+    student_method TEXT NOT NULL DEFAULT '',
+    verdict TEXT NOT NULL,
+    verification_status TEXT NOT NULL DEFAULT 'unverified',
+    method_assessment TEXT NOT NULL DEFAULT 'not_provided',
+    error_category TEXT NOT NULL DEFAULT 'none',
+    feedback TEXT NOT NULL DEFAULT '',
+    hint_count INTEGER NOT NULL DEFAULT 0,
+    highest_hint_level INTEGER NOT NULL DEFAULT 0,
+    solution_revealed INTEGER NOT NULL DEFAULT 0,
+    relevant_ai_assistance INTEGER NOT NULL DEFAULT 0,
+    assistance_status TEXT NOT NULL DEFAULT 'independent',
+    exercise_variant TEXT NOT NULL DEFAULT 'standard',
+    assessment_context TEXT NOT NULL DEFAULT 'practice',
+    submitted_at TEXT NOT NULL,
+    FOREIGN KEY (exercise_id) REFERENCES exercises(id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_exercise_attempts_ex ON exercise_attempts(exercise_id, attempt_number);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_exercise_attempts_dedup
+    ON exercise_attempts(exercise_id, client_submission_id)
+    WHERE client_submission_id IS NOT NULL AND client_submission_id != '';
+
+CREATE TABLE IF NOT EXISTS exercise_assistance_events (
+    id TEXT PRIMARY KEY,
+    exercise_id TEXT NOT NULL,
+    session_id TEXT NOT NULL,
+    event_type TEXT NOT NULL,
+    hint_level INTEGER NOT NULL DEFAULT 0,
+    detail TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    FOREIGN KEY (exercise_id) REFERENCES exercises(id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_assistance_ex ON exercise_assistance_events(exercise_id, created_at);
+
+CREATE TABLE IF NOT EXISTS learning_evidence_log (
+    id TEXT PRIMARY KEY,
+    evidence_key TEXT NOT NULL UNIQUE,
+    session_id TEXT,
+    subject TEXT NOT NULL,
+    topic TEXT NOT NULL,
+    skill_id TEXT NOT NULL DEFAULT '',
+    evidence_type TEXT NOT NULL,
+    payload_json TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_evidence_topic ON learning_evidence_log(subject, topic, created_at);
+
+CREATE TABLE IF NOT EXISTS skill_mastery (
+    id TEXT PRIMARY KEY,
+    subject TEXT NOT NULL,
+    topic TEXT NOT NULL,
+    skill_id TEXT NOT NULL,
+    skill_name TEXT NOT NULL,
+    prerequisites_json TEXT NOT NULL DEFAULT '[]',
+    level INTEGER NOT NULL DEFAULT 0,
+    exposure_count INTEGER NOT NULL DEFAULT 0,
+    assisted_count INTEGER NOT NULL DEFAULT 0,
+    independent_correct_count INTEGER NOT NULL DEFAULT 0,
+    independent_attempt_count INTEGER NOT NULL DEFAULT 0,
+    transfer_count INTEGER NOT NULL DEFAULT 0,
+    retention_count INTEGER NOT NULL DEFAULT 0,
+    last_evidence TEXT NOT NULL DEFAULT '',
+    last_assessed_at TEXT,
+    updated_at TEXT NOT NULL,
+    UNIQUE(subject, topic, skill_id)
+);
+CREATE INDEX IF NOT EXISTS idx_skill_mastery_subject ON skill_mastery(subject, topic, level);
+
+CREATE TABLE IF NOT EXISTS teaching_timelines (
+    id TEXT PRIMARY KEY,
+    session_id TEXT NOT NULL,
+    page_id TEXT NOT NULL,
+    lecture_id TEXT,
+    lesson_title TEXT NOT NULL DEFAULT '',
+    objective TEXT NOT NULL DEFAULT '',
+    mode TEXT NOT NULL DEFAULT 'live_lecture',
+    status TEXT NOT NULL DEFAULT 'ready',
+    current_segment_index INTEGER NOT NULL DEFAULT 0,
+    current_segment_id TEXT,
+    playback_speed REAL NOT NULL DEFAULT 1.0,
+    generation_id TEXT NOT NULL DEFAULT '',
+    timeline_json TEXT NOT NULL DEFAULT '{}',
+    checkpoint_json TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_teaching_timelines_session ON teaching_timelines(session_id, page_id, updated_at);
 """
 
 _V2_MIGRATION_SQL = """
@@ -319,6 +416,118 @@ def _backup_database(conn: sqlite3.Connection, path: Path, label: str = "before-
     return backup_path
 
 
+_V3_MIGRATION_TABLES_SQL = """
+CREATE TABLE IF NOT EXISTS exercise_attempts (
+    id TEXT PRIMARY KEY,
+    exercise_id TEXT NOT NULL,
+    session_id TEXT NOT NULL,
+    skill_ids_json TEXT NOT NULL DEFAULT '[]',
+    attempt_number INTEGER NOT NULL DEFAULT 1,
+    client_submission_id TEXT,
+    student_answer TEXT NOT NULL,
+    student_method TEXT NOT NULL DEFAULT '',
+    verdict TEXT NOT NULL,
+    verification_status TEXT NOT NULL DEFAULT 'unverified',
+    method_assessment TEXT NOT NULL DEFAULT 'not_provided',
+    error_category TEXT NOT NULL DEFAULT 'none',
+    feedback TEXT NOT NULL DEFAULT '',
+    hint_count INTEGER NOT NULL DEFAULT 0,
+    highest_hint_level INTEGER NOT NULL DEFAULT 0,
+    solution_revealed INTEGER NOT NULL DEFAULT 0,
+    relevant_ai_assistance INTEGER NOT NULL DEFAULT 0,
+    assistance_status TEXT NOT NULL DEFAULT 'independent',
+    exercise_variant TEXT NOT NULL DEFAULT 'standard',
+    assessment_context TEXT NOT NULL DEFAULT 'practice',
+    submitted_at TEXT NOT NULL,
+    FOREIGN KEY (exercise_id) REFERENCES exercises(id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_exercise_attempts_ex ON exercise_attempts(exercise_id, attempt_number);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_exercise_attempts_dedup
+    ON exercise_attempts(exercise_id, client_submission_id)
+    WHERE client_submission_id IS NOT NULL AND client_submission_id != '';
+
+CREATE TABLE IF NOT EXISTS exercise_assistance_events (
+    id TEXT PRIMARY KEY,
+    exercise_id TEXT NOT NULL,
+    session_id TEXT NOT NULL,
+    event_type TEXT NOT NULL,
+    hint_level INTEGER NOT NULL DEFAULT 0,
+    detail TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    FOREIGN KEY (exercise_id) REFERENCES exercises(id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_assistance_ex ON exercise_assistance_events(exercise_id, created_at);
+
+CREATE TABLE IF NOT EXISTS learning_evidence_log (
+    id TEXT PRIMARY KEY,
+    evidence_key TEXT NOT NULL UNIQUE,
+    session_id TEXT,
+    subject TEXT NOT NULL,
+    topic TEXT NOT NULL,
+    skill_id TEXT NOT NULL DEFAULT '',
+    evidence_type TEXT NOT NULL,
+    payload_json TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_evidence_topic ON learning_evidence_log(subject, topic, created_at);
+
+CREATE TABLE IF NOT EXISTS skill_mastery (
+    id TEXT PRIMARY KEY,
+    subject TEXT NOT NULL,
+    topic TEXT NOT NULL,
+    skill_id TEXT NOT NULL,
+    skill_name TEXT NOT NULL,
+    prerequisites_json TEXT NOT NULL DEFAULT '[]',
+    level INTEGER NOT NULL DEFAULT 0,
+    exposure_count INTEGER NOT NULL DEFAULT 0,
+    assisted_count INTEGER NOT NULL DEFAULT 0,
+    independent_correct_count INTEGER NOT NULL DEFAULT 0,
+    independent_attempt_count INTEGER NOT NULL DEFAULT 0,
+    transfer_count INTEGER NOT NULL DEFAULT 0,
+    retention_count INTEGER NOT NULL DEFAULT 0,
+    last_evidence TEXT NOT NULL DEFAULT '',
+    last_assessed_at TEXT,
+    updated_at TEXT NOT NULL,
+    UNIQUE(subject, topic, skill_id)
+);
+CREATE INDEX IF NOT EXISTS idx_skill_mastery_subject ON skill_mastery(subject, topic, level);
+
+CREATE TABLE IF NOT EXISTS teaching_timelines (
+    id TEXT PRIMARY KEY,
+    session_id TEXT NOT NULL,
+    page_id TEXT NOT NULL,
+    lecture_id TEXT,
+    lesson_title TEXT NOT NULL DEFAULT '',
+    objective TEXT NOT NULL DEFAULT '',
+    mode TEXT NOT NULL DEFAULT 'live_lecture',
+    status TEXT NOT NULL DEFAULT 'ready',
+    current_segment_index INTEGER NOT NULL DEFAULT 0,
+    current_segment_id TEXT,
+    playback_speed REAL NOT NULL DEFAULT 1.0,
+    generation_id TEXT NOT NULL DEFAULT '',
+    timeline_json TEXT NOT NULL DEFAULT '{}',
+    checkpoint_json TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_teaching_timelines_session ON teaching_timelines(session_id, page_id, updated_at);
+"""
+
+_V3_MISCONCEPTION_COLUMNS = (
+    ("learner_misconceptions", "skill_id", "TEXT NOT NULL DEFAULT ''"),
+    ("learner_misconceptions", "error_category", "TEXT NOT NULL DEFAULT 'unknown'"),
+)
+
+
+def _apply_v3_upgrade(conn: sqlite3.Connection) -> None:
+    conn.executescript("BEGIN IMMEDIATE;\n" + _V3_MIGRATION_TABLES_SQL)
+    for table, column, definition in _V3_MISCONCEPTION_COLUMNS:
+        if column not in _columns(conn, table):
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
+    conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+    conn.commit()
+
+
 def initialize_schema(conn: sqlite3.Connection, path: Path) -> None:
     version = conn.execute("PRAGMA user_version").fetchone()[0]
     if version == SCHEMA_VERSION:
@@ -326,7 +535,11 @@ def initialize_schema(conn: sqlite3.Connection, path: Path) -> None:
     if version == 1:
         _backup_database(conn, path, label="before-v2")
         conn.executescript(_V2_MIGRATION_SQL)
-        conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+        _apply_v3_upgrade(conn)
+        return
+    if version == 2:
+        _backup_database(conn, path, label="before-v3")
+        _apply_v3_upgrade(conn)
         return
     if version != 0:
         raise sqlite3.DatabaseError(f"Unsupported database schema version {version}")
@@ -337,6 +550,9 @@ def initialize_schema(conn: sqlite3.Connection, path: Path) -> None:
 
     conn.executescript(_SCHEMA_SQL)
     for table, column, definition in _LEGACY_COLUMNS:
+        if column not in _columns(conn, table):
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
+    for table, column, definition in _V3_MISCONCEPTION_COLUMNS:
         if column not in _columns(conn, table):
             conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
     conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
