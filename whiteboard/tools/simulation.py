@@ -17,7 +17,11 @@ from whiteboard.models import (
     ElementStyle,
     new_id,
 )
-from whiteboard.registry import find_simulation_entry, load_simulation_registry
+from whiteboard.registry import (
+    find_simulation_entry,
+    load_simulation_registry,
+    simulation_capabilities,
+)
 from whiteboard.simulation_params import merge_simulation_params
 
 if TYPE_CHECKING:
@@ -80,7 +84,8 @@ async def add_plot(call: ToolCall) -> dict[str, Any]:
     )
     saved = agent.db.add_element(agent.session_id, pid, el)
     ack = await agent._broadcast_element_and_wait("element_added", saved, tool_name=name, context=context)
-    return {"ok": True, "elementId": saved.id, **ack}
+    curves = [str(s.get("label") or "").strip() for s in series_in if str(s.get("label") or "").strip()]
+    return {"ok": True, "elementId": saved.id, **({"curves": curves} if curves else {}), **ack}
 
 
 async def get_simulation_catalog(call: ToolCall) -> dict[str, Any]:
@@ -160,7 +165,23 @@ async def add_simulation(call: ToolCall) -> dict[str, Any]:
         context=context,
         timeout=2.5,
     )
-    return {"ok": True, "elementId": saved.id, "simKey": entry.get("id"), "renderer": renderer, **ack}
+    curves = _extract_sim_curves(sim_params)
+    return {
+        "ok": True, "elementId": saved.id, "simKey": entry.get("id"), "renderer": renderer,
+        **({"curves": curves} if curves else {}),
+        **ack,
+    }
+
+
+def _extract_sim_curves(sim_params: dict[str, Any]) -> list[str]:
+    curves: list[str] = []
+    for key in ("data", "curves"):
+        items = sim_params.get(key)
+        if isinstance(items, list):
+            for item in items:
+                if isinstance(item, dict) and isinstance(item.get("fn"), str) and item["fn"].strip():
+                    curves.append(item["fn"].strip())
+    return list(dict.fromkeys(curves))
 
 
 def _simulation_element(call: ToolCall) -> BoardElement | None:
@@ -197,10 +218,26 @@ async def get_simulation_state(call: ToolCall) -> dict[str, Any]:
         key[:50]: value[:120] if isinstance(value, str) else value for key, value in list(live.items())[:20]
         if not key.startswith("_") and type(value) in (str, bool, int, float)
     }
+    sim_key = str(element.meta.get("simKey") or "")
+    capabilities = simulation_capabilities(sim_key)
+    live_measurements = live.get("measurements") if isinstance(live.get("measurements"), dict) else None
     return {
-        "ok": True, "elementId": element.id, "revision": element.revision,
-        "simKey": element.meta.get("simKey"), "params": params, "omittedParams": omitted,
-        "clientReportedControls": controls, "locked": element.locked,
+        "ok": True,
+        "elementId": element.id,
+        "revision": element.revision,
+        "simKey": sim_key,
+        "params": params,
+        "persistedParams": params,
+        "omittedParams": omitted,
+        "clientReportedControls": controls,
+        "capabilities": capabilities,
+        "liveMeasurementsSupported": live_measurements is not None,
+        **({"liveMeasurements": live_measurements} if live_measurements is not None else {}),
+        "stateNote": (
+            "persistedParams là cấu hình đã lưu; clientReportedControls là điều khiển gần nhất trên trình duyệt. "
+            "Không tự bịa số đo vật lý trực tiếp nếu liveMeasurementsSupported là false."
+        ),
+        "locked": element.locked,
     }
 
 
@@ -241,7 +278,11 @@ async def set_simulation_params(call: ToolCall) -> dict[str, Any]:
     ack = await broadcast_board_render_events(
         agent.hub, agent.broadcast, batch["events"], run_id=context.get("_run_id"), client_id=context.get("clientId"),
     )
-    return {"ok": True, "elementId": element_id, "revision": batch["results"][0]["element"]["revision"], "params": params, **ack}
+    curves = _extract_sim_curves(merged)
+    return {
+        "ok": True, "elementId": element_id, "revision": batch["results"][0]["element"]["revision"],
+        "params": params, **({"curves": curves} if curves else {}), **ack,
+    }
 
 
 async def add_python_figure(call: ToolCall) -> dict[str, Any]:

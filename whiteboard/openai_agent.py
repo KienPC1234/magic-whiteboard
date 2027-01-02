@@ -8,7 +8,6 @@ WhiteboardDB + WebSocket hub execution (no HTTP loopback latency).
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
 import time
 from collections import OrderedDict, deque
@@ -22,30 +21,27 @@ import httpx
 from .agent import AgentState, AgentStateMachine
 from .agent.budget import ExecutionBudget
 from .agent.context_builder import build_context_block, document_scope
-from .agent.planning import TaskPlan
-from .agent.provider import stream_turn
-from .agent.render_wait import broadcast_board_render_events
-from .agent.streaming import (
-    DeltaFlusher,
-    turn_separator,
+from .agent.finalization import (
+    build_final_assistant_text,
+    build_partial_checkpoint,
+    determine_terminal_status,
 )
+from .agent.orchestrator import AgentOrchestrator
+from .agent.planning import TaskPlan, is_plan_adaptation
+from .agent.render_wait import broadcast_board_render_events
+from .agent.streaming import DeltaFlusher
 from .agent.student_interaction import (
     VALID_RESUME_ACTIONS,
     build_student_resume_payload,
     format_prompt_resolved_event,
     normalize_prompt_action,
-    teaching_checkpoint,
 )
+from .agent.tool_round import ToolRoundState
+from .agent.verification import verify_plan_completion
 from .agent_policy import (
-    MUTATION_TOOLS,
-    TEACHING_VISUALS,
-    TOOL_GROUPS,
-    VISUAL_MUTATIONS,
-    available_tools,
     history_messages,
     initial_tool_groups,
     is_document_turn,
-    scoped_tool_group,
 )
 from .agent_protocol import MAX_QUEUED_REQUESTS, AgentQueueFull
 from .agent_tool_schemas import TOOL_SCHEMAS
@@ -86,35 +82,10 @@ from .pedagogy.teaching_prompt import (
     teacher_guidance,
     writing_guidance,
 )
-from .tools import call_dedup_key, get_tool_spec, validate_tool_args
 from .tools.executor import execute_tool
 
 BroadcastFn = Callable[[dict[str, Any]], Awaitable[None]]
 logger = logging.getLogger(__name__)
-STEP_VISUALS = TEACHING_VISUALS | {"annotate_selection", "highlight_region"}
-
-TOOL_ACTIVITY = {
-    "apply_board_layout": "Đang thiết kế lại bố cục…",
-    "reflow_board": "Đang sắp xếp lại bảng…",
-    "search_web": "Đang tìm nguồn trên web…",
-    "fetch_web": "Đang đọc trang web…",
-    "search_documents": "Đang tìm trong tài liệu…",
-    "get_board_state": "Đang xem nội dung bảng…",
-    "inspect_board_visual": "Đang xem bố cục bảng…",
-    "create_lecture": "Đang tạo bài giảng…",
-    "add_lecture_step": "Đang biên soạn một phần bài giảng…",
-    "add_lecture_explanation": "Đang bổ sung lời giải thích…",
-    "add_formula": "Đang viết công thức…",
-    "add_text": "Đang viết lên bảng…",
-    "add_sticky": "Đang tạo ghi chú…",
-    "add_mermaid_diagram": "Đang dựng sơ đồ Mermaid…",
-    "add_flowchart": "Đang dựng sơ đồ quy trình…",
-    "add_plot": "Đang vẽ đồ thị…",
-    "add_python_figure": "Đang tạo hình minh họa…",
-    "add_simulation": "Đang tạo mô phỏng…",
-    "create_exercise": "Đang soạn bài tập…",
-    "verify_math_python": "Đang kiểm tra kết quả tính toán…",
-}
 
 
 __all__ = [
@@ -415,7 +386,10 @@ class OpenAICompatAgentSession:
 
             context_started_at = time.monotonic()
             adaptive_tools = cfg.get("adaptiveTools", True) is not False
-            if not req.context.get("resumedFromPromptId") and infer_teaching_intent(req.raw_prompt, req.context) == TeachingIntent.CONTINUE_LESSON:
+            if not req.context.get("resumedFromPromptId") and (
+                infer_teaching_intent(req.raw_prompt, req.context) == TeachingIntent.CONTINUE_LESSON
+                or is_plan_adaptation(req.raw_prompt)
+            ):
                 previous = self.db.get_partial_checkpoint(self.session_id, req.context.get("pageId"), req.user_msg_id)
                 req.context.update(previous)
             if (not req.context.get("originalGoal") and is_document_turn(req.raw_prompt, req.context)
@@ -462,6 +436,7 @@ class OpenAICompatAgentSession:
                 hint_level=hint_level,
                 allow_full_solution=teaching_ctrl.is_explicit_full_solution_request(req.raw_prompt),
                 withhold_final_answer=bool(req.context.get("withholdFinalAnswer"))
+                or bool(plan.constraints.get("withholdAnswers"))
                 or teaching_ctrl.is_explicit_withhold_request(req.raw_prompt),
             )
             pedagogy_directive = teaching_ctrl.build_pedagogy_directive(teaching_ctx)
@@ -487,13 +462,15 @@ class OpenAICompatAgentSession:
                 headers["Authorization"] = f"Bearer {api_key}"
             endpoint = f"{base_url}/chat/completions"
             temperature = float(cfg["temperature"]) if cfg.get("temperature") is not None else 0.3
-            answered_qids: set[str] = set()
-            completed_calls: dict[tuple[str, str, int], str] = {}
-            state_revision = 0
-            budget = ExecutionBudget(max_steps)
-            completed_operations: dict[tuple[str, str, str, str], dict[str, Any]] = {}
-            finish_next = False
-            reason_for_final = ""
+            expected_outputs = sum(
+                step.expected_count for step in plan.steps if step.required and step.kind != "pdf_reading"
+            ) or 1
+            budget = ExecutionBudget.for_task(
+                max_steps,
+                intent_name=intent.value,
+                expected_outputs=expected_outputs,
+                has_document_scope=bool(req.context.get("documentScope")),
+            )
             flusher = DeltaFlusher(interval_seconds=0.075)
             compact_deltas = req.context.get("chatDeltaVersion") == 1
 
@@ -510,10 +487,7 @@ class OpenAICompatAgentSession:
                 })
 
             init_page_id = str(req.context.get("pageId") or "")
-            student_revision: int | None = None
             teaching_step: tuple[str, str] | None = None
-            created_lecture_id: str | None = None
-            authored_steps: list[str] = []
             if req.context.get("selectedIds") and req.context.get("lectureId") and not req.context.get("lessonWorkspace"):
                 try:
                     current_lecture = self.db.get_lecture(str(req.context["lectureId"]))
@@ -534,338 +508,50 @@ class OpenAICompatAgentSession:
                         teaching_step = (current_lecture_id, current_step.stepId)
                 except KeyError:
                     pass
-            pending_teaching_visuals: list[str] = []
-            hit_step_limit = False
+
+            round_state = ToolRoundState(
+                run_id=run_id,
+                req=req,
+                cfg=cfg,
+                intent=intent,
+                teaching_mode=teaching_mode,
+                teaching_ctx=teaching_ctx,
+                hint_level=hint_level,
+                plan=plan,
+                budget=budget,
+                metrics=metrics,
+                started_at=started_at,
+                tool_context=tool_context,
+                tool_groups=tool_groups,
+                expanded_groups=expanded_groups,
+                teaching_step=teaching_step,
+            )
+            orchestrator = AgentOrchestrator(self, round_state)
 
             async with httpx.AsyncClient(timeout=120.0) as client:
-                for step_idx in range(max_steps + 1):
-                    if self.current_task:
-                        await self.set_status("PROCESSING", "Đang chuẩn bị phần tiếp theo…",
-                                              run_id=run_id, request_id=req.request_id)
-                    if init_page_id and "board" in tool_groups:
-                        current_revision = self.db.get_student_board_revision(self.session_id, init_page_id)
-                        if student_revision is not None and current_revision != student_revision:
-                            state_revision += 1
-                        student_revision = current_revision
-                    force_final = finish_next or step_idx == max_steps
-                    round_tools = available_tools(TOOL_SCHEMAS, tool_groups, adaptive_tools, intent=intent, expanded=expanded_groups)
-                    offered = {tool["function"]["name"] for tool in round_tools}
-                    payload: dict[str, Any] = {
-                        "model": model,
-                        "messages": messages,
-                        "temperature": temperature,
-                        "stream": True,
-                    }
-                    if provider_host == "api.openai.com":
-                        payload["stream_options"] = {"include_usage": True}
-                    if not force_final:
-                        payload["tools"] = round_tools
-                        payload["tool_choice"] = "auto"
-                    else:
-                        messages.append(
-                            {
-                                "role": "system",
-                                "content": (reason_for_final or "The tool-round limit was reached.")
-                                + " Summarize the saved result. If the lesson is unfinished, name the exact concept or worked example to start with next. "
-                                  "Do not ask the learner to choose the scope again if it is already clear.",
-                            }
-                        )
-                    if cfg.get("thinkingEnabled") and "deepseek" in model.lower():
-                        payload["thinking"] = {"type": "enabled"}
-                        effort = str(cfg.get("reasoningEffort") or "high")
-                        if effort in ("low", "medium", "high"):
-                            payload["reasoning_effort"] = effort
-                    if step_idx == 0:
-                        metrics["initialToolSchemas"] = len(payload.get("tools", []))
-                        metrics["initialPayloadBytes"] = len(json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+                orchestration = await orchestrator.run_turns(
+                    client=client,
+                    endpoint=endpoint,
+                    headers=headers,
+                    provider_host=provider_host,
+                    model=model,
+                    temperature=temperature,
+                    max_steps=max_steps,
+                    adaptive_tools=adaptive_tools,
+                    init_page_id=init_page_id,
+                    messages=messages,
+                    flusher=flusher,
+                    publish_delta=publish_delta,
+                    check_visual_revisions=check_visual_revisions,
+                )
 
-                    round_has_content = False
-
-                    async def publish_token(token: str) -> None:
-                        nonlocal round_has_content
-                        if not round_has_content and token.strip():
-                            separator = turn_separator(self.active_text_buf, token)
-                            self.active_text_buf += separator
-                            flusher.push(separator)
-                            round_has_content = True
-                            if "firstTextMs" not in metrics:
-                                metrics["firstTextMs"] = _milliseconds(started_at)
-                        self.active_text_buf += token
-                        flusher.push(token)
-                        now = time.monotonic()
-                        if flusher.should_flush(now):
-                            await publish_delta(flusher.take(now))
-
-                    async def provider_status(message: str) -> None:
-                        await self.set_status("PROCESSING", message, run_id=run_id, request_id=req.request_id)
-
-                    async with asyncio.timeout(budget.time_left(150)):
-                        acc = await stream_turn(
-                            client, endpoint, headers, payload, tools_allowed=not force_final,
-                            budget=budget, metrics=metrics, on_token=publish_token, on_status=provider_status,
-                        )
-
-                    if messages[-1]["role"] == "user" and isinstance(messages[-1]["content"], list):
-                        messages[-1]["content"] = "[Ảnh bảng đã cung cấp ở lượt công cụ trước.]"
-
-                    trailing_delta = flusher.drain()
-                    if trailing_delta:
-                        await publish_delta(trailing_delta)
-
-                    prepared_calls = acc.parsed_tool_arguments()
-                    if force_final or not acc.tool_calls_map:
-                        check_visual_revisions()
-                        if not force_final and step_idx + 1 < max_steps and (recovery := plan.recovery_instruction()):
-                            messages.extend((
-                                {"role": "assistant", "content": acc.content_text},
-                                {"role": "system", "content": recovery},
-                            ))
-                            continue
-                        if force_final:
-                            hit_step_limit = True
-                        break
-
-                    # Execute requested tool calls and continue agent loop
-                    assistant_tool_msg: dict[str, Any] = {
-                        "role": "assistant",
-                        "content": acc.content_text or "",
-                        "tool_calls": [],
-                    }
-                    if acc.reasoning_parts:
-                        assistant_tool_msg["reasoning_content"] = acc.reasoning_text
-
-                    ordered_tcs = acc.ordered_tool_calls()
-                    for tc, prepared in zip(ordered_tcs, prepared_calls, strict=True):
-                        tc["id"] = tc["id"] or new_id("call")
-                        tc_id = tc["id"]
-                        assistant_tool_msg["tool_calls"].append(
-                            {
-                                "id": tc_id,
-                                "type": "function",
-                                "function": {"name": tc["name"], "arguments": "{}" if isinstance(prepared, str) else tc["arguments"] or "{}"},
-                            }
-                        )
-                    messages.append(assistant_tool_msg)
-
-                    pending_vision_images: list[str] = []
-                    actionable = False
-                    for tc_idx, (tc, prepared) in enumerate(zip(ordered_tcs, prepared_calls, strict=True)):
-                        tc_name = tc["name"]
-                        call_arguments = tc["arguments"]
-                        metrics["toolCalls"] += 1
-                        if isinstance(prepared, str):
-                            actionable = True
-                            result = {"ok": False, "error": f"Chưa thực thi {tc_name}: {prepared}"}
-                        else:
-                            args = prepared
-                            call_arguments = json.dumps(args, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
-                            spec = get_tool_spec(tc_name)
-                            dedup_key = call_dedup_key(tc_name, args, state_revision)
-                            operation = (tc["id"], tc_name, call_arguments, str(tool_context.get("pageId") or ""))
-                            if operation in completed_operations:
-                                metrics["duplicateToolCalls"] += 1
-                                result = {**completed_operations[operation], "replayed": True}
-                            elif plan.failures.get((tc_name, call_arguments), 0) >= 2:
-                                result = {"ok": False, "error": "Lệnh này đã thất bại hai lần. Hãy đổi cách xử lý."}
-                            elif tc_name in {"create_lecture", "create_exercise"} and intent in {
-                                TeachingIntent.QUICK_EXPLANATION, TeachingIntent.WHY_QUESTION,
-                            }:
-                                result = {"ok": False, "error": "Hãy giải thích trực tiếp trong lượt này."}
-                                actionable = True
-                            elif tc_name not in offered:
-                                result = {"ok": False, "error": "Công cụ chưa được mở trong lượt này. Gọi load_tools nếu cần."}
-                                actionable = True
-                            elif tc_name == "load_tools":
-                                await self.set_status("WRITING", "Đang chọn công cụ…", {"tool": tc_name},
-                                                      run_id=run_id, request_id=req.request_id)
-                                group = args.get("group")
-                                if not isinstance(group, str) or group not in TOOL_GROUPS:
-                                    result = {"ok": False, "error": "Nhóm công cụ không hợp lệ."}
-                                    actionable = True
-                                elif group in expanded_groups or (group in tool_groups and scoped_tool_group(group, intent) is None):
-                                    result = {"ok": True, "note": "Nhóm này đã được mở."}
-                                else:
-                                    tool_groups.add(group)
-                                    expanded_groups.add(group)
-                                    result = {"ok": True, "tools": TOOL_GROUPS[group]}
-                                    actionable = True
-                            elif dedup_key is not None and dedup_key in completed_calls:
-                                metrics["duplicateToolCalls"] += 1
-                                result = {
-                                    "ok": True,
-                                    "note": "Lệnh đã thành công, dùng kết quả trước đó.",
-                                    "previousToolCallId": completed_calls[dedup_key],
-                                }
-                            elif budget.tools >= budget.tool_limit:
-                                result = {"ok": False, "errorCode": "BUDGET_EXHAUSTED", "error": "Đã đạt giới hạn số lệnh công cụ cho câu hỏi này."}
-                            else:
-                                valid, validation_err = validate_tool_args(tc_name, args)
-                                if not valid:
-                                    result = {"ok": False, "error": validation_err}
-                                    actionable = True
-                                else:
-                                    budget.tools += 1
-                                    metrics["toolsExecuted"] = budget.tools
-                                    actionable = True
-                                    exec_context = dict(tool_context)
-                                    exec_context["_run_id"] = run_id
-                                    exec_context["_allow_student_element_edit"] = intent == TeachingIntent.EDIT_BOARD
-                                    if spec is not None and spec.pauses_execution:
-                                        skipped_tools = [
-                                            {"id": s["id"], "name": s["name"]}
-                                            for s in ordered_tcs[tc_idx + 1 :]
-                                        ]
-                                        exec_context["_request_id"] = req.request_id
-                                        exec_context["_skipped_tools"] = skipped_tools
-                                        if teaching_step:
-                                            exec_context["lectureId"], exec_context["currentStepId"] = teaching_step
-                                        elif created_lecture_id:
-                                            exec_context["lectureId"] = created_lecture_id
-                                            exec_context.pop("currentStepId", None)
-                                        exec_context.update({
-                                            "hintLevel": hint_level,
-                                            "resumeMode": teaching_mode.value,
-                                            "withholdFinalAnswer": teaching_ctx.withhold_final_answer,
-                                            "originalGoal": str(req.context.get("originalGoal") or req.raw_prompt)[:500],
-                                            "boardRevision": student_revision,
-                                            "remainingRequirements": plan.remaining,
-                                            "taskEvidence": plan.checkpoint_evidence(),
-                                        })
-                                    tool_started_at = time.monotonic()
-                                    visual_step = teaching_step
-                                    step_error = None
-                                    if tc_name in STEP_VISUALS:
-                                        if target_step_id := args.get("lectureStepId"):
-                                            target_lecture = created_lecture_id or (
-                                                teaching_step[0] if teaching_step else req.context.get("lectureId")
-                                            )
-                                            try:
-                                                if not target_lecture or self.db.get_lecture(target_lecture).sessionId != self.session_id:
-                                                    raise KeyError(target_step_id)
-                                                item = self.db.get_lecture_step(target_lecture, target_step_id)
-                                                visual_step = (target_lecture, item.stepId)
-                                            except KeyError:
-                                                step_error = "lectureStepId không thuộc bài giảng đang mở."
-                                        elif len(authored_steps) > 1:
-                                            step_error = "Chọn lectureStepId phù hợp trước khi vẽ khối: " + ", ".join(authored_steps)
-                                        if (visual_step and (authored_steps or args.get("lectureStepId")
-                                                             or intent == TeachingIntent.CONTINUE_LESSON)
-                                            and intent != TeachingIntent.EDIT_BOARD
-                                            and not (exec_context.get("selectionBox") or exec_context.get("selectedIds"))):
-                                            exec_context["_layout_step"] = visual_step
-                                    if step_error:
-                                        result = {"ok": False, "error": step_error}
-                                    else:
-                                        await self.set_status(
-                                            "RUNNING_PYTHON" if tc_name == "verify_math_python" else "WRITING",
-                                            TOOL_ACTIVITY.get(tc_name, "Đang dùng công cụ…"),
-                                            {"tool": tc_name},
-                                            run_id=run_id, request_id=req.request_id,
-                                        )
-                                        try:
-                                            async with asyncio.timeout(budget.time_left(spec.timeout_seconds if spec else 15)):
-                                                result = await self._execute_tool(tc_name, args, exec_context)
-                                        except TimeoutError:
-                                            result = {"ok": False, "errorCode": "TOOL_TIMEOUT",
-                                                      "error": "Công cụ quá thời gian chờ. Kiểm tra trạng thái trước khi thử lại."}
-                                            if tc_name in MUTATION_TOOLS:
-                                                plan.uncertain_mutation = True
-                                        if tc_name in MUTATION_TOOLS and (
-                                            result.get("ok") or result.get("persisted") or result.get("errorCode") == "TOOL_TIMEOUT"
-                                        ):
-                                            completed_operations[operation] = {key: value for key, value in result.items()
-                                                                               if not key.startswith("_")}
-                                    metrics["toolExecutionMs"] += _milliseconds(tool_started_at)
-                                    metrics["renderWaitMs"] += float(result.get("renderWaitMs") or 0)
-                                    if tc_name == "search_documents" and result.get("documentId") and not tool_context.get("documentId"):
-                                        tool_context["documentId"] = result["documentId"]
-                                    if result.get("ok", "error" not in result) or result.get("persisted"):
-                                        if dedup_key is not None:
-                                            completed_calls[dedup_key] = tc["id"]
-                                        if tc_name in MUTATION_TOOLS:
-                                            state_revision += 1
-                                        if tc_name in VISUAL_MUTATIONS and "firstBoardResultMs" not in metrics:
-                                            metrics["firstBoardResultMs"] = _milliseconds(started_at)
-                                        if result.get("rendered") and "firstRenderAcknowledgedMs" not in metrics:
-                                            metrics["firstRenderAcknowledgedMs"] = _milliseconds(started_at)
-                                        if tc_name == "create_page" and result["activated"]:
-                                            tool_context["pageId"] = result["page"]["id"]
-                                            for key in ("selectionBox", "selectedIds", "selectedContent", "activeSimStates"):
-                                                tool_context.pop(key, None)
-                                            created_lecture_id = None
-                                            authored_steps.clear()
-                                            pending_teaching_visuals.clear()
-                                            teaching_step = None
-                                        elif tc_name == "create_lecture":
-                                            created_lecture_id = str(result["lectureId"])
-                                            authored_steps.clear()
-                                            teaching_step = None
-                                        elif tc_name == "add_lecture_step":
-                                            teaching_step = (args["lectureId"], result["stepId"])
-                                            authored_steps.append(result["stepId"])
-                                            if pending_teaching_visuals:
-                                                await self._associate_teaching_visuals(teaching_step, pending_teaching_visuals)
-                                                pending_teaching_visuals.clear()
-                                        elif tc_name in STEP_VISUALS:
-                                            visual_ids = result.get("elementIds") or ([result["elementId"]] if result.get("elementId") else [])
-                                            if visual_ids and visual_step:
-                                                await self._associate_teaching_visuals(visual_step, visual_ids)
-                                            elif intent in {TeachingIntent.NEW_TOPIC, TeachingIntent.FULL_LESSON}:
-                                                pending_teaching_visuals.extend(visual_ids)
-                                    if tc_name == "answer_question" and result.get("ok") and args.get("questionId"):
-                                        answered_qids.add(str(args["questionId"]))
-                                    if result.get("_visionImageDataUrl"):
-                                        img_url = result.pop("_visionImageDataUrl")
-                                        if cfg.get("supportsVision"):
-                                            pending_vision_images.append(img_url)
-                        plan.observe(tc_name, call_arguments, result)
-                        model_result = result
-                        if tc_name == "set_simulation_params" and "params" in result:
-                            model_result = {key: value for key, value in result.items() if key != "params"}
-                            model_result["changedParams"] = sorted(result["params"])
-                        messages.append({
-                            "role": "tool",
-                            "tool_call_id": tc["id"],
-                            "content": json.dumps(model_result, ensure_ascii=False, separators=(",", ":")),
-                        })
-                        if plan.uncertain_mutation:
-                            for skipped in ordered_tcs[tc_idx + 1:]:
-                                messages.append({"role": "tool", "tool_call_id": skipped["id"],
-                                                 "content": '{"ok":false,"reason":"uncertain_mutation"}'})
-                            finish_next = True
-                            reason_for_final = "A write timed out and may have persisted. Report it as unconfirmed."
-                            break
-                        if (
-                            result.get("ok")
-                            and get_tool_spec(tc_name) is not None
-                            and get_tool_spec(tc_name).pauses_execution
-                        ):
-                            paused_for_student = True
-                            paused_question = str(result.get("question") or args.get("question") or "").strip()
-                            for skipped_tc in ordered_tcs[tc_idx + 1 :]:
-                                messages.append({
-                                    "role": "tool",
-                                    "tool_call_id": skipped_tc["id"],
-                                    "content": json.dumps(
-                                        {"ok": False, "skipped": True, "reason": "paused_for_student"},
-                                        ensure_ascii=False,
-                                        separators=(",", ":"),
-                                    ),
-                                })
-                            break
-                    if paused_for_student:
-                        break
-                    if not finish_next and (not actionable or budget.tools >= budget.tool_limit):
-                        finish_next = True
-                        reason_for_final = "The tool budget was reached or only duplicate actions remained."
-                    if pending_vision_images:
-                        vision_content: list[dict[str, Any]] = [
-                            {"type": "text", "text": "Ảnh chụp bảng trắng vừa yêu cầu từ inspect_board_visual:"}
-                        ]
-                        for img_url in pending_vision_images[:2]:
-                            vision_content.append({"type": "image_url", "image_url": {"url": img_url}})
-                        messages.append({"role": "user", "content": vision_content})
-                    await self._glide_pointer(0, 0, "", page_id="", visible=False, pause=0.0)
+            paused_for_student = orchestration.paused_for_student
+            paused_question = orchestration.paused_question
+            hit_step_limit = orchestration.hit_step_limit
+            teaching_step = round_state.teaching_step
+            created_lecture_id = round_state.created_lecture_id
+            pending_teaching_visuals = round_state.pending_teaching_visuals
+            answered_qids = round_state.answered_qids
 
             dur = round(time.monotonic() - started_at, 2)
             check_visual_revisions()
@@ -906,30 +592,39 @@ class OpenAICompatAgentSession:
                         highlightIds=pending_teaching_visuals,
                     ))
                     await self.broadcast({"type": "lecture_step_added", "lectureId": created_lecture_id, "step": step.model_dump()})
-            lesson_limited = bool(plan.remaining) or hit_step_limit and (
-                bool(req.context.get("lessonWorkspace")) or intent in {
-                    TeachingIntent.NEW_TOPIC, TeachingIntent.FULL_LESSON, TeachingIntent.CONTINUE_LESSON,
-                }
+            page_elements = (
+                self.db.get_elements(init_page_id)
+                if init_page_id and round_state.state_revision > 0
+                else None
             )
-            if not final_text and hit_step_limit:
-                final_text = "Đã lưu phần làm được trên bảng. Bạn có thể gửi “Tiếp tục” để học tiếp."
-            if plan.remaining:
-                final_text += "\n\nChưa xác nhận được: " + ", ".join(plan.remaining) + "."
+            verification = verify_plan_completion(
+                plan,
+                assistant_text=self.active_text_buf,
+                page_elements=page_elements,
+            )
+            lesson_limited, db_status, done_status = determine_terminal_status(
+                plan,
+                hit_step_limit=hit_step_limit,
+                lesson_workspace=bool(req.context.get("lessonWorkspace")),
+                intent=intent,
+            )
+            final_text = build_final_assistant_text(
+                self.active_text_buf,
+                plan,
+                hit_step_limit=hit_step_limit,
+            )
             saved_context = None
             if lesson_limited:
-                saved_state = {
-                    **tool_context,
-                    "originalGoal": str(req.context.get("originalGoal") or req.raw_prompt)[:500],
-                    "resumeMode": teaching_mode.value, "hintLevel": hint_level,
-                    "withholdFinalAnswer": teaching_ctx.withhold_final_answer,
-                    "remainingRequirements": plan.remaining, "taskEvidence": plan.checkpoint_evidence(),
-                }
-                if teaching_step:
-                    saved_state["lectureId"], saved_state["currentStepId"] = teaching_step
-                elif created_lecture_id:
-                    saved_state["lectureId"] = created_lecture_id
-                checkpoint = teaching_checkpoint(saved_state, saved_state.get("selectedIds") or [])
-                checkpoint["pageId"] = tool_context.get("pageId")
+                checkpoint = build_partial_checkpoint(
+                    tool_context,
+                    original_goal=str(req.context.get("originalGoal") or req.raw_prompt),
+                    resume_mode=teaching_mode.value,
+                    hint_level=hint_level,
+                    withhold_final_answer=teaching_ctx.withhold_final_answer,
+                    plan=plan,
+                    teaching_step=teaching_step,
+                    created_lecture_id=created_lecture_id,
+                )
                 saved_context = {**req.context, "pageId": checkpoint["pageId"], "taskCheckpoint": checkpoint}
             req_qid = str(req.context["questionId"]) if req.context.get("questionId") else None
             if req_qid and req_qid not in answered_qids and final_text:
@@ -937,20 +632,26 @@ class OpenAICompatAgentSession:
             row = self.db.update_chat_message(
                 assistant_msg["id"],
                 content=final_text,
-                status="partial" if lesson_limited else "completed",
+                status=db_status,
                 duration_seconds=dur,
                 context=saved_context,
             )
             terminal_saved = True
-            metrics["status"] = "partial" if lesson_limited else "completed"
+            metrics["status"] = db_status
+            metrics["verificationStatus"] = verification.status
+            metrics["progressSummary"] = verification.progress_summary
+            if verification.spatial_issues:
+                metrics["spatialIssues"] = len(verification.spatial_issues)
             await self.broadcast(
                 {
                     "type": "chat_done",
                     "sessionId": self.session_id,
                     "message": row,
                     "requestId": req.request_id,
-                    "status": "PARTIAL" if lesson_limited else "SUCCESS",
+                    "status": done_status,
                     "durationSeconds": dur,
+                    "verificationStatus": verification.status,
+                    "progressSummary": verification.progress_summary,
                 }
             )
             self.last_error = None

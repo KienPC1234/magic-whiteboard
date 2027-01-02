@@ -133,7 +133,7 @@ def initial_tool_groups(prompt: str, context: dict[str, Any], intent: TeachingIn
         groups.add("board")
     if is_simulation_edit(normalized, context):
         groups.add("simulation")
-    if intent in {TeachingIntent.NEW_TOPIC, TeachingIntent.FULL_LESSON} and "study" in mentions:
+    if intent in {TeachingIntent.NEW_TOPIC, TeachingIntent.FULL_LESSON, TeachingIntent.VISUALIZE} and "study" in mentions:
         groups.add("study")
     if context.get("resumedFromPromptId"):
         groups.update({"study", "compute"})

@@ -291,6 +291,15 @@ def _learning_evidence(
         ]
         for item in evidence[:3]:
             lines.append(f"- Prior assessed evidence ({short_text(item['topic'], 80)}): {short_text(item['evidence'], 160)}")
+        misconceptions = [
+            m for m in db.list_misconceptions(subject=subject, status="needs_review", limit=10)
+            if normalize_vietnamese(m["topic"]) in query or m["lastSessionId"] == session_id
+        ]
+        for item in misconceptions[:3]:
+            lines.append(
+                f"- Recurring misconception ({short_text(item['concept'], 60)}, seen {item['evidenceCount']}x): "
+                f"{short_text(item['observedMistake'], 140)}"
+            )
     if reviewing:
         for item in db.list_review_items(due_only=True, limit=5):
             lines.append(f"- Review due ({short_text(item['topic'], 80)}): {short_text(item['mistakeNotes'], 120)}")
@@ -339,6 +348,18 @@ def build_context_block(
         if context.get(key):
             lines.append(f"- {label}: {short_text(str(context[key]), 350)}")
     lines.extend(_selected_context_lines(db, session_id, context, page_id))
+    if page_id and (design_context or context.get("activeSimStates")):
+        from whiteboard.agent.reference_resolver import resolve_references
+        page_elements = db.get_elements(page_id)
+        active_sims = list((context.get("activeSimStates") or {}).keys())
+        ref = resolve_references(
+            user_prompt,
+            page_elements,
+            selected_ids=context.get("selectedIds") or [],
+            active_sim_ids=active_sims,
+        )
+        if ref_line := ref.to_context_line():
+            lines.append(ref_line)
     for item in (context.get("selectedContent") or [])[:6]:
         if isinstance(item, dict) and isinstance(item.get("text"), str) and not item.get("id"):
             lines.append(f"- Board text ({item.get('id', '')}): {item['text'][:240]}")
@@ -403,10 +424,21 @@ def build_context_block(
         if scope := context.get("documentScope"):
             lines.append(f"- Requested PDF location: {json.dumps(scope, ensure_ascii=False)}. Read this range in small batches and cite the original page numbers.")
             evidence = (context.get("taskEvidence") or {}).get(PDF_READING, {})
-            if read_pages := evidence.get("pages"):
-                read = set(read_pages)
-                first_missing = next((page for page in range(scope["pageStart"], scope["pageEnd"] + 1) if page not in read), None)
-                if first_missing is not None:
+            read = set(evidence.get("pages") or ())
+            coverage = evidence.get("pageCoverage") or {}
+            lengths = evidence.get("pageLengths") or {}
+            first_missing = next((page for page in range(scope["pageStart"], scope["pageEnd"] + 1) if page not in read), None)
+            if first_missing is not None:
+                spans = coverage.get(str(first_missing))
+                total = lengths.get(str(first_missing))
+                if isinstance(spans, list) and spans and isinstance(total, int):
+                    from whiteboard.agent.planning import first_missing_offset
+                    next_off = first_missing_offset(spans, total)
+                    if next_off is not None and next_off > 0:
+                        lines.append(f"- First unconfirmed source page: {first_missing} (continue at offset={next_off}/{total}).")
+                    else:
+                        lines.append(f"- First unconfirmed source page: {first_missing}. Continue from this page.")
+                else:
                     lines.append(f"- First unconfirmed source page: {first_missing}. Continue from this page.")
         excerpts = _lesson_pdf_excerpts(db, session_id, context)
         if excerpts:

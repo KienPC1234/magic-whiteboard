@@ -31,7 +31,7 @@ def normalize_vietnamese(text: str) -> str:
 
 
 _REQUESTS = (
-    (TeachingIntent.PRACTICE, r"\b(?:(?:cho|tao|ra|them) (?:minh |em |toi )?(?:mot |1 |vai )?bai (?:tap|thu|tuong tu|khac)|luyen tap them|practice exercise)\b"),
+    (TeachingIntent.PRACTICE, r"\b(?:(?:cho|tao|ra|them) (?:minh |em |toi )?(?:(?:it nhat |toi thieu |khoang |tam |moi loai )?(?:\d{1,2}|mot vai|vai|mot|hai|ba|bon|tu|nam|sau|bay|tam|chin|muoi) )?(?:bai (?:tap|tu luyen|thu|tuong tu|khac)|cau hoi (?:luyen tap|on tap))|(?:it nhat |toi thieu |khoang |tam |moi loai )(?:\d{1,2}|mot|hai|ba|bon|tu|nam|sau|bay|tam|chin|muoi) (?:bai (?:tap|tu luyen)|cau hoi(?: luyen tap| on tap)?)|luyen tap them|practice exercise)\b"),
     (TeachingIntent.CHECK_ANSWER, r"\b(?:dung chua|kiem tra (?:dap an|ket qua|bai lam|giup)|cham bai|sai o dau)\b"),
     (TeachingIntent.CONTINUE_LESSON, r"^(?:(?:hay |minh muon )?(?:tiep tuc(?: (?:bai|buoc|phan)(?: .*?)?)?|giang tiep|hoc tiep)|(?:sang|qua) (?:buoc|phan) tiep theo)[.!? ]*$"),
     (TeachingIntent.FULL_LESSON, r"\b(?:day|giang|trinh bay|giai thich|hoc)\b.{0,42}\b(?:ca chuong|toan bo(?: chuong| bai)|tron ven|day du tu dau den cuoi)\b"),
@@ -43,7 +43,7 @@ _REQUESTS = (
     (TeachingIntent.NEW_TOPIC, r"\b(?:day (?:minh|em|toi) (?:ve |hoc )?|giang (?:bai|ve|cho (?:minh|em|toi))|hoc\b.{0,40}\btu dau|teach me)\b"),
     (TeachingIntent.WHY_QUESTION, r"^(?:(?:minh muon biet|giai thich) )?(?:tai sao|vi sao|sao (?!chep\b)|why)\b"),
     (TeachingIntent.VISUALIZE, r"\b(?:(?:ve|chen|tao|hien thi) (?:minh |giup minh |mot )?(?:do thi|hinh|so do|mo phong)|(?:bang|qua) (?:hinh ve|do thi|mo phong)|minh hoa|visualize|plot|mermaid)\b"),
-    (TeachingIntent.WORKED_EXAMPLE, r"\b(?:vi du (?:mau|thuc te|thu)|(?:cho|lay|xem) (?:minh |em |mot )*(?:vi du|loi giai)|giai bang cach khac|worked example)\b"),
+    (TeachingIntent.WORKED_EXAMPLE, r"\b(?:vi du (?:mau|thuc te|thu)|(?:cho|lay|xem) (?:minh |em |toi )*(?:(?:\d{1,2}|mot|hai|ba|bon|nam|vai) )*(?:vi du|loi giai)|giai bang cach khac|worked example)\b"),
     (TeachingIntent.CONCEPT_DEEP_DIVE, r"\b(?:chua hieu|giai thich (?:ky|sau|ro hon|de hieu hon|tung buoc)|giang (?:ky|chi tiet)|chung minh|phai lam the nao)\b"),
     (TeachingIntent.SOLVE_PROBLEM, r"\b(?:giai (?:het|chi tiet|luon|(?:giup|ho) (?:minh|em)?|bai|phuong trinh|he phuong trinh)|loi giai day du|solve)\b|^(?:(?:hay |giup (?:minh|em) |tinh giup (?:minh|em) ))?(?:tinh\s+(?!chat\b)|tim\s+(?:gia tri|nghiem)\b)"),
     (TeachingIntent.QUICK_EXPLANATION, r"\b(?:la gi|nghia la sao|the nao la|dinh nghia|ngan gon|tom tat|what is)\b"),
@@ -75,10 +75,10 @@ def is_simulation_edit(normalized: str, context: dict[str, Any]) -> bool:
         return True
     if not _SIMULATION_EDIT.search(normalized):
         return False
-    if re.search(r"\b(?:tiep tuyen|cat tuyen|doi mau duong cong|khoi luong vat)\b", normalized):
+    if re.search(r"\b(?:tiep tuyen|cat tuyen|doi mau duong cong|khoi luong vat|giu nguyen hinh)\b", normalized):
         return True
     return bool(context.get("activeSimStates") and re.search(
-        r"\b(?:doi mau no|gap doi|lam cham|tham so|van toc|trong luc|thu voi am|doi so lieu)\b", normalized
+        r"\b(?:doi mau no|gap doi|lam cham|tham so|van toc|trong luc|thu voi am|doi so lieu|thay doi so lieu)\b", normalized
     ))
 
 

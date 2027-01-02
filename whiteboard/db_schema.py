@@ -7,7 +7,7 @@ from contextlib import closing
 from pathlib import Path
 from uuid import uuid4
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 _SCHEMA_SQL = """
 BEGIN IMMEDIATE;
@@ -251,6 +251,46 @@ CREATE TABLE IF NOT EXISTS review_items (
     UNIQUE(subject, topic)
 );
 CREATE INDEX IF NOT EXISTS idx_review_due ON review_items(due_date);
+
+CREATE TABLE IF NOT EXISTS learner_misconceptions (
+    id TEXT PRIMARY KEY,
+    subject TEXT NOT NULL DEFAULT 'Toán học',
+    topic TEXT NOT NULL,
+    concept TEXT NOT NULL,
+    observed_mistake TEXT NOT NULL,
+    evidence TEXT NOT NULL DEFAULT '',
+    evidence_count INTEGER NOT NULL DEFAULT 1,
+    confidence REAL NOT NULL DEFAULT 0.4,
+    status TEXT NOT NULL DEFAULT 'observed',
+    last_session_id TEXT,
+    last_observed_at TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    UNIQUE(subject, topic, concept)
+);
+CREATE INDEX IF NOT EXISTS idx_misconceptions_subject ON learner_misconceptions(subject, status, updated_at);
+"""
+
+_V2_MIGRATION_SQL = """
+BEGIN IMMEDIATE;
+CREATE TABLE IF NOT EXISTS learner_misconceptions (
+    id TEXT PRIMARY KEY,
+    subject TEXT NOT NULL DEFAULT 'Toán học',
+    topic TEXT NOT NULL,
+    concept TEXT NOT NULL,
+    observed_mistake TEXT NOT NULL,
+    evidence TEXT NOT NULL DEFAULT '',
+    evidence_count INTEGER NOT NULL DEFAULT 1,
+    confidence REAL NOT NULL DEFAULT 0.4,
+    status TEXT NOT NULL DEFAULT 'observed',
+    last_session_id TEXT,
+    last_observed_at TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    UNIQUE(subject, topic, concept)
+);
+CREATE INDEX IF NOT EXISTS idx_misconceptions_subject ON learner_misconceptions(subject, status, updated_at);
+COMMIT;
 """
 
 # Keep the names and defaults used by the original unversioned database.
@@ -265,8 +305,8 @@ def _columns(conn: sqlite3.Connection, table: str) -> set[str]:
     return {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}
 
 
-def _backup_legacy_database(conn: sqlite3.Connection, path: Path) -> Path:
-    backup_path = path.with_name(f"{path.name}.before-v1-{uuid4().hex}.backup")
+def _backup_database(conn: sqlite3.Connection, path: Path, label: str = "before-v1") -> Path:
+    backup_path = path.with_name(f"{path.name}.{label}-{uuid4().hex}.backup")
     try:
         with closing(sqlite3.connect(backup_path)) as backup:
             conn.backup(backup)
@@ -283,12 +323,17 @@ def initialize_schema(conn: sqlite3.Connection, path: Path) -> None:
     version = conn.execute("PRAGMA user_version").fetchone()[0]
     if version == SCHEMA_VERSION:
         return
+    if version == 1:
+        _backup_database(conn, path, label="before-v2")
+        conn.executescript(_V2_MIGRATION_SQL)
+        conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+        return
     if version != 0:
         raise sqlite3.DatabaseError(f"Unsupported database schema version {version}")
 
     tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     if any(table in tables and column not in _columns(conn, table) for table, column, _ in _LEGACY_COLUMNS):
-        _backup_legacy_database(conn, path)
+        _backup_database(conn, path, label="before-v1")
 
     conn.executescript(_SCHEMA_SQL)
     for table, column, definition in _LEGACY_COLUMNS:
