@@ -705,7 +705,7 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "search_documents",
-            "description": "Search all indexed pages, or read a range of up to six PDF pages using documentId, pageStart and pageEnd. Page numbers are 1-based. Empty query reads the range.",
+            "description": "Search all indexed pages, or read a range of up to six PDF pages using documentId, pageStart and pageEnd. Page numbers are 1-based. Empty query reads the range. For a truncated single page, pass offset=nextOffset to continue.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -713,6 +713,8 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
                     "documentId": {"type": "string"},
                     "pageStart": {"type": "integer", "minimum": 1},
                     "pageEnd": {"type": "integer", "minimum": 1},
+                    "offset": {"type": "integer", "minimum": 0, "description": "Character offset for continuing a truncated single page."},
+                    "limit": {"type": "integer", "minimum": 100, "maximum": 4000, "description": "Maximum characters to return per page (default 900)."},
                 },
                 "required": [],
             },

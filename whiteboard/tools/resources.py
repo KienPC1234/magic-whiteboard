@@ -73,17 +73,39 @@ async def search_documents(call: ToolCall) -> dict[str, Any]:
         last = args.get("pageEnd", first)
         if type(first) is not int or type(last) is not int or not 1 <= first <= last <= document["pageCount"]:
             return {"ok": False, "error": f"Phạm vi phải nằm trong 1–{document['pageCount']}."}
+        raw_offset = args.get("offset", 0)
+        offset = max(0, int(raw_offset)) if isinstance(raw_offset, int) and not isinstance(raw_offset, bool) else 0
+        raw_limit = args.get("limit", 900)
+        limit = max(100, min(4000, int(raw_limit))) if isinstance(raw_limit, int) and not isinstance(raw_limit, bool) else 900
         batch_end = min(last, first + 5)
         pages = []
         for page_number in range(first, batch_end + 1):
             texts = document["extractedText"]
             source = (texts[page_number - 1] or "").strip() if page_number <= len(texts) else ""
-            position = source.lower().find(query.lower()) if query else 0
-            start = max(0, position - 180)
+            total_length = len(source)
+            if query:
+                position = source.lower().find(query.lower())
+                start = max(0, position - 180) if position >= 0 else 0
+                end = min(total_length, start + limit)
+                query_found: bool | None = position >= 0
+            else:
+                start = min(offset, total_length) if first == batch_end else 0
+                end = min(total_length, start + limit)
+                query_found = None
+            complete = bool(source) and start == 0 and end >= total_length
+            next_offset = end if end < total_length else None
             pages.append({
-                "pageNumber": page_number, "text": source[start:start + 900],
-                "textAvailable": bool(source), "queryFound": position >= 0 if query else None,
-                "truncated": start > 0 or len(source) > 900,
+                "pageNumber": page_number,
+                "text": source[start:end],
+                "offset": start,
+                "endOffset": end,
+                "totalLength": total_length,
+                "nextOffset": next_offset,
+                "complete": complete,
+                "textAvailable": bool(source),
+                "queryFound": query_found,
+                "truncated": start > 0 or end < total_length,
+                "retrievalType": "snippet" if query else ("full_page" if complete else "partial_page"),
             })
         return {
             "ok": True, "documentId": document_id, "filename": document["filename"], "pages": pages,
