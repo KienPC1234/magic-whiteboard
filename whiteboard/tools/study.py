@@ -76,6 +76,27 @@ async def record_mastery(call: ToolCall) -> dict[str, Any]:
     evidence = str(args.get("evidence") or "").strip()
     if level > 0 and not evidence:
         return {"ok": False, "error": "Cần ghi rõ bằng chứng từ câu trả lời hoặc bài làm của người học."}
+    if level >= 3:
+        low = evidence.casefold()
+        weak_only = (
+            len(evidence) < 12
+            or any(
+                phrase in low
+                for phrase in ("đã giảng", "da giang", "đã giải thích", "da giai thich", "ai explained", "explained the concept")
+            )
+            and not any(
+                proof in low
+                for proof in ("đúng", "dung", "tự làm", "tu lam", "bài tập", "bai tap", "trả lời", "tra loi", "correct", "solved", "verified")
+            )
+        )
+        if weak_only:
+            return {
+                "ok": False,
+                "error": (
+                    "Không thể đánh dấu mức thành thạo >= 3 chỉ dựa trên việc AI đã giảng. "
+                    "Cần bằng chứng người học tự trả lời đúng hoặc hoàn thành bài tập."
+                ),
+            }
 
     item = agent.db.upsert_topic_mastery(
         subject=str(args.get("subject") or sess.subject or "Toán học"),

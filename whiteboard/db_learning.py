@@ -411,3 +411,117 @@ class LearningRepoMixin:
                     }
                 )
         return results
+
+    # ------------------------------------------------------------------
+    # Evidence-based Misconception Tracking
+    # ------------------------------------------------------------------
+    def _row_to_misconception(self, r: sqlite3.Row) -> dict[str, Any]:
+        return {
+            "id": r["id"],
+            "subject": r["subject"],
+            "topic": r["topic"],
+            "concept": r["concept"],
+            "observedMistake": r["observed_mistake"],
+            "evidence": r["evidence"],
+            "evidenceCount": int(r["evidence_count"]),
+            "confidence": float(r["confidence"]),
+            "status": r["status"],
+            "lastSessionId": r["last_session_id"],
+            "lastObservedAt": r["last_observed_at"],
+            "updatedAt": r["updated_at"],
+        }
+
+    def record_misconception(
+        self,
+        *,
+        subject: str,
+        topic: str,
+        concept: str,
+        observed_mistake: str,
+        evidence: str = "",
+        session_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Record an observed mistake. Promotes to 'needs_review' only after repeated evidence."""
+        subj = subject.strip()[:60] or "Toán học"
+        top = topic.strip()[:140] or "Tổng quát"
+        con = concept.strip()[:140] or top
+        mistake = observed_mistake.strip()[:400]
+        ev = evidence.strip()[:1000]
+        now = utc_now_iso()
+        with self._lock, self._connect() as conn:
+            existing = conn.execute(
+                "SELECT * FROM learner_misconceptions WHERE subject = ? AND topic = ? AND concept = ?",
+                (subj, top, con),
+            ).fetchone()
+            if existing:
+                mid = existing["id"]
+                next_count = int(existing["evidence_count"]) + 1
+                next_confidence = min(0.95, 0.35 + 0.25 * next_count)
+                next_status = "needs_review" if next_count >= 2 else "observed"
+                merged_ev = ev or existing["evidence"]
+                conn.execute(
+                    """
+                    UPDATE learner_misconceptions
+                    SET observed_mistake = ?, evidence = ?, evidence_count = ?, confidence = ?,
+                        status = ?, last_session_id = COALESCE(?, last_session_id),
+                        last_observed_at = ?, updated_at = ?
+                    WHERE id = ?
+                    """,
+                    (mistake or existing["observed_mistake"], merged_ev, next_count, next_confidence,
+                     next_status, session_id, now, now, mid),
+                )
+            else:
+                mid = new_id("mis")
+                conn.execute(
+                    """
+                    INSERT INTO learner_misconceptions (
+                        id, subject, topic, concept, observed_mistake, evidence,
+                        evidence_count, confidence, status, last_session_id,
+                        last_observed_at, created_at, updated_at
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, 1, 0.4, 'observed', ?, ?, ?, ?)
+                    """,
+                    (mid, subj, top, con, mistake, ev, session_id, now, now, now),
+                )
+            conn.commit()
+            row = conn.execute("SELECT * FROM learner_misconceptions WHERE id = ?", (mid,)).fetchone()
+            return self._row_to_misconception(row)
+
+    def resolve_misconception(self, misconception_id: str, *, evidence: str = "") -> dict[str, Any]:
+        now = utc_now_iso()
+        with self._lock, self._connect() as conn:
+            row = conn.execute("SELECT * FROM learner_misconceptions WHERE id = ?", (misconception_id,)).fetchone()
+            if not row:
+                raise KeyError(f"Misconception not found: {misconception_id}")
+            merged_ev = evidence.strip()[:1000] or row["evidence"]
+            conn.execute(
+                "UPDATE learner_misconceptions SET status = 'resolved', evidence = ?, updated_at = ? WHERE id = ?",
+                (merged_ev, now, misconception_id),
+            )
+            conn.commit()
+            updated = conn.execute("SELECT * FROM learner_misconceptions WHERE id = ?", (misconception_id,)).fetchone()
+            return self._row_to_misconception(updated)
+
+    def list_misconceptions(
+        self,
+        *,
+        subject: str | None = None,
+        status: str | None = None,
+        limit: int = 20,
+    ) -> list[dict[str, Any]]:
+        clauses: list[str] = []
+        params: list[Any] = []
+        if subject:
+            clauses.append("subject = ?")
+            params.append(subject)
+        if status:
+            clauses.append("status = ?")
+            params.append(status)
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        params.append(max(1, min(100, int(limit))))
+        with self._lock, self._connect() as conn:
+            rows = conn.execute(
+                f"SELECT * FROM learner_misconceptions {where} ORDER BY updated_at DESC LIMIT ?",
+                params,
+            ).fetchall()
+            return [self._row_to_misconception(r) for r in rows]

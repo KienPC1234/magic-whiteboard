@@ -9,6 +9,31 @@ from .context import ENGINE_DIR
 
 REGISTRY_PATH = ENGINE_DIR / "core" / "registry.json"
 
+SIMULATION_CAPABILITIES: dict[str, tuple[str, ...]] = {
+    "matter-scene": (
+        "read_config", "update_params", "start", "pause", "reset",
+        "add_object", "remove_object", "update_object",
+    ),
+    "mafs-scene": (
+        "read_config", "update_params", "add_object", "remove_object", "update_object",
+    ),
+    "function-plot": (
+        "read_config", "update_params", "add_series", "remove_series",
+    ),
+    "plotly-chart": (
+        "read_config", "update_params", "add_series", "remove_series",
+    ),
+    "step-sequence": ("read_config", "update_params"),
+    "data-table": ("read_config", "update_params"),
+    "recall-card": ("read_config", "update_params"),
+    "formula-explorer": ("read_config", "update_params"),
+}
+
+
+def simulation_capabilities(widget_key: str) -> list[str]:
+    """Return only the implemented capabilities for a simulation widget."""
+    return list(SIMULATION_CAPABILITIES.get(widget_key.strip(), ("read_config", "update_params")))
+
 
 def load_simulation_registry() -> dict[str, Any]:
     """Load `visualization-engine/core/registry.json` safely."""
