@@ -416,11 +416,47 @@ export const api = {
         createdAt: string;
       }>;
     }>(`/api/learning/exercises?session_id=${encodeURIComponent(sessionId)}`),
-  submitExercise: (exerciseId: string, answer: string, method?: string) =>
-    req<{ ok: boolean; exercise: any }>(`/api/learning/exercises/${encodeURIComponent(exerciseId)}/submit`, {
+  submitExercise: (
+    exerciseId: string,
+    answer: string,
+    method?: string,
+    options?: {
+      clientSubmissionId?: string;
+      hintCount?: number;
+      highestHintLevel?: number;
+      solutionRevealed?: boolean;
+      relevantAiAssistance?: boolean;
+    },
+  ) =>
+    req<{ ok: boolean; exercise: any; attempt?: any; deduplicated?: boolean }>(
+      `/api/learning/exercises/${encodeURIComponent(exerciseId)}/submit`,
+      {
+        method: "POST",
+        body: JSON.stringify({ answer, method, ...options }),
+      },
+    ),
+  recordExerciseAssistance: (
+    exerciseId: string,
+    payload: {
+      eventType: "predefined_hint" | "ai_hint" | "partial_solution" | "full_solution" | "board_correction";
+      hintLevel?: number;
+      detail?: string;
+    },
+  ) =>
+    req<{ ok: boolean; event: any }>(`/api/learning/exercises/${encodeURIComponent(exerciseId)}/assistance`, {
       method: "POST",
-      body: JSON.stringify({ answer, method }),
+      body: JSON.stringify(payload),
     }),
+  listExerciseAttempts: (exerciseId: string) =>
+    req<{ ok: boolean; exerciseId: string; attempts: any[]; assistanceEvents: any[] }>(
+      `/api/learning/exercises/${encodeURIComponent(exerciseId)}/attempts`,
+    ),
+  listSkillMastery: (subject?: string, topic?: string) => {
+    const p = new URLSearchParams();
+    if (subject) p.set("subject", subject);
+    if (topic) p.set("topic", topic);
+    return req<{ ok: boolean; items: any[] }>(`/api/learning/skills?${p.toString()}`);
+  },
   completeReview: (reviewId: string, quality: "again" | "hard" | "good") =>
     req<{ ok: boolean; item: any }>(`/api/learning/reviews/${encodeURIComponent(reviewId)}/complete`, {
       method: "POST",
@@ -441,4 +477,52 @@ export const api = {
         matches: Array<{ pageNumber: number; pageId: string | null; snippet: string }>;
       }>;
     }>(`/api/documents/search?session_id=${encodeURIComponent(sessionId)}&q=${encodeURIComponent(q)}`),
+  getTeachingState: (sessionId: string, pageId: string) =>
+    req<{ ok: boolean; sessionId: string; pageId: string; timeline: any | null }>(
+      `/api/teaching/state?session_id=${encodeURIComponent(sessionId)}&page_id=${encodeURIComponent(pageId)}`,
+    ),
+  teachingPlay: (sessionId: string, pageId: string) =>
+    req<{ ok: boolean; timeline: any | null }>("/api/teaching/play", {
+      method: "POST",
+      body: JSON.stringify({ sessionId, pageId }),
+    }),
+  teachingPause: (sessionId: string, pageId: string, reason = "manual_pause") =>
+    req<{ ok: boolean; timeline: any | null }>("/api/teaching/pause", {
+      method: "POST",
+      body: JSON.stringify({ sessionId, pageId, reason }),
+    }),
+  teachingResume: (sessionId: string, pageId: string) =>
+    req<{ ok: boolean; timeline: any | null }>("/api/teaching/resume", {
+      method: "POST",
+      body: JSON.stringify({ sessionId, pageId }),
+    }),
+  teachingNext: (
+    sessionId: string,
+    pageId: string,
+    options?: { autoAdvance?: boolean; expectedGenerationId?: string; expectedSegmentIndex?: number },
+  ) =>
+    req<{ ok: boolean; timeline: any | null }>("/api/teaching/next", {
+      method: "POST",
+      body: JSON.stringify({ sessionId, pageId, ...options }),
+    }),
+  teachingPrev: (sessionId: string, pageId: string) =>
+    req<{ ok: boolean; timeline: any | null }>("/api/teaching/prev", {
+      method: "POST",
+      body: JSON.stringify({ sessionId, pageId }),
+    }),
+  teachingSeek: (sessionId: string, pageId: string, segmentIndex: number) =>
+    req<{ ok: boolean; timeline: any | null }>("/api/teaching/seek", {
+      method: "POST",
+      body: JSON.stringify({ sessionId, pageId, segmentIndex }),
+    }),
+  teachingSetSpeed: (sessionId: string, pageId: string, speed: number) =>
+    req<{ ok: boolean; timeline: any | null }>("/api/teaching/speed", {
+      method: "POST",
+      body: JSON.stringify({ sessionId, pageId, speed }),
+    }),
+  teachingStop: (sessionId: string, pageId: string) =>
+    req<{ ok: boolean; timeline: any | null }>("/api/teaching/stop", {
+      method: "POST",
+      body: JSON.stringify({ sessionId, pageId }),
+    }),
 };

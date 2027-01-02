@@ -188,6 +188,7 @@ export interface BoardStateResponse {
   agentStatus: string;
   agentBridgeSeenAt?: string | null;
   activeLecture?: ActiveLectureResponse;
+  teachingTimeline?: any | null;
 }
 
 export type ExplanationLevel = "intuition" | "basic" | "detailed" | "proof" | "application" | "advanced";

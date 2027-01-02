@@ -498,6 +498,53 @@ def _extract_graph_requirement(
     return 1, "exact", exprs
 
 
+_EXAMPLE_HEADING_RE = re.compile(
+    r"(?:^|\n)\s*(?:#{1,4}\s*)?(?:\*{1,2})?(?:\d+[.)]\s*)?"
+    r"(?:vi du(?:\s+(?:mau|thuc te))?|example)"
+    r"(?:\s*(?:\d+|mot|hai|ba|bon|nam))?"
+    r"(?:\s+(?:ve|cho)\b[^\n:]{0,40})?"
+    r"\s*(?:[:.\-–—]|\*{1,2}|\n)",
+    re.IGNORECASE,
+)
+_FUTURE_ANNOUNCEMENT_RE = re.compile(
+    r"\b(?:se giai thich sau|se trinh bay sau|lat nua|o phan sau|de sau|will explain later|coming next)\b"
+)
+_SUBSTANTIVE_WORKED_SIGNAL_RE = re.compile(
+    r"(?:=|=>|->|≈|\b(?:ta co|suy ra|ap dung|thay\s+\w+|buoc\s+\d+|ket qua|vay\b|do do|dap so|kiem tra|chung minh|output|return)\b)"
+)
+
+
+def count_substantive_worked_examples(text: str) -> int:
+    """Count distinct, substantive worked examples while rejecting bare headings, filler, and announcements."""
+    if not text or len(text.strip()) < 30:
+        return 0
+    # Preserve newlines when normalizing so line-start example headings are accurately detected
+    lines = [normalize_vietnamese(line) for line in text.splitlines()]
+    normalized = "\n".join(lines)
+    matches = list(_EXAMPLE_HEADING_RE.finditer(normalized))
+    if not matches:
+        return 0
+
+    seen_fingerprints: set[str] = set()
+    valid = 0
+    for idx, match in enumerate(matches):
+        body_start = match.end()
+        body_end = matches[idx + 1].start() if idx + 1 < len(matches) else len(normalized)
+        body = normalized[body_start:body_end].strip(" .:-–—*\n")
+        if len(body) < 30:
+            continue
+        if _FUTURE_ANNOUNCEMENT_RE.search(body):
+            continue
+        if not _SUBSTANTIVE_WORKED_SIGNAL_RE.search(body):
+            continue
+        fingerprint = re.sub(r"[^a-z0-9=+-]", "", body)[:120]
+        if len(fingerprint) < 16 or fingerprint in seen_fingerprints:
+            continue
+        seen_fingerprints.add(fingerprint)
+        valid += 1
+    return valid
+
+
 def _is_chat_only_request(normalized: str) -> bool:
     return bool(re.search(r"\b(?:trong chat|ngay tai day|chi tra loi chu)\b", normalized))
 
@@ -874,18 +921,15 @@ class TaskPlan:
             self.failures[key] = self.failures.get(key, 0) + 1
 
     def observe_assistant_text(self, text: str) -> None:
-        """Mark chat-only text deliverables (such as worked examples) using lightweight structure checks."""
+        """Verify substantive worked examples rather than bare headings or future announcements."""
         if not text or len(text.strip()) < 24:
             return
-        normalized = normalize_vietnamese(text)
         for step in self.steps:
             if step.kind != "worked_example" or step.verified:
                 continue
-            numbered = re.findall(r"\bvi du\s*(?:\d+|mot|hai|ba|bon|nam)\b", normalized)
-            if numbered:
-                step.text_completed_count = max(step.text_completed_count, len(set(numbered)))
-            elif step.expected_count == 1 and re.search(r"\bvi du\b", normalized) and len(normalized) >= 40:
-                step.text_completed_count = max(step.text_completed_count, 1)
+            valid_count = count_substantive_worked_examples(text)
+            if valid_count > 0:
+                step.text_completed_count = max(step.text_completed_count, valid_count)
             step.completed = step.text_completed_count >= step.expected_count
 
     def _progress_signature(self) -> tuple[Any, ...]:

@@ -40,6 +40,7 @@ from .routers.core import build_core_router
 from .routers.files import build_files_router
 from .routers.learning import build_learning_router
 from .routers.lectures import build_lectures_router
+from .routers.teaching import build_teaching_router
 from .routers.ws import build_ws_router
 
 
@@ -77,6 +78,7 @@ def create_app() -> FastAPI:
     app.include_router(build_classroom_router(ctx))
     app.include_router(build_files_router(ctx, pdf_importer))
     app.include_router(build_learning_router(ctx))
+    app.include_router(build_teaching_router(ctx))
     app.include_router(build_ws_router(ctx))
 
     app.mount("/files/uploads", StaticFiles(directory=str(UPLOADS_DIR)), name="uploads")

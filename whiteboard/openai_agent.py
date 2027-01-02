@@ -428,16 +428,21 @@ class OpenAICompatAgentSession:
                 teaching_mode = TeachingMode.WORKED_EXAMPLE
             requested_hint_level = req.context.get("hintLevel")
             hint_level = max(0, min(requested_hint_level, 4)) if isinstance(requested_hint_level, int) else 0
+            explicit_full = teaching_ctrl.is_explicit_full_solution_request(req.raw_prompt)
             teaching_ctx = TeachingContext(
                 mode=teaching_mode,
                 current_step=str(req.context.get("currentStepId") or ""),
                 relevant_element_ids=[str(x) for x in (req.context.get("selectedIds") or []) if x][:12],
                 pending_question=str(req.context.get("originalQuestion") or ""),
                 hint_level=hint_level,
-                allow_full_solution=teaching_ctrl.is_explicit_full_solution_request(req.raw_prompt),
-                withhold_final_answer=bool(req.context.get("withholdFinalAnswer"))
-                or bool(plan.constraints.get("withholdAnswers"))
-                or teaching_ctrl.is_explicit_withhold_request(req.raw_prompt),
+                allow_full_solution=explicit_full,
+                withhold_final_answer=False
+                if explicit_full
+                else (
+                    bool(req.context.get("withholdFinalAnswer"))
+                    or bool(plan.constraints.get("withholdAnswers"))
+                    or teaching_ctrl.is_explicit_withhold_request(req.raw_prompt)
+                ),
             )
             pedagogy_directive = teaching_ctrl.build_pedagogy_directive(teaching_ctx)
             stable_prompt = SYSTEM_PROMPT + "\n\n" + writing_guidance(cfg.get("responseLanguage", "vi"))

@@ -450,7 +450,7 @@ class TestPedagogyScenarios:
         )
         directive = self.controller.build_pedagogy_directive(ctx)
 
-        assert mode is TeachingMode.EXPLAIN
+        assert mode is TeachingMode.DISCUSSION
         assert "hàm hợp" in directive
         assert "eq_chain_rule" in directive
         _assert_clean_directive(directive)

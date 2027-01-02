@@ -497,5 +497,18 @@ def test_submit_exercise_endpoint_records_and_resolves_misconceptions(tmp_path: 
     r3 = client.post(f"/api/learning/exercises/{ex['id']}/submit", json={"answer": "2*x"})
     assert r3.status_code == 200 and r3.json()["exercise"]["verdict"] == "correct"
     mis = db.list_misconceptions(subject="Toán học")
+    assert mis[0]["status"] == "improving"
+
+    # Independent correct remediation on a new problem of the same skill resolves the misconception
+    ex_new = db.create_exercise(
+        session_id=session.id,
+        prompt_md="Tính đạo hàm của x^3",
+        subject="Toán học",
+        topic="Đạo hàm",
+        expected_solution="3*x^2",
+    )
+    r4 = client.post(f"/api/learning/exercises/{ex_new['id']}/submit", json={"answer": "3*x^2"})
+    assert r4.status_code == 200 and r4.json()["exercise"]["verdict"] == "correct"
+    mis = db.list_misconceptions(subject="Toán học")
     assert mis[0]["status"] == "resolved"
 

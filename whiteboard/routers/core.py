@@ -9,6 +9,7 @@ from fastapi import APIRouter, HTTPException, Query
 from ..config import DEFAULT_HOST
 from ..context import AppContext
 from ..models import BBox, Viewport
+from ..teaching import TeachingDirector
 
 
 def build_core_router(ctx: AppContext) -> APIRouter:
@@ -125,6 +126,8 @@ def build_core_router(ctx: AppContext) -> APIRouter:
         }
         if include_lecture:
             state["activeLecture"] = db.active_lecture_content(sess.id, active_pid)
+            tl = TeachingDirector(db).get_timeline(sess.id, active_pid)
+            state["teachingTimeline"] = tl.to_dict() if tl else None
         return state
 
     @router.patch("/api/sessions/{session_id}")

@@ -10,7 +10,15 @@ To recover from a verified backup, stop every browser or desktop backend that ha
 
 Future board events record revision information and the effective element changes produced by undo and redo. Existing event rows remain available through `/api/changes`. Page replay reconstructs up to 5,000 relevant events from a consistent SQLite read. When legacy events miss the effects of an undo or redo, reconstruction differs from the saved board, or the page exceeds the event limit, the UI offers the saved board and explains the reduced history.
 
-The agent runtime stores checkpoints in the existing prompt and chat JSON columns. This update does not change the SQLite schema version. Older waiting prompts still resume using their saved question, page and focus IDs.
+The agent runtime stores checkpoints in the existing prompt and chat JSON columns. Older waiting prompts still resume using their saved question, page and focus IDs.
+
+## SQLite version 3
+
+Upgrading from version 1 or version 2 creates a verified online backup (`.before-v2-<id>.backup` or `.before-v3-<id>.backup`) checked with `PRAGMA integrity_check` before applying additive schema changes in a single transaction:
+- `exercise_attempts` and `exercise_assistance_events` for append-only attempt history, deduplication (`client_submission_id`), and automatic assistance tracking.
+- `learning_evidence_log` and `skill_mastery` for idempotent evidence processing and skill-level mastery tracking.
+- `teaching_timelines` for persistent live presentation state, checkpoints, and restart recovery.
+- Additive `skill_id` and `error_category` columns on `learner_misconceptions`.
 
 ## Learning Markdown
 

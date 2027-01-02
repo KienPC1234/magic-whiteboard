@@ -11,8 +11,12 @@ from typing import Any
 class TeachingMode(StrEnum):
     """Supported pedagogical modes for a tutoring turn."""
 
+    LIVE_LECTURE = "live_lecture"
+    INTERACTIVE_DEMO = "interactive_demo"
     EXPLAIN = "explain"
     GUIDED_DISCOVERY = "guided_discovery"
+    INDEPENDENT_PRACTICE = "independent_practice"
+    DISCUSSION = "discussion"
     SOCRATIC = "socratic"
     WORKED_EXAMPLE = "worked_example"
     PRACTICE = "practice"
@@ -48,14 +52,19 @@ _WITHHOLDING_MODES: frozenset[TeachingMode] = frozenset(
     {
         TeachingMode.SOCRATIC,
         TeachingMode.GUIDED_DISCOVERY,
+        TeachingMode.INDEPENDENT_PRACTICE,
         TeachingMode.PRACTICE,
         TeachingMode.HINT,
     }
 )
 
 _MODE_LABELS: dict[TeachingMode, str] = {
+    TeachingMode.LIVE_LECTURE: "autonomous live lecture",
+    TeachingMode.INTERACTIVE_DEMO: "interactive simulation demo",
     TeachingMode.EXPLAIN: "direct explanation",
     TeachingMode.GUIDED_DISCOVERY: "guided discovery",
+    TeachingMode.INDEPENDENT_PRACTICE: "independent practice",
+    TeachingMode.DISCUSSION: "contextual discussion",
     TeachingMode.SOCRATIC: "Socratic questioning",
     TeachingMode.WORKED_EXAMPLE: "worked solution",
     TeachingMode.PRACTICE: "practice",
@@ -65,13 +74,28 @@ _MODE_LABELS: dict[TeachingMode, str] = {
 }
 
 _MODE_RULES: dict[TeachingMode, str] = {
+    TeachingMode.LIVE_LECTURE: (
+        "Teach progressively from familiar intuition to visual demonstration, formula, and worked example. "
+        "Do not block with mandatory quizzes or setup questionnaires. Use optional reflection instead of ask_student."
+    ),
+    TeachingMode.INTERACTIVE_DEMO: (
+        "Select, configure, and run a suitable interactive simulation automatically. "
+        "Guide observation (Predict-Observe-Explain) without asking the student to configure parameters."
+    ),
     TeachingMode.EXPLAIN: (
         "Explain briefly from intuition to definition and formula. "
-        "Define unfamiliar notation as needed. Check understanding only when it serves the learner\'s goal."
+        "Define unfamiliar notation as needed. Check understanding only when it serves the learner's goal."
     ),
     TeachingMode.GUIDED_DISCOVERY: (
         "Break the problem into small steps. Let the learner reason through each step. "
         "Hold back the final result initially."
+    ),
+    TeachingMode.INDEPENDENT_PRACTICE: (
+        "Let the learner attempt the problem independently. Withhold unsolicited hints and final answers until requested."
+    ),
+    TeachingMode.DISCUSSION: (
+        "Answer the specific 'why' or clarification question directly using the visible board and current lesson context, "
+        "then preserve continuity with the active lesson."
     ),
     TeachingMode.SOCRATIC: (
         "Ask one manageable guiding question per turn. Hold back the final answer. "
@@ -87,7 +111,7 @@ _MODE_RULES: dict[TeachingMode, str] = {
     ),
     TeachingMode.HINT: (
         "Give only the current hint level on the 1 to 4 scale. "
-        "Hold back the final answer until the learner solves it or reaches level 4."
+        "Hold back the final answer while withholding is requested."
     ),
     TeachingMode.REVIEW: (
         "Use active recall before reviewing theory. "
@@ -153,9 +177,43 @@ _SOCRATIC_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"tự tìm ra"),
 )
 
-_GUIDED_PATTERNS: tuple[re.Pattern[str], ...] = (
+_LIVE_LECTURE_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"dạy mình"),
     re.compile(r"day minh"),
+    re.compile(r"giảng từ đầu"),
+    re.compile(r"giang tu dau"),
+    re.compile(r"giảng liên tục"),
+    re.compile(r"giang lien tuc"),
+    re.compile(r"giảng bài"),
+    re.compile(r"giang bai"),
+    re.compile(r"dạy chương"),
+    re.compile(r"day chuong"),
+)
+
+_INTERACTIVE_DEMO_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(r"mô phỏng"),
+    re.compile(r"mo phong"),
+    re.compile(r"thí nghiệm ảo"),
+    re.compile(r"thi nghiem ao"),
+)
+
+_INDEPENDENT_PRACTICE_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(r"^để mình tự làm\b"),
+    re.compile(r"^de minh tu lam\b"),
+    re.compile(r"tự làm không cần gợi ý"),
+    re.compile(r"tu lam khong can goi y"),
+)
+
+_DISCUSSION_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(r"^(?:khoan[, ]+)?tại sao\b"),
+    re.compile(r"^(?:khoan[, ]+)?tai sao\b"),
+    re.compile(r"^(?:khoan[, ]+)?vì sao\b"),
+    re.compile(r"^(?:khoan[, ]+)?vi sao\b"),
+)
+
+_GUIDED_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(r"hướng dẫn mình tự giải"),
+    re.compile(r"huong dan minh tu giai"),
     re.compile(r"gợi mở"),
     re.compile(r"goi mo"),
     re.compile(r"kèm mình"),
@@ -186,13 +244,13 @@ _REVIEW_PATTERNS: tuple[re.Pattern[str], ...] = (
 
 
 _NEGATION_PREFIX_RE = re.compile(
-    r"(?:^|\b)(?:đừng|dung|không|khong|chưa|chua)(?:\s+\w+){0,2}\s*$"
+    r"(?:^|\b)(?:đừng|dung|không|khong|chưa|chua)(?:\s+\w+){0,5}\s*$"
 )
 
 _WITHHOLD_ANSWER_RE = re.compile(
     r"\b(?:đừng|dung|không|khong|chưa|chua)\s+"
     r"(?:(?:cần|can|vội|voi|được|duoc)\s+)?"
-    r"(?:(?:cho|nói|noi|tiết lộ|tiet lo)\s+(?:(?:mình|minh|em)\s+)?(?:đáp án|dap an|kết quả|ket qua|lời giải|loi giai)"
+    r"(?:(?:cho|đưa|dua|nói|noi|tiết lộ|tiet lo)\s+(?:(?:mình|minh|em)\s+)?(?:đáp án|dap an|kết quả|ket qua|lời giải|loi giai)"
     r"|(?:giải|giai)\s+(?:hết|het|luôn|luon))\b"
     r"|\bcho\s+(?:mình|minh|em)\s+(?:thử |thu )?tự làm\b|\bcho\s+(?:mình|minh|em)\s+(?:thu )?tu lam\b"
 )
@@ -234,6 +292,8 @@ def detect_teaching_mode(
 
     if _matches_any(normalized, _FULL_SOLUTION_PATTERNS, skip_negated=True):
         return TeachingMode.WORKED_EXAMPLE
+    if _matches_any(normalized, _INDEPENDENT_PRACTICE_PATTERNS):
+        return TeachingMode.INDEPENDENT_PRACTICE
     if _WITHHOLD_ANSWER_RE.search(normalized):
         return TeachingMode.HINT
     if _matches_any(normalized, _HINT_PATTERNS):
@@ -248,6 +308,12 @@ def detect_teaching_mode(
         return TeachingMode.PRACTICE
     if _matches_any(normalized, _REVIEW_PATTERNS):
         return TeachingMode.REVIEW
+    if _matches_any(normalized, _INTERACTIVE_DEMO_PATTERNS):
+        return TeachingMode.INTERACTIVE_DEMO
+    if _matches_any(normalized, _LIVE_LECTURE_PATTERNS):
+        return TeachingMode.LIVE_LECTURE
+    if _matches_any(normalized, _DISCUSSION_PATTERNS):
+        return TeachingMode.DISCUSSION
 
     return TeachingMode.EXPLAIN
 
@@ -292,7 +358,11 @@ class TeachingController:
         return bool(_WITHHOLD_ANSWER_RE.search(_normalize_prompt(user_prompt)))
 
     def should_withhold_answer(self, ctx: TeachingContext, user_prompt: str) -> bool:
-        """Return True when the tutor should avoid revealing the final answer yet."""
+        """Return True when the tutor should avoid revealing the final answer yet.
+
+        An explicit withhold_final_answer request persists across hint levels and
+        restarts until the learner explicitly requests the full solution.
+        """
         if ctx.allow_full_solution:
             return False
         if self.is_explicit_full_solution_request(user_prompt):
@@ -342,13 +412,11 @@ class TeachingController:
             level = HintLevel(ctx.hint_level)
             lines.append(f"Hint level: {int(level)}/4 ({_HINT_LEVEL_PROMPTS[level]})")
 
-        if ctx.mode in _WITHHOLDING_MODES:
-            withhold = not ctx.allow_full_solution and (ctx.withhold_final_answer or ctx.hint_level < HintLevel.DETAILED)
-            if withhold:
-                lines.append("Answer policy: Withhold the final answer and offer step-by-step hints.")
-            else:
-                lines.append("Answer policy: The full solution is allowed.")
-        elif ctx.allow_full_solution:
+        if ctx.allow_full_solution:
+            lines.append("Answer policy: The full solution is allowed.")
+        elif ctx.withhold_final_answer or (ctx.mode in _WITHHOLDING_MODES and ctx.hint_level < HintLevel.DETAILED):
+            lines.append("Answer policy: Withhold the final answer and offer step-by-step hints.")
+        elif ctx.mode in _WITHHOLDING_MODES:
             lines.append("Answer policy: The full solution is allowed.")
 
         if ctx.student_attempts:

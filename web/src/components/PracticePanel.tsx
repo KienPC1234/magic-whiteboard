@@ -1,5 +1,6 @@
 import React, { useRef, useState } from "react";
 import { CheckCircle2, Lightbulb, Send, XCircle } from "lucide-react";
+import { api } from "../api";
 import { RichText } from "./RichText";
 
 export interface ExerciseItem {
@@ -19,9 +20,16 @@ export interface ExerciseItem {
   createdAt: string;
 }
 
+export interface ExerciseSubmitOptions {
+  clientSubmissionId?: string;
+  hintCount?: number;
+  highestHintLevel?: number;
+  solutionRevealed?: boolean;
+}
+
 interface PracticePanelProps {
   exercises: ExerciseItem[];
-  onSubmitAnswer: (exerciseId: string, answer: string, method: string) => Promise<void>;
+  onSubmitAnswer: (exerciseId: string, answer: string, method: string, options?: ExerciseSubmitOptions) => Promise<void>;
   onRequestExercises: (difficulty: string) => void;
   onAskHelp: (exercise: ExerciseItem, action: "hint" | "solution" | "similar") => void;
   onOpenWrapup?: () => void;
@@ -36,15 +44,34 @@ export const PracticePanel: React.FC<PracticePanelProps> = ({
   const [submittingId, setSubmittingId] = useState<string | null>(null);
   const pending = useRef(false);
   const [revealedHints, setRevealedHints] = useState<Record<string, number>>({});
+  const [solutionViewed, setSolutionViewed] = useState<Record<string, boolean>>({});
+  const submissionKeysRef = useRef<Record<string, { sig: string; id: string }>>({});
 
   const handleSubmit = async (exercise: ExerciseItem) => {
     const answer = (drafts[exercise.id] ?? exercise.studentAnswer).trim();
+    const method = (methods[exercise.id] ?? exercise.studentMethod ?? "").trim();
     if (!answer || pending.current) return;
     pending.current = true;
     setSubmittingId(exercise.id);
     setErrors((previous) => ({ ...previous, [exercise.id]: "" }));
+
+    // Keep the same clientSubmissionId across retries of the exact same answer/method draft
+    const sig = `${answer}\u0000${method}`;
+    let entry = submissionKeysRef.current[exercise.id];
+    if (!entry || entry.sig !== sig) {
+      entry = { sig, id: `sub_${Date.now()}_${Math.random().toString(36).slice(2, 8)}` };
+      submissionKeysRef.current[exercise.id] = entry;
+    }
+
+    const hintCount = revealedHints[exercise.id] || 0;
     try {
-      await onSubmitAnswer(exercise.id, answer, (methods[exercise.id] ?? exercise.studentMethod ?? "").trim());
+      await onSubmitAnswer(exercise.id, answer, method, {
+        clientSubmissionId: entry.id,
+        hintCount,
+        highestHintLevel: hintCount,
+        solutionRevealed: Boolean(solutionViewed[exercise.id]),
+      });
+      delete submissionKeysRef.current[exercise.id];
     } catch {
       setErrors((previous) => ({ ...previous, [exercise.id]: "Chưa gửi được đáp án. Bạn có thể thử lại." }));
     } finally {
@@ -103,12 +130,31 @@ export const PracticePanel: React.FC<PracticePanelProps> = ({
             <div className="flex flex-wrap gap-1.5">
               <button type="button" className="studio-button" onClick={() => {
                 if (hintCount < exercise.hints.length) {
-                  setRevealedHints((previous) => ({ ...previous, [exercise.id]: hintCount + 1 }));
+                  const nextLevel = hintCount + 1;
+                  setRevealedHints((previous) => ({ ...previous, [exercise.id]: nextLevel }));
+                  void api.recordExerciseAssistance(exercise.id, {
+                    eventType: "predefined_hint",
+                    hintLevel: nextLevel,
+                    detail: `Opened predefined hint #${nextLevel}`,
+                  }).catch(() => {});
                 } else {
+                  void api.recordExerciseAssistance(exercise.id, {
+                    eventType: "ai_hint",
+                    hintLevel: Math.min(4, hintCount + 1),
+                    detail: "Requested AI hint",
+                  }).catch(() => {});
                   onAskHelp(exercise, "hint");
                 }
               }}><Lightbulb size={14} /> {hintCount === 0 ? "Gợi ý" : "Gợi ý tiếp"}</button>
-              <button type="button" className="studio-button" onClick={() => onAskHelp(exercise, "solution")}>Xem lời giải</button>
+              <button type="button" className="studio-button" onClick={() => {
+                setSolutionViewed((previous) => ({ ...previous, [exercise.id]: true }));
+                void api.recordExerciseAssistance(exercise.id, {
+                  eventType: "full_solution",
+                  hintLevel: 4,
+                  detail: "Requested full solution",
+                }).catch(() => {});
+                onAskHelp(exercise, "solution");
+              }}>Xem lời giải</button>
               <button type="button" className="studio-button" onClick={() => onAskHelp(exercise, "similar")}>Bài tương tự</button>
             </div>
           </section>
