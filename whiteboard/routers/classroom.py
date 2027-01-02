@@ -31,6 +31,10 @@ class PromptRespondRequest(BaseModel):
     sessionId: str | None = None
     action: str
     response: str = ""
+    pageId: str | None = None
+    clientId: str | None = Field(default=None, max_length=128)
+    selectedIds: list[str] | None = Field(default=None, max_length=12)
+    selectionBox: BBox | None = None
 
 
 _PROMPT_ACTION_STATUS: dict[str, str] = {
@@ -120,6 +124,8 @@ def build_classroom_router(ctx: AppContext) -> APIRouter:
             sess = get_session(session_id)
             msgs = db.list_chat_messages(sess.id, limit=max(1, min(limit, 500)))
             agent = agent_mgr.get(sess.id)
+            if hasattr(agent, "chat_snapshot"):
+                msgs = agent.chat_snapshot(msgs)
             return {"sessionId": sess.id, "messages": msgs, "agent": agent.snapshot()}
 
     @router.delete("/api/classroom/messages")
@@ -151,6 +157,11 @@ def build_classroom_router(ctx: AppContext) -> APIRouter:
                 raise HTTPException(404, "Trang không thuộc bài học này.")
 
             context = {**payload.context, "pageId": pid}
+            for key in (
+                "taskEvidence", "taskCheckpoint", "originalGoal", "resumeMode", "documentScope",
+                "remainingRequirements", "withholdFinalAnswer", "resumedFromPromptId", "promptAction", "originalQuestion",
+            ):
+                context.pop(key, None)
             context["originalBoardTitle"] = sess.title if context.get("lessonWorkspace") and context.get("automaticTitle") is True else None
             context["folderPath"] = db.get_folder_path(sess.folderId) if context.get("lessonWorkspace") else []
             context.pop("lessonFolders", None)
@@ -233,10 +244,21 @@ def build_classroom_router(ctx: AppContext) -> APIRouter:
             )
         async with agent_mgr.lifecycle_lock:
             sess = get_session(payload.sessionId)
-            res = await agent_mgr.get(sess.id).respond_to_prompt(prompt_id, action=action, response=payload.response)
+            response_context: dict[str, Any] = {"pageId": payload.pageId, "clientId": payload.clientId}
+            if action == "board_submit" and payload.pageId and payload.selectedIds is not None:
+                response_context["selectedIds"] = [
+                    element.id for element in db.get_visible_elements_by_ids(sess.id, payload.selectedIds, payload.pageId)
+                ]
+                if payload.selectionBox:
+                    response_context["selectionBox"] = payload.selectionBox.model_dump()
+            res = await agent_mgr.get(sess.id).respond_to_prompt(
+                prompt_id, action=action, response=payload.response, context=response_context,
+            )
             if not (res.get("ignored") and res.get("reason") == "unsupported_backend"):
                 if res.get("reason") == "prompt_not_active":
                     raise HTTPException(404, "Không tìm thấy câu hỏi đang chờ hoặc câu hỏi đã được xử lý.")
+                if not res.get("ok") and res.get("error"):
+                    raise HTTPException(422, res["error"])
                 return res
             if action == "hint":
                 prompt = db.get_pending_prompt(prompt_id)

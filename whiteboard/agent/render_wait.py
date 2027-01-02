@@ -104,7 +104,10 @@ async def broadcast_board_render_events(
     if hub is None or hub.client_count == 0:
         for event in events:
             await broadcast(event)
-        return {"persisted": True, "rendered": False, "renderStatus": "skipped", "renderReason": "no_clients"}
+        return {
+            "persisted": True, "rendered": False, "renderStatus": "skipped", "renderReason": "no_clients",
+            **({"revision": events[0]["element"]["revision"]} if len(events) == 1 else {}),
+        }
 
     pending: list[RenderWaitItem] = []
     started = monotonic()
@@ -126,7 +129,7 @@ async def broadcast_board_render_events(
                 client_id=client_id,
                 run_id=run_id,
             )
-            pending.append(RenderWaitItem(element["id"], expectation=expectation))
+            pending.append(RenderWaitItem(element["id"], expected_revision=element["revision"], expectation=expectation))
             await broadcast(payload)
         batch = await wait_for_render_batch(hub, pending, timeout=timeout)
     finally:
@@ -143,6 +146,10 @@ async def broadcast_board_render_events(
         "rendered": batch["allRendered"],
         "renderStatus": outcome["status"],
         "renderWaitMs": round((monotonic() - started) * 1000, 1),
+        **({"revision": outcome["revision"]} if len(results) == 1 else {
+            "renderResults": [{key: result[key] for key in ("elementId", "revision", "rendered", "renderStatus")}
+                              for result in results],
+        }),
         **({"renderError": outcome["renderError"]} if outcome.get("renderError") else {}),
         **({"renderReason": outcome["reason"]} if outcome.get("reason") else {}),
     }

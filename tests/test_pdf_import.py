@@ -1,3 +1,4 @@
+import asyncio
 from pathlib import Path
 
 import pymupdf
@@ -9,6 +10,7 @@ from whiteboard.agent_manager import AgentSessionManager
 from whiteboard.context import AppContext, ConnectionHub
 from whiteboard.db import WhiteboardDB
 from whiteboard.documents import PdfImportService
+from whiteboard.openai_agent import OpenAICompatAgentSession
 from whiteboard.routers.files import build_files_router
 
 
@@ -18,6 +20,35 @@ def _pdf_bytes(page_count: int) -> bytes:
             page = pdf.new_page(width=300, height=300)
             page.insert_text((20, 40), f"Searchable content on page {index}")
         return pdf.tobytes()
+
+
+def test_agent_reads_scoped_pdf_pages_in_bounded_batches(tmp_path):
+    db = WhiteboardDB(tmp_path / "read-source.db")
+    session = db.create_session("Tài liệu")
+    other = db.create_session("Phiên khác")
+    db.save_document_meta("source", session.id, "source.pdf", "", "application/pdf", 25,
+                          ["" if page == 12 else f"Định nghĩa trang {page}" for page in range(1, 26)])
+    db.save_document_meta("other", other.id, "other.pdf", "", "application/pdf", 1, ["Tài liệu khác"])
+
+    async def broadcast(_):
+        pass
+
+    async def run():
+        agent = OpenAICompatAgentSession(session.id, db, broadcast)
+        context = {"pageId": session.activePageId}
+        source = await agent._execute_tool("search_documents", {
+            "documentId": "source", "pageStart": 10, "pageEnd": 20,
+        }, context)
+        assert source["ok"] and source["nextPage"] == 16
+        assert [page["pageNumber"] for page in source["pages"]] == list(range(10, 16))
+        assert source["pages"][2]["textAvailable"] is False
+        assert source["pages"][3]["text"] == "Định nghĩa trang 13"
+        unrelated = await agent._execute_tool("search_documents", {
+            "documentId": "other", "pageStart": 1,
+        }, context)
+        assert not unrelated["ok"]
+
+    asyncio.run(run())
 
 
 def test_pdf_import_renders_selection_and_indexes_the_whole_document(tmp_path, monkeypatch):

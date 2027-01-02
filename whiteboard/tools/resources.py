@@ -51,17 +51,51 @@ async def read_skill(call: ToolCall) -> dict[str, Any]:
 async def list_documents(call: ToolCall) -> dict[str, Any]:
     agent = call.agent
     docs = agent.db.list_documents(agent.session_id)
-    return {"ok": True, "documents": docs}
+    return {"ok": True, "documents": docs[:30], "totalDocuments": len(docs)}
 
 
 async def search_documents(call: ToolCall) -> dict[str, Any]:
     agent = call.agent
     args = call.args
     query = str(args.get("query") or "").strip()
+    if "pageStart" in args or "pageEnd" in args:
+        document_id = args.get("documentId") or call.turn.get("documentId")
+        if call.turn.get("documentScope") and call.turn.get("documentId") not in (None, document_id):
+            return {"ok": False, "error": "Phạm vi trang đang học thuộc một PDF khác."}
+        if not document_id:
+            documents = agent.db.list_documents(agent.session_id)
+            if len(documents) == 1:
+                document_id = documents[0]["id"]
+        document = agent.db.get_document(document_id, session_id=agent.session_id) if document_id else None
+        if not document:
+            return {"ok": False, "error": "Cần ID của PDF thuộc phiên học đang mở."}
+        first = args.get("pageStart", args.get("pageEnd", 1))
+        last = args.get("pageEnd", first)
+        if type(first) is not int or type(last) is not int or not 1 <= first <= last <= document["pageCount"]:
+            return {"ok": False, "error": f"Phạm vi phải nằm trong 1–{document['pageCount']}."}
+        batch_end = min(last, first + 5)
+        pages = []
+        for page_number in range(first, batch_end + 1):
+            texts = document["extractedText"]
+            source = (texts[page_number - 1] or "").strip() if page_number <= len(texts) else ""
+            position = source.lower().find(query.lower()) if query else 0
+            start = max(0, position - 180)
+            pages.append({
+                "pageNumber": page_number, "text": source[start:start + 900],
+                "textAvailable": bool(source), "queryFound": position >= 0 if query else None,
+                "truncated": start > 0 or len(source) > 900,
+            })
+        return {
+            "ok": True, "documentId": document_id, "filename": document["filename"], "pages": pages,
+            "nextPage": batch_end + 1 if batch_end < last else None,
+        }
     if not query:
         return {"ok": False, "error": "query không được để trống."}
-    results = agent.db.search_documents(agent.session_id, query)
-    return {"ok": True, "query": query, "results": results[:12]}
+    results = agent.db.search_documents(agent.session_id, query, document_id=args.get("documentId"))
+    return {
+        "ok": True, "query": query,
+        "results": [{**result, "matches": result["matches"][:8]} for result in results[:8]],
+    }
 
 
 HANDLERS = {

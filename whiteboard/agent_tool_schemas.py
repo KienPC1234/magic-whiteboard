@@ -214,14 +214,27 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "set_simulation_params",
-            "description": "Update and persist an existing simulation's parameters. Get its elementId from context or get_board_state.",
+            "description": "Update an existing simulation. Read get_simulation_state first for structured edits. Arrays replace the entire array. Reuse all unchanged bodies or graph traces and pass the revision when available.",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "elementId": {"type": "string"},
                     "params": {"type": "object"},
+                    "expectedRevision": {"type": "integer", "minimum": 1},
                 },
                 "required": ["elementId", "params"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "get_simulation_state",
+            "description": "Read persisted parameters and any client-reported controls of a simulation on the current page. Returns its revision for targeted updates.",
+            "parameters": {
+                "type": "object",
+                "properties": {"elementId": {"type": "string"}},
+                "required": ["elementId"],
             },
         },
     },
@@ -692,13 +705,16 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "search_documents",
-            "description": "Search the text of all pages in PDFs imported into this lesson.",
+            "description": "Search all indexed pages, or read a range of up to six PDF pages using documentId, pageStart and pageEnd. Page numbers are 1-based. Empty query reads the range.",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "query": {"type": "string", "description": "Keyword or phrase to find."},
+                    "documentId": {"type": "string"},
+                    "pageStart": {"type": "integer", "minimum": 1},
+                    "pageEnd": {"type": "integer", "minimum": 1},
                 },
-                "required": ["query"],
+                "required": [],
             },
         },
     },

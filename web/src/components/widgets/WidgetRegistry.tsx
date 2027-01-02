@@ -42,11 +42,15 @@ export function hasNativeWidget(simKey?: string | null, url?: string | null): Wi
   return keys.find((key) => simKey === key || url === `native://${key}` || url?.split(/[/?#]/).includes(`${key}.html`)) ?? null;
 }
 
-class WidgetErrorBoundary extends Component<{ children: ReactNode; resetKey: string }, { hasError: boolean; message: string }> {
+class WidgetErrorBoundary extends Component<{ children: ReactNode; resetKey: string; onFailed?: (error: string) => void }, { hasError: boolean; message: string }> {
   state = { hasError: false, message: "" };
 
   static getDerivedStateFromError(error: Error) {
     return { hasError: true, message: error?.message || "Không hiển thị được widget." };
+  }
+
+  componentDidCatch(error: Error) {
+    this.props.onFailed?.(error.message || "Không hiển thị được widget.");
   }
 
   componentDidUpdate(prevProps: { resetKey: string }) {
@@ -83,24 +87,31 @@ interface NativeWidgetProps {
   onStateChange?: (state: Record<string, any>) => void;
   revision?: number;
   onRendered?: () => void;
+  onFailed?: (error: string) => void;
 }
 
+const reportsReadiness = new Set<WidgetKey>(["plotly-chart", "function-plot", "matter-scene", "mafs-scene"]);
+
 export function NativeWidgetRenderer({
-  simKey, dark, externalState, initialState, onStateChange, revision, onRendered,
+  simKey, dark, externalState, initialState, onStateChange, revision, onRendered, onFailed,
 }: NativeWidgetProps) {
   const key = hasNativeWidget(simKey);
   if (!key) return null;
   const Widget = widgets[key];
+  const managed = reportsReadiness.has(key);
   return (
-    <WidgetErrorBoundary resetKey={`${key}:${revision ?? 0}`}>
+    <WidgetErrorBoundary resetKey={`${key}:${revision ?? 0}`} onFailed={onFailed}>
       <Suspense fallback={<p className="p-4 text-sm" role="status">Đang tải mô phỏng…</p>}>
         <Widget
+          key={managed ? revision : undefined}
           dark={dark}
           externalState={externalState}
           initialState={initialState}
           onStateChange={onStateChange}
+          onRendered={managed ? onRendered : undefined}
+          onFailed={managed ? onFailed : undefined}
         />
-        <RenderCommit revision={revision} onRendered={onRendered} />
+        {!managed && <RenderCommit revision={revision} onRendered={onRendered} />}
       </Suspense>
     </WidgetErrorBoundary>
   );

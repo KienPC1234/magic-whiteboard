@@ -4,11 +4,230 @@ import asyncio
 import json
 
 import httpx
+import pytest
 
 from whiteboard import openai_agent
+from whiteboard.agent.planning import TaskPlan
 from whiteboard.agent_policy import available_tools, initial_tool_groups
 from whiteboard.db import WhiteboardDB
 from whiteboard.models import BBox, ElementCreate
+from whiteboard.pedagogy.intent import TeachingIntent, infer_teaching_intent
+
+
+def test_plan_ignores_unconfirmed_edits_and_replayed_results_after_delete():
+    plan = TaskPlan.for_turn("Đổi màu đường cong vừa vẽ.", {"selectedIds": ["graph"]}, TeachingIntent.EDIT_BOARD)
+    plan.observe("update_element", "{}", {"ok": True, "elementId": "graph", "changed": False})
+    assert plan.remaining
+    rendered = {"ok": True, "elementId": "graph", "persisted": True, "rendered": True}
+    plan.observe("update_element", "{}", rendered)
+    assert not plan.remaining
+    plan.observe("delete_element", "{}", {"ok": True, "elementId": "graph", "persisted": True})
+    plan.observe("update_element", "{}", {**rendered, "replayed": True})
+    assert plan.remaining
+
+
+def test_reopened_checkpoint_cannot_verify_a_new_widget_revision():
+    prompt = "Vẽ đồ thị y=x²."
+    plan = TaskPlan.for_turn(prompt, {}, TeachingIntent.VISUALIZE)
+    plan.observe("add_simulation", "{}", {
+        "ok": True, "elementId": "graph", "persisted": True, "rendered": True, "revision": 3,
+    })
+    assert not plan.remaining
+    resumed = TaskPlan.for_turn(prompt, {"taskEvidence": plan.checkpoint_evidence()}, TeachingIntent.VISUALIZE)
+    resumed.check_visual_revisions({"graph": 4})
+    assert resumed.remaining
+    assert "graph" in resumed.recovery_instruction()
+
+
+def test_mixed_render_batch_only_requires_repair_of_the_failed_element():
+    plan = TaskPlan([])
+    plan.observe("add_flowchart", "{}", {
+        "ok": True, "persisted": True, "rendered": False, "renderStatus": "failed",
+        "elementIds": ["ready", "failed"], "renderResults": [
+            {"elementId": "ready", "rendered": True, "renderStatus": "rendered", "revision": 1},
+            {"elementId": "failed", "rendered": False, "renderStatus": "failed", "revision": 1},
+        ],
+    })
+    assert plan.visual_element_ids == {"failed"}
+    plan.observe("update_element", "{}", {
+        "ok": True, "persisted": True, "rendered": True, "elementId": "failed", "revision": 2,
+    })
+    assert not plan.remaining
+
+
+def test_pdf_range_checkpoint_preserves_progress_and_ignores_keyword_preview():
+    scope = {"documentScope": {"pageStart": 10, "pageEnd": 131}}
+    plan = TaskPlan.for_turn("Dạy PDF.", scope, TeachingIntent.NEW_TOPIC)
+    plan.observe("search_documents", "{}", {"ok": True, "pages": [
+        *({"pageNumber": page, "textAvailable": True, "queryFound": None} for page in range(10, 131)),
+        {"pageNumber": 131, "textAvailable": True, "queryFound": False},
+    ]})
+    assert plan.remaining
+    plan = TaskPlan.for_turn("Tiếp tục", {**scope, "taskEvidence": plan.checkpoint_evidence()}, TeachingIntent.CONTINUE_LESSON)
+    plan.observe("search_documents", "{}", {"ok": True, "pages": [
+        {"pageNumber": 131, "textAvailable": True, "queryFound": None},
+    ]})
+    assert not plan.remaining
+
+
+def test_invalid_tool_batch_never_commits_a_prefix_and_changed_arguments_are_not_replay(tmp_path, monkeypatch):
+    db = WhiteboardDB(tmp_path / "tool-batch.db")
+    session = db.ensure_default_session()
+    page = session.activePageId
+
+    def call(index, identifier, arguments):
+        return {"index": index, "id": identifier, "function": {"name": "add_text", "arguments": arguments}}
+
+    turns = iter([
+        {"delta": {"tool_calls": [call(0, "prefix", '{"text":"Dang dở"}'), call(1, "broken", '{"text":')]}, "finish_reason": "tool_calls"},
+        {"delta": {"tool_calls": [call(0, "local_0", '{"text":"Một"}')]}, "finish_reason": "tool_calls"},
+        {"delta": {"tool_calls": [call(0, "local_0", '{"text":"Hai"}')]}, "finish_reason": "tool_calls"},
+        {"delta": {"tool_calls": [call(0, "local_0", '{"text":"Hai"}')]}, "finish_reason": "tool_calls"},
+        {"delta": {"content": "Đã ghi hai dòng."}, "finish_reason": "stop"},
+    ])
+
+    def stream(_):
+        return httpx.Response(200, text=f"data: {json.dumps({'choices': [next(turns)]})}\n\ndata: [DONE]\n\n")
+
+    async def broadcast(_):
+        pass
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(stream))
+    monkeypatch.setattr(openai_agent.httpx, "AsyncClient", lambda **_: client)
+    monkeypatch.setattr(openai_agent, "load_llm_config", lambda: {"apiKey": "mock", "adaptiveTools": False})
+    monkeypatch.setattr(openai_agent, "resolve_api_key", lambda _: "mock")
+
+    async def run():
+        agent = openai_agent.OpenAICompatAgentSession(session.id, db, broadcast)
+        await agent.enqueue_message("Viết lên bảng", context={"pageId": page})
+        await agent._runner
+
+    asyncio.run(run())
+    assert [element.content for element in db.get_elements(page)] == ["Một", "Hai"]
+    assert db.list_chat_messages(session.id)[-1]["status"] == "completed"
+
+
+def test_client_retry_after_reopening_database_does_not_execute_again(tmp_path):
+    path = tmp_path / "request-retry.db"
+    db = WhiteboardDB(path)
+    session = db.ensure_default_session()
+    original = db.add_chat_message(session.id, "user", "Thêm ghi chú", request_id="browser-retry")
+    db.add_chat_message(session.id, "assistant", "Đã thêm", request_id="browser-retry")
+
+    async def broadcast(_):
+        pytest.fail("A persisted request ID must not publish a new turn")
+
+    async def run():
+        agent = openai_agent.OpenAICompatAgentSession(session.id, WhiteboardDB(path), broadcast)
+        retried = await agent.enqueue_message("Thêm ghi chú", request_id="browser-retry")
+        assert retried["deduplicated"] and retried["userMessage"]["id"] == original["id"]
+        assert not agent.queue and agent._runner is None
+
+    asyncio.run(run())
+
+
+def test_timeout_after_commit_leaves_partial_without_executing_more_writes(tmp_path, monkeypatch):
+    db = WhiteboardDB(tmp_path / "timeout-after-commit.db")
+    session = db.ensure_default_session()
+    page = session.activePageId
+    requests = []
+
+    def stream(request):
+        requests.append(json.loads(request.content))
+        if len(requests) == 1:
+            calls = [
+                {"index": index, "id": f"call_{index}", "function": {
+                    "name": "add_text", "arguments": json.dumps({"text": name}),
+                }}
+                for index, name in enumerate(("first", "second"))
+            ]
+            choice = {"delta": {"tool_calls": calls}, "finish_reason": "tool_calls"}
+        else:
+            choice = {"delta": {"content": "Cần xác nhận phần đã ghi."}, "finish_reason": "stop"}
+        return httpx.Response(200, text=f"data: {json.dumps({'choices': [choice]})}\n\ndata: [DONE]\n\n")
+
+    async def broadcast(_):
+        pass
+
+    async def execute(_name, args, _context):
+        db.add_element(session.id, page, ElementCreate(type="text", content=args["text"]))
+        await asyncio.Event().wait()
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(stream))
+    monkeypatch.setattr(openai_agent.httpx, "AsyncClient", lambda **_: client)
+    monkeypatch.setattr(openai_agent, "load_llm_config", lambda: {"apiKey": "mock", "adaptiveTools": False})
+    monkeypatch.setattr(openai_agent, "resolve_api_key", lambda _: "mock")
+    monkeypatch.setattr(openai_agent.ExecutionBudget, "time_left", lambda _budget, cap: 0.01 if cap == 15 else cap)
+
+    async def run():
+        agent = openai_agent.OpenAICompatAgentSession(session.id, db, broadcast)
+        monkeypatch.setattr(agent, "_execute_tool", execute)
+        await agent.enqueue_message("Viết lên bảng.", context={"pageId": page})
+        await agent._runner
+
+    asyncio.run(run())
+    assert [element.content for element in db.get_elements(page)] == ["first"]
+    assert db.list_chat_messages(session.id)[-1]["status"] == "partial"
+    assert "tools" not in requests[1]
+
+
+@pytest.mark.parametrize(("prompt", "state", "intent", "groups"), [
+    ("Xin chào.", {}, TeachingIntent.QUICK_EXPLANATION, set()),
+    ("Đạo hàm là gì?", {}, TeachingIntent.QUICK_EXPLANATION, set()),
+    ("Dạy mình đạo hàm từ đầu, có đồ thị, ví dụ và bài tập.", {},
+     TeachingIntent.NEW_TOPIC, {"board", "lecture", "simulation", "study"}),
+    ("Vẽ y=x².", {}, TeachingIntent.VISUALIZE, {"board", "simulation"}),
+    ("Thêm đường tiếp tuyến tại x=2 vào hình vừa rồi.", {}, TeachingIntent.EDIT_BOARD, {"board", "simulation"}),
+    ("Tăng gấp đôi.", {"activeSimStates": {"el_test": {"simKey": "matter-scene"}}},
+     TeachingIntent.EDIT_BOARD, {"board", "simulation"}),
+    ("Mình chưa hiểu chỗ này.", {"lectureId": "lesson"}, TeachingIntent.CONCEPT_DEEP_DIVE, {"lecture"}),
+    ("Cho mình gợi ý thôi, đừng giải hết.", {}, TeachingIntent.CONCEPT_DEEP_DIVE, {"lecture"}),
+    ("2x.", {"resumedFromPromptId": "prompt"}, TeachingIntent.CONTINUE_LESSON, {"board", "lecture", "study", "compute"}),
+])
+def test_contextual_tutoring_routes(prompt, state, intent, groups):
+    assert infer_teaching_intent(prompt, state) == intent
+    assert groups <= initial_tool_groups(prompt, state, intent)
+
+
+def test_visual_goal_remains_partial_with_reusable_checkpoint(tmp_path, monkeypatch):
+    db = WhiteboardDB(tmp_path / "goals.sqlite")
+    session = db.ensure_default_session()
+    page_id = session.activePageId
+    request_payloads = []
+
+    async def broadcast(_):
+        pass
+
+    def stream(request):
+        request_payloads.append(json.loads(request.content))
+        if len(request_payloads) == 1:
+            choice = {"delta": {"tool_calls": [{"index": 0, "id": "create", "function": {
+                "name": "add_simulation", "arguments": '{"simKey":"function-plot"}',
+            }}]}, "finish_reason": "tool_calls"}
+        else:
+            choice = {"delta": {"content": "Mình đã lưu đồ thị."}, "finish_reason": "stop"}
+        return httpx.Response(200, text=f"data: {json.dumps({'choices': [choice]})}\n\ndata: [DONE]\n\n")
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(stream))
+    monkeypatch.setattr(openai_agent.httpx, "AsyncClient", lambda **_: client)
+    monkeypatch.setattr(openai_agent, "load_llm_config", lambda: {"apiKey": "mock"})
+    monkeypatch.setattr(openai_agent, "resolve_api_key", lambda _: "mock")
+
+    async def run():
+        agent = openai_agent.OpenAICompatAgentSession(session.id, db, broadcast)
+        await agent.enqueue_message("Vẽ đồ thị y=x².", context={"pageId": page_id})
+        await agent._runner
+
+    asyncio.run(run())
+    assert len(request_payloads) == 2
+    element, = db.get_elements(page_id)
+    message = db.list_chat_messages(session.id)[-1]
+    assert message["status"] == "partial"
+    followup = db.add_chat_message(session.id, "user", "Tiếp tục", request_id="next")
+    restored = WhiteboardDB(db.db_path).get_partial_checkpoint(session.id, page_id, followup["id"])
+    assert restored["originalGoal"] == "Vẽ đồ thị y=x²."
+    evidence, = restored["taskEvidence"].values()
+    assert evidence["persistedElements"] == [element.id]
 
 
 def test_adaptive_tools_expand_and_repeated_write_executes(tmp_path, monkeypatch):

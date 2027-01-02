@@ -153,9 +153,11 @@ interface MatterSceneWidgetProps {
   externalState?: SimulationParams;
   initialState?: SimulationParams;
   onStateChange?: (state: Record<string, unknown>) => void;
+  onRendered?: () => void;
+  onFailed?: (error: string) => void;
 }
 
-export function MatterSceneWidget({ dark, externalState, initialState, onStateChange }: MatterSceneWidgetProps) {
+export function MatterSceneWidget({ dark, externalState, initialState, onStateChange, onRendered, onFailed }: MatterSceneWidgetProps) {
   const [params, setParams] = useSimulationParams(DEFAULTS, apply, initialState, externalState, onStateChange);
   const { title, gravity, running, walls, showVectors, showEnergy, bodies, constraints } = params;
   const [resetTick, setResetTick] = useState(0);
@@ -179,7 +181,10 @@ export function MatterSceneWidget({ dark, externalState, initialState, onStateCh
     const canvas = canvasRef.current;
     if (!canvas) return;
     const ctx = canvas.getContext("2d");
-    if (!ctx) return;
+    if (!ctx) {
+      onFailed?.("Không mở được canvas 2D cho mô phỏng Matter.js.");
+      return;
+    }
 
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
     canvas.width = LOGICAL_W * dpr;
@@ -205,8 +210,10 @@ export function MatterSceneWidget({ dark, externalState, initialState, onStateCh
     }
 
     bodies.forEach((spec, idx) => {
-      const x = Number(spec.x) || LOGICAL_W / 2;
-      const y = Number(spec.y) || LOGICAL_H / 2;
+      const px = Number(spec.x);
+      const py = Number(spec.y);
+      const x = Number.isFinite(px) ? px : LOGICAL_W / 2;
+      const y = Number.isFinite(py) ? py : LOGICAL_H / 2;
       const opts: Matter.IChamferableBodyDefinition = {
         isStatic: Boolean(spec.isStatic),
         friction: spec.friction ?? 0.1,
@@ -434,7 +441,7 @@ export function MatterSceneWidget({ dark, externalState, initialState, onStateCh
         ctx.fillStyle = isDark ? "#cbd5e1" : "#334155";
         ctx.font = "11px ui-monospace, SFMono-Regular, Menlo, monospace";
         ctx.fillText(
-          `Wđ ${keTotal.toFixed(1)} J · Wt ${peTotal.toFixed(1)} J · W ${(keTotal + peTotal).toFixed(1)} J · Va chạm ${collisionCount}`,
+          `Wđ ${keTotal.toFixed(1)} · Wt ${peTotal.toFixed(1)} · W ${(keTotal + peTotal).toFixed(1)} (mô hình) · Va chạm ${collisionCount}`,
           12,
           18
         );
@@ -443,7 +450,14 @@ export function MatterSceneWidget({ dark, externalState, initialState, onStateCh
       rafId = window.requestAnimationFrame(draw);
     };
 
-    rafId = window.requestAnimationFrame(draw);
+    rafId = window.requestAnimationFrame((now) => {
+      try {
+        draw(now);
+        onRendered?.();
+      } catch (error) {
+        onFailed?.(error instanceof Error ? error.message : "Không vẽ được cảnh Matter.js.");
+      }
+    });
     return () => {
       window.cancelAnimationFrame(rafId);
       resizeObserver.disconnect();

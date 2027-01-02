@@ -1,5 +1,7 @@
 # Magic Whiteboard architecture
 
+The [classroom agent runtime](agent-runtime.md) describes tool execution, render checks, budgets and teaching checkpoints.
+
 Magic Whiteboard runs as a local modular monolith. FastAPI serves the Vite production build and local assets. Browser mode and the PyWebView launcher use the same API, WebSocket, SQLite database, and learning memory directory.
 
 ```mermaid

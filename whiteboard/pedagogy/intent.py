@@ -65,6 +65,22 @@ _ACTION_INTENTS = {
     TeachingIntent.NEW_TOPIC, TeachingIntent.FULL_LESSON, TeachingIntent.VISUALIZE,
 }
 
+_SIMULATION_EDIT = re.compile(
+    r"^(?:(?:hay|giup minh) )?(?:them|doi|tang|giam|giam toc|lam cham|thu|giu nguyen)\b"
+)
+
+
+def is_simulation_edit(normalized: str, context: dict[str, Any]) -> bool:
+    if context.get("actionType") == "change_params":
+        return True
+    if not _SIMULATION_EDIT.search(normalized):
+        return False
+    if re.search(r"\b(?:tiep tuyen|cat tuyen|doi mau duong cong|khoi luong vat)\b", normalized):
+        return True
+    return bool(context.get("activeSimStates") and re.search(
+        r"\b(?:doi mau no|gap doi|lam cham|tham so|van toc|trong luc|thu voi am|doi so lieu)\b", normalized
+    ))
+
 
 def _starts_named_topic(prompt: str, normalized: str, context: dict[str, Any]) -> bool:
     if context.get("startLearning") is not True or context.get("attachments") or "?" in prompt:
@@ -77,13 +93,24 @@ def _starts_named_topic(prompt: str, normalized: str, context: dict[str, Any]) -
 
 
 def infer_teaching_intent(prompt: str, context: dict[str, Any]) -> TeachingIntent:
+    if context.get("resumedFromPromptId") or context.get("originalGoal"):
+        return TeachingIntent.CONTINUE_LESSON
     action = context.get("actionType")
     if isinstance(action, str) and action in _CONTEXT_INTENTS:
         return _CONTEXT_INTENTS[action]
-    if context.get("resumedFromPromptId"):
-        return TeachingIntent.CONTINUE_LESSON
-
     normalized = normalize_vietnamese(prompt)
+    if context.get("lectureId") and normalized.rstrip(".!? ") in {"tiep di", "quay lai buoc truoc"}:
+        return TeachingIntent.CONTINUE_LESSON
+    if is_simulation_edit(normalized, context):
+        return TeachingIntent.EDIT_BOARD
+    if re.match(r"^(?:hay )?ve\s+(?:[yx]\s*=|f\s*\(\s*x\s*\)\s*=)", normalized):
+        return TeachingIntent.VISUALIZE
+    if re.match(r"^(?:hay )?(?:doi (?:lai )?mau|xoa (?:khoi|duong|hinh) vua)\b", normalized):
+        return TeachingIntent.EDIT_BOARD
+    if re.fullmatch(r"(?:xin chao|chao ban|hello|hi)[.! ]*", normalized):
+        return TeachingIntent.QUICK_EXPLANATION
+    if re.search(r"\b(?:goi y thoi|dung giai het|cho minh tu lam)\b", normalized):
+        return TeachingIntent.CONCEPT_DEEP_DIVE
     if context.get("lessonWorkspace"):
         full_pattern = next(pattern for intent, pattern in _REQUESTS if intent is TeachingIntent.FULL_LESSON)
         return TeachingIntent.FULL_LESSON if re.search(full_pattern, normalized) else TeachingIntent.NEW_TOPIC
@@ -114,7 +141,7 @@ INTENT_GUIDANCE = {
     TeachingIntent.PRACTICE: "Use create_exercise for practice tied to the current topic at the right difficulty, with a verifiable answer. Give one exercise if the learner asked for one. Let them work on paper and submit a short answer. Hold back the solution.",
     TeachingIntent.CHECK_ANSWER: "Verify with a math tool when appropriate. If the learner gave only the result, report whether it checks out and offer a way to check it. Point to an error in a specific step only if that step is visible. Ask briefly if notation is ambiguous.",
     TeachingIntent.CONTINUE_LESSON: "Resume the unfinished section or question using the current lecture and the learner's answer. Advance one meaningful part and preserve existing content.",
-    TeachingIntent.EDIT_BOARD: "Make only the requested edits. Place new content near relevant objects and use automatic layout when possible. Preserve the learner's work unless they ask to change it.",
+    TeachingIntent.EDIT_BOARD: "Make only the requested edits. Use the selected or clearly referenced existing object. For a graph or simulation, read its state and update the current instance. Ask which object only when several plausible targets remain. Preserve the learner's work unless they ask to change it.",
     TeachingIntent.AMBIGUOUS: "Infer the scope from the question and conversation. Answer short questions directly and use the board where a visual or spatial layout helps. Ask for clarification only if essential information is missing.",
 }
 

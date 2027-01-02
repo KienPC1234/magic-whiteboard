@@ -5,7 +5,12 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from .pedagogy.intent import TeachingIntent, infer_teaching_intent, normalize_vietnamese
+from .pedagogy.intent import (
+    TeachingIntent,
+    infer_teaching_intent,
+    is_simulation_edit,
+    normalize_vietnamese,
+)
 
 TOOL_GROUPS = {
     "board": (
@@ -16,7 +21,7 @@ TOOL_GROUPS = {
         "move_pointer", "reflow_board", "apply_board_layout", "list_pages", "create_page", "update_page", "request_page_deletion", "answer_question",
     ),
     "lecture": ("get_lecture_state", "create_lecture", "add_lecture_step", "add_lecture_explanation", "link_lecture_elements"),
-    "simulation": ("get_simulation_catalog", "add_simulation", "set_simulation_params", "add_plot", "add_python_figure"),
+    "simulation": ("get_simulation_catalog", "get_simulation_state", "add_simulation", "set_simulation_params", "add_plot", "add_python_figure"),
     "compute": ("verify_math_python",),
     "study": ("create_exercise", "record_mastery", "ask_student"),
     "memory": ("memory_get", "memory_update"),
@@ -49,7 +54,7 @@ INTENTS = {
 }
 
 READ_TOOLS = frozenset({
-    "get_board_state", "get_selection", "get_pending_questions", "inspect_board_visual",
+    "get_board_state", "get_selection", "get_pending_questions", "inspect_board_visual", "get_simulation_state",
     "list_documents", "search_documents",
     "search_web", "fetch_web",
     "get_lecture_state", "get_simulation_catalog", "list_pages", "list_skills", "read_skill", "memory_get",
@@ -107,7 +112,7 @@ _SCOPED_BOARD_TOOLS = {
 
 def is_document_turn(prompt: str, context: dict[str, Any]) -> bool:
     return bool(
-        context.get("attachments") or context.get("selectedDocument") or context.get("documentId")
+        context.get("attachments") or context.get("selectedDocument") or context.get("documentId") or context.get("documentScope")
         or re.search(r"\b(?:pdf|sgk|sach|tai lieu|tep|file)\b", normalize_vietnamese(prompt))
     )
 
@@ -126,8 +131,14 @@ def initial_tool_groups(prompt: str, context: dict[str, Any], intent: TeachingIn
         groups.discard("board")
     if is_document_turn(prompt, context):
         groups.add("board")
-    if context.get("actionType") == "change_params":
+    if is_simulation_edit(normalized, context):
         groups.add("simulation")
+    if intent in {TeachingIntent.NEW_TOPIC, TeachingIntent.FULL_LESSON} and "study" in mentions:
+        groups.add("study")
+    if context.get("resumedFromPromptId"):
+        groups.update({"study", "compute"})
+    if context.get("remainingRequirements"):
+        groups.update({"simulation", "study"})
     if context.get("selectionBox") or context.get("selectedIds"):
         groups.add("board")
     if intent == TeachingIntent.AMBIGUOUS and "lecture" in groups:

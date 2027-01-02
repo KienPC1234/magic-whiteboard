@@ -26,24 +26,31 @@ interface PlotlyWidgetProps {
   externalState?: SimulationParams;
   initialState?: SimulationParams;
   onStateChange?: (state: Record<string, unknown>) => void;
+  onRendered?: () => void;
+  onFailed?: (error: string) => void;
 }
 
-export function PlotlyWidget({ dark, externalState, initialState, onStateChange }: PlotlyWidgetProps) {
+export function PlotlyWidget({ dark, externalState, initialState, onStateChange, onRendered, onFailed }: PlotlyWidgetProps) {
   const [params] = useSimulationParams(DEFAULTS, apply, initialState, externalState, onStateChange);
   const hostRef = useRef<HTMLDivElement>(null);
   const [error, setError] = useState<string | null>(null);
+  const renderQueue = useRef(Promise.resolve());
 
   useEffect(() => {
     const el = hostRef.current;
-    if (!el || params.data.length === 0) return;
+    if (!el) return;
     let cancelled = false;
-    let plotlyMod: typeof import("plotly.js-dist-min") | null = null;
+    let plotly: typeof import("plotly.js-dist-min") | null = null;
+    let ready = false;
 
     const renderPlot = async () => {
       try {
-        plotlyMod = await import("plotly.js-dist-min");
-        if (cancelled || !hostRef.current) return;
-        const Plotly = (plotlyMod as { default?: typeof import("plotly.js-dist-min") }).default || plotlyMod;
+        if (cancelled) return;
+        if (!params.data.length) throw new Error("Biểu đồ Plotly chưa có dữ liệu.");
+        const module = await import("plotly.js-dist-min");
+        if (cancelled) return;
+        const Plotly = (module as { default?: typeof import("plotly.js-dist-min") }).default || module;
+        plotly = Plotly;
         const bg = dark ? "#0f172a" : "#ffffff";
         const fg = dark ? "#e2e8f0" : "#0f172a";
         const gridColor = dark ? "rgba(148,163,184,0.22)" : "rgba(15,23,42,0.12)";
@@ -63,36 +70,36 @@ export function PlotlyWidget({ dark, externalState, initialState, onStateChange 
           },
           ...params.layout,
         };
-        await Plotly.react(hostRef.current, params.data, mergedLayout, {
+        await Plotly.react(el, params.data, mergedLayout, {
           responsive: true,
           displaylogo: false,
           modeBarButtonsToRemove: ["sendDataToCloud", "lasso2d", "select2d"],
         });
-        setError(null);
+        if (!cancelled) {
+          ready = true;
+          setError(null);
+          onRendered?.();
+        }
       } catch (err) {
         if (!cancelled) {
-          setError(err instanceof Error ? err.message : "Không vẽ được biểu đồ Plotly.");
+          const message = err instanceof Error ? err.message : "Không vẽ được biểu đồ Plotly.";
+          setError(message);
+          onFailed?.(message);
         }
       }
     };
 
-    void renderPlot();
+    renderQueue.current = renderQueue.current.then(renderPlot);
 
     const observer = new ResizeObserver(() => {
-      if (hostRef.current && plotlyMod) {
-        const Plotly = (plotlyMod as { default?: typeof import("plotly.js-dist-min") }).default || plotlyMod;
-        Plotly.Plots.resize(hostRef.current);
-      }
+      if (ready && !cancelled) plotly?.Plots.resize(el);
     });
     observer.observe(el);
 
     return () => {
       cancelled = true;
       observer.disconnect();
-      if (hostRef.current && plotlyMod) {
-        const Plotly = (plotlyMod as { default?: typeof import("plotly.js-dist-min") }).default || plotlyMod;
-        Plotly.purge(hostRef.current);
-      }
+      renderQueue.current = renderQueue.current.then(() => { plotly?.purge(el); });
     };
   }, [params, dark]);
 

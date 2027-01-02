@@ -99,7 +99,11 @@ def cmd_stop(_: argparse.Namespace) -> int:
         return 0
     pid = int(PID_FILE.read_text(encoding="utf-8").strip())
     if sys.platform == "win32":
-        subprocess.run(["taskkill", "/F", "/T", "/PID", str(pid)], capture_output=True, check=False)
+        result = subprocess.run(["taskkill", "/F", "/T", "/PID", str(pid)], capture_output=True, check=False)
+        if result.returncode:
+            detail = result.stderr.decode(errors="replace").strip()
+            print(f"Could not stop whiteboard server (PID {pid}). {detail}", file=sys.stderr)
+            return 1
     else:
         import signal
         try:

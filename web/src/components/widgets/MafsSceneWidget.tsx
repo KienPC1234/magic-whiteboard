@@ -104,18 +104,22 @@ interface MafsSceneWidgetProps {
   externalState?: SimulationParams;
   initialState?: SimulationParams;
   onStateChange?: (state: Record<string, unknown>) => void;
+  onRendered?: () => void;
+  onFailed?: (error: string) => void;
 }
 
-export function MafsSceneWidget({ dark, externalState, initialState, onStateChange }: MafsSceneWidgetProps) {
+export function MafsSceneWidget({ dark, externalState, initialState, onStateChange, onRendered, onFailed }: MafsSceneWidgetProps) {
   const [params, setParams] = useSimulationParams(DEFAULTS, apply, initialState, externalState, onStateChange);
   const stageRef = useRef<HTMLDivElement>(null);
-  const [height, setHeight] = useState(280);
+  const [size, setSize] = useState({ width: 0, height: 280 });
 
   useEffect(() => {
     const stage = stageRef.current;
     if (!stage) return;
     const observer = new ResizeObserver(([entry]) => {
-      setHeight(Math.max(180, Math.floor(entry.contentRect.height)));
+      const width = Math.floor(entry.contentRect.width);
+      const height = Math.max(180, Math.floor(entry.contentRect.height));
+      setSize((previous) => previous.width === width && previous.height === height ? previous : { width, height });
     });
     observer.observe(stage);
     return () => observer.disconnect();
@@ -129,6 +133,20 @@ export function MafsSceneWidget({ dark, externalState, initialState, onStateChan
       })),
     [params.curves]
   );
+
+  useEffect(() => {
+    if (size.width <= 0) return;
+    const frame = window.requestAnimationFrame(() => {
+      if (compiledCurves.some((curve) => !curve.evaluate)) {
+        onFailed?.("Có biểu thức Mafs không hợp lệ.");
+      } else if (stageRef.current?.querySelector("svg")) {
+        onRendered?.();
+      } else {
+        onFailed?.("Mafs chưa tạo được hệ tọa độ.");
+      }
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [compiledCurves, size]);
 
   const palette = dark
     ? ["#60a5fa", "#fb923c", "#34d399", "#c084fc", "#f472b6"]
@@ -157,7 +175,8 @@ export function MafsSceneWidget({ dark, externalState, initialState, onStateChan
         style={{ background: dark ? "#0f172a" : "#ffffff" }}
       >
         <Mafs
-          height={height}
+          width={size.width}
+          height={size.height}
           viewBox={{ x: params.viewBox.x ?? [-5, 5], y: params.viewBox.y ?? [-4, 4] }}
           zoom={params.zoom}
         >

@@ -16,6 +16,7 @@ export interface ChatMessage {
   role: "user" | "assistant" | "system";
   content: string;
   status: string;
+  streamSequence?: number;
   context?: {
     attachedElements?: AttachedElementRef[];
     highlightedText?: string;

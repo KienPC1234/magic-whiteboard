@@ -293,6 +293,10 @@ export const api = {
       sessionId: string;
       action: StudentPromptAction;
       response?: string;
+      pageId?: string;
+      clientId?: string;
+      selectedIds?: string[];
+      selectionBox?: BBox | null;
     }
   ) =>
     req<{

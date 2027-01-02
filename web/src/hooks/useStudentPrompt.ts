@@ -107,7 +107,8 @@ export function useStudentPrompt({
   );
 
   const handlePromptRespond = useCallback(
-    async (action: StudentPromptAction, response?: string) => {
+    async (action: StudentPromptAction, response?: string,
+      context?: Omit<Parameters<typeof api.respondToPrompt>[1], "sessionId" | "action" | "response">) => {
       const curSessionId = sessionIdRef.current;
       const curPrompt = activePromptRef.current;
       if (!curSessionId || !curPrompt) return;
@@ -116,6 +117,7 @@ export function useStudentPrompt({
         sessionId: curSessionId,
         action,
         response,
+        ...context,
       });
       if (sessionIdRef.current !== curSessionId) return;
       if (action === "hint") {

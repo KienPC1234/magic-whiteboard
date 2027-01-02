@@ -78,9 +78,11 @@ interface FunctionPlotWidgetProps {
   externalState?: SimulationParams;
   initialState?: SimulationParams;
   onStateChange?: (state: Record<string, unknown>) => void;
+  onRendered?: () => void;
+  onFailed?: (error: string) => void;
 }
 
-export function FunctionPlotWidget({ dark, externalState, initialState, onStateChange }: FunctionPlotWidgetProps) {
+export function FunctionPlotWidget({ dark, externalState, initialState, onStateChange, onRendered, onFailed }: FunctionPlotWidgetProps) {
   const [params] = useSimulationParams(DEFAULTS, apply, initialState, externalState, onStateChange);
   const hostRef = useRef<HTMLDivElement>(null);
   const [error, setError] = useState<string | null>(null);
@@ -100,9 +102,10 @@ export function FunctionPlotWidget({ dark, externalState, initialState, onStateC
 
   useEffect(() => {
     const target = hostRef.current;
-    if (!target || params.data.length === 0) return;
+    if (!target) return;
     target.innerHTML = "";
     try {
+      if (!params.data.length) throw new Error("Đồ thị chưa có hàm số hoặc điểm.");
       const safeData = params.data.map((d) => ({
         ...d,
         fnType: d.fnType || "linear",
@@ -119,8 +122,11 @@ export function FunctionPlotWidget({ dark, externalState, initialState, onStateC
         data: safeData as Parameters<typeof functionPlot>[0]["data"],
       });
       setError(null);
+      onRendered?.();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Không vẽ được đồ thị hàm số.");
+      const message = err instanceof Error ? err.message : "Không vẽ được đồ thị hàm số.";
+      setError(message);
+      onFailed?.(message);
     }
   }, [params, size, dark]);
 

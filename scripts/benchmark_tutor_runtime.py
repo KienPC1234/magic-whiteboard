@@ -167,7 +167,8 @@ async def measure(runtime, database, models, db_path, case):
         await agent.enqueue_message(prompt, context=context)
         await agent._runner
         completed_ms = seconds_to_ms(perf_counter() - started)
-    if status != "SUCCESS" or set(results) != set(plan):
+    accepted = {"SUCCESS", "PARTIAL"} if case == "graph" else {"SUCCESS"}
+    if status not in accepted or set(results) != set(plan):
         raise RuntimeError(f"{case} completed with {status}; expected {plan}, received {list(results)}")
     return {
         "llmRequests": len(requests), "toolCalls": len(calls), "toolExecutions": len(results),
@@ -175,6 +176,7 @@ async def measure(runtime, database, models, db_path, case):
         "firstToolSchemas": requests[0][1], "firstContextBytes": requests[0][2], "pageReads": page_reads,
         "pageReadsMs": page_ms, "contextMs": context_ms, "toolMs": tool_ms, "firstTextMs": first_text_ms,
         "firstPersistedBoardEventMs": first_board_ms, "completedMs": completed_ms,
+        "fullyCompleted": int(status == "SUCCESS"),
     }
 
 
