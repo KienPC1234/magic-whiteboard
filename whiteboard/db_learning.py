@@ -350,7 +350,7 @@ class LearningRepoMixin:
             r = conn.execute("SELECT * FROM review_items WHERE id = ?", (review_id,)).fetchone()
             return self._row_to_review(r)
 
-    def search_documents(self, session_id: str, query: str) -> list[dict[str, Any]]:
+    def search_documents(self, session_id: str, query: str, *, document_id: str | None = None) -> list[dict[str, Any]]:
         needle = query.strip().lower()
         pages = self.list_pages(session_id)
         page_by_doc_page = {
@@ -360,8 +360,9 @@ class LearningRepoMixin:
         }
         with self._lock, self._connect() as conn:
             rows = conn.execute(
-                "SELECT id, filename, page_count, extracted_text_json, created_at FROM documents WHERE session_id = ? ORDER BY created_at DESC",
-                (session_id,),
+                "SELECT id, filename, page_count, extracted_text_json FROM documents "
+                "WHERE session_id = ? AND (? IS NULL OR id = ?) ORDER BY created_at DESC",
+                (session_id, document_id, document_id),
             ).fetchall()
         results: list[dict[str, Any]] = []
         for r in rows:

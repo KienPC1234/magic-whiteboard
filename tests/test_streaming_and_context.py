@@ -182,6 +182,59 @@ def test_provider_retries_without_replaying_text(failure):
     assert metrics == {"llmRequests": 2, "inputTokens": 4, "outputTokens": 3}
     assert budget.retries == 1
 
+
+def test_reconnect_snapshot_and_cancellation_during_terminal_delivery(tmp_path, monkeypatch):
+    db = WhiteboardDB(tmp_path / "snapshot.db")
+    session = db.ensure_default_session()
+    event_types = []
+    snapshots = []
+
+    async def broadcast(event):
+        event_types.append(event["type"])
+        if event["type"] == "chat_delta":
+            snapshots.append(agent.chat_snapshot(db.list_chat_messages(session.id))[-1])
+        elif event["type"] == "chat_done":
+            raise asyncio.CancelledError
+
+    response = _make_sse_response([{"choices": [{"delta": {"content": "Xin chào."}, "finish_reason": "stop"}]}])
+    client = httpx.AsyncClient(transport=httpx.MockTransport(lambda _: response))
+    monkeypatch.setattr(openai_agent.httpx, "AsyncClient", lambda **_: client)
+    monkeypatch.setattr(openai_agent, "load_llm_config", lambda: {"apiKey": "mock"})
+    monkeypatch.setattr(openai_agent, "resolve_api_key", lambda _: "mock")
+    agent = openai_agent.OpenAICompatAgentSession(session.id, db, broadcast)
+
+    async def run():
+        await agent.enqueue_message("Xin chào", context={"pageId": session.activePageId, "chatDeltaVersion": 1})
+        with pytest.raises(asyncio.CancelledError):
+            await agent._runner
+
+    asyncio.run(run())
+    assert snapshots[0]["content"] == "Xin chào."
+    assert snapshots[0]["streamSequence"] == 1
+    assert db.list_chat_messages(session.id)[-1]["status"] == "completed"
+    assert "chat_cancelled" not in event_types
+
+
+def test_invalid_provider_url_fails_the_turn_without_breaking_the_session(tmp_path, monkeypatch):
+    db = WhiteboardDB(tmp_path / "invalid-url.db")
+    session = db.ensure_default_session()
+    monkeypatch.setattr(openai_agent, "load_llm_config", lambda: {"baseUrl": "http://[::1", "apiKey": "mock"})
+    monkeypatch.setattr(openai_agent, "resolve_api_key", lambda _: "mock")
+
+    async def broadcast(_):
+        pass
+
+    async def run():
+        agent = openai_agent.OpenAICompatAgentSession(session.id, db, broadcast)
+        await agent.enqueue_message("Xin chào")
+        await agent._runner
+        assert agent.snapshot()["status"] == "ERROR"
+
+    asyncio.run(run())
+    messages = db.list_chat_messages(session.id)
+    assert [row["status"] for row in messages] == ["completed", "error"]
+    assert "Địa chỉ API" in messages[-1]["error"]
+
 def test_streaming_inserts_separator_between_tool_rounds_not_within_tokens(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -315,6 +368,14 @@ def test_student_resume_payload_keeps_visible_prompt_clean() -> None:
     assert skip_visible == "Mình xin bỏ qua câu hỏi này."
     assert skip_ctx["promptAction"] == "skip"
     assert "The learner skipped the question" in "\n".join(format_resume_context_lines(skip_ctx))
+
+    _, board = build_student_resume_payload(
+        {**resolved, "focusElementIds": ["original"]}, "board_submit", "",
+        {"pageId": "another_page", "selectedIds": ["unrelated"], "clientId": "responding-browser"},
+    )
+    assert board["pageId"] == "page_abc"
+    assert board["selectedIds"] == ["original"]
+    assert board["clientId"] == "responding-browser"
 
 
 def test_context_uses_relevant_learning_evidence_for_practice_only(tmp_path):

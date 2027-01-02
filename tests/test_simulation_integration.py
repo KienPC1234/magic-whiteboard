@@ -7,6 +7,7 @@ import pytest
 
 from whiteboard.agent_manager import PersistentAgentSession
 from whiteboard.db import WhiteboardDB
+from whiteboard.models import ElementCreate
 from whiteboard.openai_agent import OpenAICompatAgentSession
 
 
@@ -103,5 +104,31 @@ def test_structured_simulation_update_survives_database_reopen(tmp_path, key, pa
             else:
                 assert stored[name] == value
         assert [event["type"] for event in events].count("element_updated") == 1
+
+    asyncio.run(run())
+
+
+def test_updating_legacy_simulation_keeps_existing_state(tmp_path):
+    db = WhiteboardDB(tmp_path / "legacy.db")
+    session = db.ensure_default_session()
+    page = session.activePageId
+    element = db.add_element(session.id, page, ElementCreate(
+        type="simulation", content="/simulations/projectile-motion.html",
+        meta={"state": {"angleDeg": 36, "speed": 15}},
+    ))
+
+    async def broadcast(_):
+        pass
+
+    async def run():
+        agent = OpenAICompatAgentSession(session.id, db, broadcast)
+        context = {"pageId": page}
+        before = await agent._execute_tool("get_simulation_state", {"elementId": element.id}, context)
+        assert before["params"] == {"angleDeg": 36, "speed": 15}
+        changed = await agent._execute_tool("set_simulation_params", {
+            "elementId": element.id, "params": {"angleDeg": 60},
+        }, context)
+        assert changed["ok"], changed
+        assert db.get_element(element.id).meta["simParams"] == {"angleDeg": 60, "speed": 15}
 
     asyncio.run(run())

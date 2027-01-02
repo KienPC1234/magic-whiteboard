@@ -44,6 +44,7 @@ from .agent_policy import (
     available_tools,
     history_messages,
     initial_tool_groups,
+    is_document_turn,
     scoped_tool_group,
 )
 from .agent_protocol import MAX_QUEUED_REQUESTS, AgentQueueFull
@@ -159,6 +160,16 @@ def _milliseconds(since: float) -> float:
     return round((time.monotonic() - since) * 1000, 2)
 
 
+def _provider_host(base_url: str) -> str | None:
+    try:
+        parsed = urlsplit(base_url)
+        if parsed.scheme in {"http", "https"}:
+            return parsed.hostname
+    except ValueError:
+        return None
+    return None
+
+
 class OpenAICompatAgentSession:
     """Async streaming OpenAI-compatible agent loop with direct Whiteboard tool execution."""
 
@@ -179,6 +190,8 @@ class OpenAICompatAgentSession:
         self.active_request: OpenAIPendingRequest | None = None
         self.active_assistant_msg_id: str | None = None
         self.active_text_buf: str = ""
+        self.published_text = ""
+        self.published_sequence = 0
         self.queue: deque[OpenAIPendingRequest] = deque()
         self.seen_request_ids: OrderedDict[str, None] = OrderedDict()
         self.last_activity: str = utc_now_iso()
@@ -199,7 +212,7 @@ class OpenAICompatAgentSession:
     def snapshot(self) -> dict[str, Any]:
         cfg = load_llm_config()
         has_key = bool(resolve_api_key(cfg))
-        local = urlsplit(str(cfg.get("baseUrl") or "")).hostname in {"localhost", "127.0.0.1", "::1"}
+        local = _provider_host(str(cfg.get("baseUrl") or "")) in {"localhost", "127.0.0.1", "::1"}
         active_prompt = self.db.get_active_pending_prompt(self.session_id)
         return {
             "sessionId": self.session_id,
@@ -253,7 +266,7 @@ class OpenAICompatAgentSession:
     async def ensure_started(self, resume: bool = True) -> bool:
         del resume
         cfg = load_llm_config()
-        has_key = bool(resolve_api_key(cfg)) or urlsplit(str(cfg.get("baseUrl") or "")).hostname in {
+        has_key = bool(resolve_api_key(cfg)) or _provider_host(str(cfg.get("baseUrl") or "")) in {
             "localhost", "127.0.0.1", "::1",
         }
         if self.active_request or self.status == "WAITING_FOR_STUDENT":
@@ -277,6 +290,18 @@ class OpenAICompatAgentSession:
     def _build_context_block(self, user_prompt: str, context: dict[str, Any], intent: TeachingIntent | None = None) -> str:
         return build_context_block(self.db, self.session_id, user_prompt, context, intent=intent)
 
+    def chat_snapshot(self, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        return [
+            {**row, "content": self.published_text, "streamSequence": self.published_sequence}
+            if row["id"] == self.active_assistant_msg_id and row["status"] == "streaming" else row
+            for row in rows
+        ]
+
+    def _remember_request(self, request_id: str) -> None:
+        self.seen_request_ids[request_id] = None
+        if len(self.seen_request_ids) > 500:
+            self.seen_request_ids.popitem(last=False)
+
     async def enqueue_message(
         self,
         raw_prompt: str,
@@ -284,16 +309,14 @@ class OpenAICompatAgentSession:
         request_id: str | None = None,
         context: dict[str, Any] | None = None,
         attachments: list[dict[str, Any]] | None = None,
-        _priority: bool = False,
     ) -> dict[str, Any]:
         rid = request_id or new_id("req")
         if rid in self.seen_request_ids:
             return {"ok": True, "deduplicated": True, "requestId": rid, "agent": self.snapshot()}
-        if not _priority and len(self.queue) >= MAX_QUEUED_REQUESTS:
+        if request_id and (prior_message := self.db.get_chat_request(self.session_id, rid)):
+            return {"ok": True, "deduplicated": True, "requestId": rid, "userMessage": prior_message, "agent": self.snapshot()}
+        if len(self.queue) >= MAX_QUEUED_REQUESTS:
             raise AgentQueueFull
-        self.seen_request_ids[rid] = None
-        if len(self.seen_request_ids) > 500:
-            self.seen_request_ids.popitem(last=False)
 
         ctx = dict(context or {})
         atts = list(attachments or [])
@@ -308,11 +331,9 @@ class OpenAICompatAgentSession:
             context=ctx,
             attachments=atts,
         )
+        self._remember_request(rid)
         req = self._request_for_message(user_msg)
-        if _priority:
-            self.queue.appendleft(req)
-        else:
-            self.queue.append(req)
+        self.queue.append(req)
         try:
             await self.broadcast({"type": "chat_message", "sessionId": self.session_id, "message": user_msg})
         finally:
@@ -339,7 +360,7 @@ class OpenAICompatAgentSession:
         cfg = load_llm_config()
         api_key = resolve_api_key(cfg)
         base_url = str(cfg.get("baseUrl") or "https://api.deepseek.com").rstrip("/")
-        provider_host = urlsplit(base_url).hostname
+        provider_host = _provider_host(base_url)
         model = str(cfg.get("model") or "deepseek-flash")
         run_id = new_id("run")
 
@@ -359,6 +380,7 @@ class OpenAICompatAgentSession:
         )
         self.active_assistant_msg_id = assistant_msg["id"]
         paused_for_student = False
+        terminal_saved = False
         paused_question = ""
         started_at = time.monotonic()
         metrics: dict[str, Any] = {
@@ -368,6 +390,8 @@ class OpenAICompatAgentSession:
         try:
             await self.broadcast({"type": "chat_message", "sessionId": self.session_id, "message": assistant_msg})
 
+            if provider_host is None:
+                raise ValueError("Địa chỉ API trong Cài đặt AI không hợp lệ.")
             if not api_key and provider_host not in {"localhost", "127.0.0.1", "::1"}:
                 err = "Chưa cấu hình API Key. Hãy bấm biểu tượng Cài đặt AI để nhập key (hoặc đặt DEEPSEEK_API_KEY)."
                 self.db.update_chat_message(assistant_msg["id"], status="error", error=err)
@@ -394,11 +418,19 @@ class OpenAICompatAgentSession:
             if not req.context.get("resumedFromPromptId") and infer_teaching_intent(req.raw_prompt, req.context) == TeachingIntent.CONTINUE_LESSON:
                 previous = self.db.get_partial_checkpoint(self.session_id, req.context.get("pageId"), req.user_msg_id)
                 req.context.update(previous)
-            if scope := document_scope(req.raw_prompt):
+            if (not req.context.get("originalGoal") and is_document_turn(req.raw_prompt, req.context)
+                    and (scope := document_scope(req.raw_prompt))):
                 req.context["documentScope"] = scope
             tool_context = {**req.context, "_agentSupportsVision": bool(cfg.get("supportsVision"))}
             intent = infer_teaching_intent(req.raw_prompt, req.context)
             plan = TaskPlan.for_turn(req.raw_prompt, req.context, intent)
+
+            def check_visual_revisions() -> None:
+                if ids := plan.visual_element_ids:
+                    visible = self.db.get_visible_elements_by_ids(self.session_id, list(ids), tool_context.get("pageId"))
+                    plan.check_visual_revisions({element.id: element.revision for element in visible})
+
+            check_visual_revisions()
             tool_groups = initial_tool_groups(req.raw_prompt, req.context, intent)
             expanded_groups: set[str] = set()
             quick = intent == TeachingIntent.QUICK_EXPLANATION and not req.context.get("selectedIds")
@@ -409,7 +441,7 @@ class OpenAICompatAgentSession:
                 has_pending_prompt=bool(req.context.get("pendingPromptId")),
                 has_selection=bool(req.context.get("selectionBox") or req.context.get("selectedIds")),
             )
-            if req.context.get("resumedFromPromptId"):
+            if req.context.get("originalGoal"):
                 saved_mode = req.context.get("resumeMode")
                 if saved_mode in TeachingMode._value2member_map_:
                     teaching_mode = TeachingMode(saved_mode)
@@ -459,19 +491,22 @@ class OpenAICompatAgentSession:
             completed_calls: dict[tuple[str, str, int], str] = {}
             state_revision = 0
             budget = ExecutionBudget(max_steps)
-            completed_operations: dict[tuple[str, str], dict[str, Any]] = {}
+            completed_operations: dict[tuple[str, str, str, str], dict[str, Any]] = {}
             finish_next = False
             reason_for_final = ""
             flusher = DeltaFlusher(interval_seconds=0.075)
             compact_deltas = req.context.get("chatDeltaVersion") == 1
 
             async def publish_delta(delta: str) -> None:
+                fields = flusher.event_fields(delta, self.active_text_buf, compact=compact_deltas)
+                self.published_text = self.active_text_buf
+                self.published_sequence = flusher.sequence
                 await self.broadcast({
                     "type": "chat_delta",
                     "sessionId": self.session_id,
                     "messageId": assistant_msg["id"],
                     "requestId": req.request_id,
-                    **flusher.event_fields(delta, self.active_text_buf, compact=compact_deltas),
+                    **fields,
                 })
 
             init_page_id = str(req.context.get("pageId") or "")
@@ -521,7 +556,7 @@ class OpenAICompatAgentSession:
                         "temperature": temperature,
                         "stream": True,
                     }
-                    if urlsplit(base_url).hostname == "api.openai.com":
+                    if provider_host == "api.openai.com":
                         payload["stream_options"] = {"include_usage": True}
                     if not force_final:
                         payload["tools"] = round_tools
@@ -577,8 +612,9 @@ class OpenAICompatAgentSession:
                     if trailing_delta:
                         await publish_delta(trailing_delta)
 
-                    finish_reason = acc.finish_reason
+                    prepared_calls = acc.parsed_tool_arguments()
                     if force_final or not acc.tool_calls_map:
+                        check_visual_revisions()
                         if not force_final and step_idx + 1 < max_steps and (recovery := plan.recovery_instruction()):
                             messages.extend((
                                 {"role": "assistant", "content": acc.content_text},
@@ -599,38 +635,33 @@ class OpenAICompatAgentSession:
                         assistant_tool_msg["reasoning_content"] = acc.reasoning_text
 
                     ordered_tcs = acc.ordered_tool_calls()
-                    for tc in ordered_tcs:
+                    for tc, prepared in zip(ordered_tcs, prepared_calls, strict=True):
                         tc["id"] = tc["id"] or new_id("call")
                         tc_id = tc["id"]
                         assistant_tool_msg["tool_calls"].append(
                             {
                                 "id": tc_id,
                                 "type": "function",
-                                "function": {"name": tc["name"], "arguments": tc["arguments"] or "{}"},
+                                "function": {"name": tc["name"], "arguments": "{}" if isinstance(prepared, str) else tc["arguments"] or "{}"},
                             }
                         )
                     messages.append(assistant_tool_msg)
 
                     pending_vision_images: list[str] = []
                     actionable = False
-                    for tc_idx, tc in enumerate(ordered_tcs):
+                    for tc_idx, (tc, prepared) in enumerate(zip(ordered_tcs, prepared_calls, strict=True)):
                         tc_name = tc["name"]
                         call_arguments = tc["arguments"]
                         metrics["toolCalls"] += 1
-                        try:
-                            if finish_reason == "length":
-                                raise ValueError("Lượt sinh lệnh bị cắt. Hãy thử từng lệnh ngắn hơn.")
-                            args = json.loads(tc["arguments"] or "{}")
-                            if not isinstance(args, dict):
-                                raise TypeError("Tool arguments must be a JSON object")
-                        except (json.JSONDecodeError, TypeError, ValueError) as exc:
+                        if isinstance(prepared, str):
                             actionable = True
-                            result = {"ok": False, "error": f"Chưa thực thi {tc_name}: {exc}"}
+                            result = {"ok": False, "error": f"Chưa thực thi {tc_name}: {prepared}"}
                         else:
+                            args = prepared
                             call_arguments = json.dumps(args, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
                             spec = get_tool_spec(tc_name)
                             dedup_key = call_dedup_key(tc_name, args, state_revision)
-                            operation = (tc["id"], tc_name)
+                            operation = (tc["id"], tc_name, call_arguments, str(tool_context.get("pageId") or ""))
                             if operation in completed_operations:
                                 metrics["duplicateToolCalls"] += 1
                                 result = {**completed_operations[operation], "replayed": True}
@@ -737,6 +768,8 @@ class OpenAICompatAgentSession:
                                         except TimeoutError:
                                             result = {"ok": False, "errorCode": "TOOL_TIMEOUT",
                                                       "error": "Công cụ quá thời gian chờ. Kiểm tra trạng thái trước khi thử lại."}
+                                            if tc_name in MUTATION_TOOLS:
+                                                plan.uncertain_mutation = True
                                         if tc_name in MUTATION_TOOLS and (
                                             result.get("ok") or result.get("persisted") or result.get("errorCode") == "TOOL_TIMEOUT"
                                         ):
@@ -786,11 +819,22 @@ class OpenAICompatAgentSession:
                                         if cfg.get("supportsVision"):
                                             pending_vision_images.append(img_url)
                         plan.observe(tc_name, call_arguments, result)
+                        model_result = result
+                        if tc_name == "set_simulation_params" and "params" in result:
+                            model_result = {key: value for key, value in result.items() if key != "params"}
+                            model_result["changedParams"] = sorted(result["params"])
                         messages.append({
                             "role": "tool",
                             "tool_call_id": tc["id"],
-                            "content": json.dumps(result, ensure_ascii=False, separators=(",", ":")),
+                            "content": json.dumps(model_result, ensure_ascii=False, separators=(",", ":")),
                         })
+                        if plan.uncertain_mutation:
+                            for skipped in ordered_tcs[tc_idx + 1:]:
+                                messages.append({"role": "tool", "tool_call_id": skipped["id"],
+                                                 "content": '{"ok":false,"reason":"uncertain_mutation"}'})
+                            finish_next = True
+                            reason_for_final = "A write timed out and may have persisted. Report it as unconfirmed."
+                            break
                         if (
                             result.get("ok")
                             and get_tool_spec(tc_name) is not None
@@ -811,7 +855,7 @@ class OpenAICompatAgentSession:
                             break
                     if paused_for_student:
                         break
-                    if not actionable or budget.tools >= budget.tool_limit:
+                    if not finish_next and (not actionable or budget.tools >= budget.tool_limit):
                         finish_next = True
                         reason_for_final = "The tool budget was reached or only duplicate actions remained."
                     if pending_vision_images:
@@ -824,6 +868,7 @@ class OpenAICompatAgentSession:
                     await self._glide_pointer(0, 0, "", page_id="", visible=False, pause=0.0)
 
             dur = round(time.monotonic() - started_at, 2)
+            check_visual_revisions()
             metrics.update({"runId": run_id, "unfinishedTasks": len(plan.remaining),
                             "recoveryRounds": plan.recovery_rounds, "providerRetries": budget.retries})
             if paused_for_student:
@@ -835,6 +880,7 @@ class OpenAICompatAgentSession:
                     status="completed",
                     duration_seconds=dur,
                 )
+                terminal_saved = True
                 await self.broadcast(
                     {
                         "type": "chat_done",
@@ -885,6 +931,9 @@ class OpenAICompatAgentSession:
                 checkpoint = teaching_checkpoint(saved_state, saved_state.get("selectedIds") or [])
                 checkpoint["pageId"] = tool_context.get("pageId")
                 saved_context = {**req.context, "pageId": checkpoint["pageId"], "taskCheckpoint": checkpoint}
+            req_qid = str(req.context["questionId"]) if req.context.get("questionId") else None
+            if req_qid and req_qid not in answered_qids and final_text:
+                await self._answer_question(req_qid, final_text)
             row = self.db.update_chat_message(
                 assistant_msg["id"],
                 content=final_text,
@@ -892,6 +941,8 @@ class OpenAICompatAgentSession:
                 duration_seconds=dur,
                 context=saved_context,
             )
+            terminal_saved = True
+            metrics["status"] = "partial" if lesson_limited else "completed"
             await self.broadcast(
                 {
                     "type": "chat_done",
@@ -902,14 +953,12 @@ class OpenAICompatAgentSession:
                     "durationSeconds": dur,
                 }
             )
-            req_qid = str(req.context["questionId"]) if req.context.get("questionId") else None
-            if req_qid and req_qid not in answered_qids and final_text:
-                await self._answer_question(req_qid, final_text)
             self.last_error = None
-            metrics["status"] = "partial" if lesson_limited else "completed"
             message = "Đã lưu tiến độ. Gửi “Tiếp tục” để học phần kế tiếp." if lesson_limited else "Sẵn sàng."
             await self.set_status("IDLE", message, run_id=run_id, request_id=req.request_id)
         except asyncio.CancelledError:
+            if terminal_saved:
+                raise
             metrics["status"] = "cancelled"
             self.db.update_chat_message(assistant_msg["id"], status="cancelled", content=self.active_text_buf)
             await self.broadcast(
@@ -923,6 +972,9 @@ class OpenAICompatAgentSession:
             await self.set_status("CANCELLED", "Đã hủy tác vụ.", run_id=run_id, request_id=req.request_id, force=True)
             raise
         except Exception as exc:  # noqa: BLE001 - Persist failed runs and notify the classroom client.
+            if terminal_saved:
+                logger.warning("Classroom delivery failed for completed run %s (%s)", run_id, type(exc).__name__)
+                return
             err_msg = "Đã hết thời gian chờ phản hồi AI." if isinstance(exc, TimeoutError) else str(exc)
             self.last_error = err_msg
             self.db.update_chat_message(
@@ -950,6 +1002,8 @@ class OpenAICompatAgentSession:
             self.active_request = None
             self.active_assistant_msg_id = None
             self.active_text_buf = ""
+            self.published_text = ""
+            self.published_sequence = 0
             await self._glide_pointer(0, 0, "", page_id=str(req.context.get("pageId") or ""), visible=False, pause=0.0)
             await self.broadcast({"type": "classroom_status", "agent": self.snapshot()})
 
@@ -1071,7 +1125,7 @@ class OpenAICompatAgentSession:
             return {"ok": False, "ignored": True, "reason": "prompt_not_active"}
 
         request = self._request_for_message(continuation)
-        self.seen_request_ids[cont_req_id] = None
+        self._remember_request(cont_req_id)
         self.queue.appendleft(request)
         self.status = "EVALUATING_RESPONSE"
         self.status_message = "Đang đánh giá câu trả lời của học sinh…"

@@ -210,8 +210,10 @@ export function MatterSceneWidget({ dark, externalState, initialState, onStateCh
     }
 
     bodies.forEach((spec, idx) => {
-      const x = Number(spec.x) || LOGICAL_W / 2;
-      const y = Number(spec.y) || LOGICAL_H / 2;
+      const px = Number(spec.x);
+      const py = Number(spec.y);
+      const x = Number.isFinite(px) ? px : LOGICAL_W / 2;
+      const y = Number.isFinite(py) ? py : LOGICAL_H / 2;
       const opts: Matter.IChamferableBodyDefinition = {
         isStatic: Boolean(spec.isStatic),
         friction: spec.friction ?? 0.1,

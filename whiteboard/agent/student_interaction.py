@@ -10,6 +10,7 @@ _CHECKPOINT_FIELDS = (
     "lectureId", "currentStepId", "lessonWorkspace", "hintLevel", "resumeMode",
     "withholdFinalAnswer", "originalGoal", "subject", "educationalLevel", "remainingRequirements",
     "documentId", "taskEvidence",
+    "topic", "additionalRequirements",
 )
 
 
@@ -70,6 +71,7 @@ def build_student_resume_payload(
         "selectedIds": saved.get("selectedIds") or resolved_prompt.get("focusElementIds") or [],
         **live_scope,
         **checkpoint,
+        **({"clientId": live["clientId"]} if live.get("clientId") else {}),
         "pageId": resolved_prompt["pageId"],
         "resumedFromPromptId": resolved_prompt["id"],
         "promptAction": norm_action,

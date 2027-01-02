@@ -177,7 +177,8 @@ def main() -> None:
                 native_widgets = (
                     ("mafs-scene", {"curves": [{"fn": "x^2"}]}, ".MafsView svg"),
                     ("function-plot", {"data": [{"fn": "x^2"}]}, "svg.function-plot"),
-                    ("matter-scene", {"bodies": [{"shape": "circle", "x": 80, "y": 60, "radius": 14}]}, "canvas"),
+                    ("matter-scene", {"running": False, "walls": False,
+                                      "bodies": [{"shape": "circle", "x": 0, "y": 60, "radius": 14, "color": "#ff0000"}]}, "canvas"),
                     ("plotly-chart", plot_params("actual renderer"), ".js-plotly-plot .main-svg"),
                 )
                 for key, params, selector in native_widgets:
@@ -189,7 +190,14 @@ def main() -> None:
                         "(id) => window.renderAcks.find(a => a.elementId === id)", arg=widget["id"]
                     ).json_value()
                     assert ack["status"] == "rendered", ack
-                    page.locator(f'[data-el-id="{widget["id"]}"] {selector}').first.wait_for(state="attached")
+                    surface = page.locator(f'[data-el-id="{widget["id"]}"] {selector}').first
+                    surface.wait_for(state="attached")
+                    if key == "matter-scene":
+                        assert surface.evaluate("""canvas => {
+                            const scale = canvas.width / 640;
+                            const [r, g, b] = canvas.getContext('2d').getImageData(4 * scale, 60 * scale, 1, 1).data;
+                            return r === 255 && g === 0 && b === 0;
+                        }""")
                 print("All four native widget libraries acknowledged a real render.")
                 browser.close()
         finally:

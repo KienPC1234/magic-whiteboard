@@ -171,6 +171,13 @@ def _simulation_element(call: ToolCall) -> BoardElement | None:
     return None
 
 
+def _saved_simulation_params(element: BoardElement) -> dict[str, Any]:
+    params = element.meta.get("simParams")
+    if params is None:
+        params = element.meta.get("state")
+    return params if isinstance(params, dict) else {}
+
+
 async def get_simulation_state(call: ToolCall) -> dict[str, Any]:
     element = _simulation_element(call)
     if element is None:
@@ -178,7 +185,7 @@ async def get_simulation_state(call: ToolCall) -> dict[str, Any]:
     params: dict[str, Any] = {}
     omitted = []
     remaining = 6500
-    for key, value in (element.meta.get("simParams") or {}).items():
+    for key, value in _saved_simulation_params(element).items():
         size = len(json.dumps({key: value}, ensure_ascii=False))
         if size > remaining:
             omitted.append(key)
@@ -222,7 +229,7 @@ async def set_simulation_params(call: ToolCall) -> dict[str, Any]:
     if not params:
         return {"ok": False, "error": "Tham số không hợp lệ.", "allowed": sorted(allowed)}
     try:
-        merged = merge_simulation_params(entry, element.meta.get("simParams") or {}, params)
+        merged = merge_simulation_params(entry, _saved_simulation_params(element), params)
     except ValueError as error:
         return {"ok": False, "error": str(error), "allowed": sorted(allowed)}
     batch = agent.db.apply_batch_atomic(

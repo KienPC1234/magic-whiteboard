@@ -9,12 +9,17 @@ from typing import Any, Self
 
 import httpx
 import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
 
 from whiteboard import openai_agent
 from whiteboard.agent import AgentState
+from whiteboard.agent_manager import AgentSessionManager
+from whiteboard.context import AppContext, ConnectionHub
 from whiteboard.db import WhiteboardDB
 from whiteboard.models import ElementCreate, ElementStyle
 from whiteboard.openai_agent import OpenAICompatAgentSession
+from whiteboard.routers.classroom import build_classroom_router
 
 
 def _make_sse_bytes(chunks: list[dict[str, Any]]) -> bytes:
@@ -722,6 +727,44 @@ def test_restart_recovers_only_unstarted_durable_continuation(tmp_path, monkeypa
         assert not restarted.queue
 
     asyncio.run(run())
+
+
+def test_browser_board_submit_resumes_with_current_work_and_client(tmp_path, monkeypatch):
+    _, db, session, page, _, agent = _setup_session(tmp_path, "http_board_submit")
+    old = db.add_element(session, page, ElementCreate(type="text", content="Bài mẫu cũ"))
+    work = db.add_element(session, page, ElementCreate(type="text", content="Kết quả mới 2x"))
+    prompt = db.create_pending_prompt(
+        session_id=session, page_id=page, request_id="original", run_id="run",
+        question="Nộp bài đạo hàm", focus_element_ids=[old.id],
+        context={"checkpoint": {"version": 1, "originalGoal": "Ôn đạo hàm"}},
+    )
+    captured = []
+    _patch_llm(monkeypatch, [_text_sse("Đã xem vùng nộp bài.")], captured)
+    hub = ConnectionHub()
+    manager = AgentSessionManager(db, hub.broadcast)
+    monkeypatch.setattr(manager, "get", lambda _: agent)
+    app = FastAPI()
+    app.include_router(build_classroom_router(AppContext(db=db, hub=hub, agent_mgr=manager)))
+
+    async def finish():
+        await agent._runner
+
+    with TestClient(app) as client:
+        endpoint = f"/api/classroom/prompts/{prompt['id']}/respond"
+        assert client.post(endpoint, json={"sessionId": session, "action": "answer", "response": " "}).status_code == 422
+        resumed = client.post(endpoint, json={
+            "sessionId": session, "action": "board_submit", "pageId": page,
+            "clientId": "browser-student", "selectedIds": [work.id],
+            "selectionBox": {"x": 2, "y": 3, "width": 100, "height": 50},
+        })
+        assert resumed.status_code == 200, resumed.text
+        client.portal.call(finish)
+
+    continuation = next(row for row in db.list_chat_messages(session)
+                        if row["requestId"] == resumed.json()["continuationRequestId"] and row["role"] == "user")
+    assert continuation["context"]["selectedIds"] == [work.id]
+    assert continuation["context"]["clientId"] == "browser-student"
+    assert "Selected region" in captured[0]["messages"][-1]["content"]
 
 
 def test_repeated_read_dedup_vs_legitimate_repeated_writes(

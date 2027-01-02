@@ -198,4 +198,15 @@ def merge_simulation_params(entry: dict[str, Any], current: dict[str, Any], patc
         previous = current.get(key)
         if isinstance(previous, dict):
             merged[key] = {**previous, **patch[key]}
+    if entry.get("widgetKey") == "matter-scene" and "bodies" in patch:
+        ids = [body["id"] for body in patch["bodies"] if body.get("id")]
+        if len(ids) != len(set(ids)):
+            raise ValueError("Mỗi vật trong mô phỏng phải có ID riêng.")
+    if entry.get("widgetKey") == "matter-scene" and "constraints" in patch:
+        ids = {body["id"] for body in merged.get("bodies", []) if isinstance(body, dict) and body.get("id")}
+        for index, constraint in enumerate(patch["constraints"], 1):
+            for side in ("A", "B"):
+                body_id = constraint.get(f"body{side}")
+                if (body_id is not None and body_id not in ids) or (body_id is None and f"point{side}" not in constraint):
+                    raise ValueError(f"Liên kết {index} cần một vật hợp lệ hoặc điểm neo tại đầu {side}.")
     return merged

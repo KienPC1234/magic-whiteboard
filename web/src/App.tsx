@@ -432,7 +432,22 @@ export default function App() {
       setNewStepBadge(0);
       if (sessionData) {
         const [chatRes, promptRes, exRes, dashRes] = sessionData;
-        setChatMessages(chatRes.messages);
+        setChatMessages((previous) => {
+          if (sessionChanged) return chatRes.messages;
+          const live = new Map(previous.map((message) => [message.id, message]));
+          const merged = chatRes.messages.map((saved) => {
+            const current = live.get(saved.id);
+            if (saved.status === "streaming" && current &&
+                (current.status !== "streaming" || (current.streamSequence ?? 0) > (saved.streamSequence ?? 0))) {
+              return current;
+            }
+            return saved;
+          });
+          const snapshotIds = new Set(merged.map((message) => message.id));
+          const newestSaved = chatRes.messages[chatRes.messages.length - 1]?.createdAt;
+          return [...merged, ...previous.filter((message) => !snapshotIds.has(message.id)
+            && message.sessionId === st.session.id && newestSaved && message.createdAt >= newestSaved)];
+        });
         setAgentSnap(chatRes.agent);
         applyPendingPrompt(promptRes?.activePrompt, st.session.id);
         setExercises(exRes.exercises || []);
@@ -1698,7 +1713,9 @@ export default function App() {
               prompt={activePrompt}
               dark={dark}
               onFocusElements={focusElementIds}
-              onRespond={handlePromptRespond}
+              onRespond={(action, response) => handlePromptRespond(action, response, {
+                pageId: activePageId, clientId, selectedIds: selectedIds.slice(0, 12), selectionBox,
+              })}
             />
           )}
 

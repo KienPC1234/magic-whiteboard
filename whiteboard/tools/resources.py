@@ -66,8 +66,8 @@ async def search_documents(call: ToolCall) -> dict[str, Any]:
             documents = agent.db.list_documents(agent.session_id)
             if len(documents) == 1:
                 document_id = documents[0]["id"]
-        document = agent.db.get_document(document_id) if document_id else None
-        if not document or document["sessionId"] != agent.session_id:
+        document = agent.db.get_document(document_id, session_id=agent.session_id) if document_id else None
+        if not document:
             return {"ok": False, "error": "Cần ID của PDF thuộc phiên học đang mở."}
         first = args.get("pageStart", args.get("pageEnd", 1))
         last = args.get("pageEnd", first)
@@ -91,9 +91,7 @@ async def search_documents(call: ToolCall) -> dict[str, Any]:
         }
     if not query:
         return {"ok": False, "error": "query không được để trống."}
-    results = agent.db.search_documents(agent.session_id, query)
-    if args.get("documentId"):
-        results = [result for result in results if result["documentId"] == args["documentId"]]
+    results = agent.db.search_documents(agent.session_id, query, document_id=args.get("documentId"))
     return {
         "ok": True, "query": query,
         "results": [{**result, "matches": result["matches"][:8]} for result in results[:8]],

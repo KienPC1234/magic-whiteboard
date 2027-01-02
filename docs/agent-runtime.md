@@ -23,10 +23,10 @@ flowchart LR
 
 1. The classroom router validates the page and resolves selected element IDs. The session logs the user turn and publishes it before polling the queue.
 2. The intent classifier and teaching controller choose a teaching directive, context and initial tool groups. Clear multi-part requests get verifiable deliverables without a planning model call. Direct questions keep the lightweight path.
-3. The provider adapter validates the SSE outcome before the runtime executes tools from that turn. Providers can send a meaningful response ending with a DONE marker or a supported finish reason. HTTP and transport retries share two attempts per run and stop once the current attempt has emitted text.
+3. The provider adapter validates the SSE outcome. The runtime parses every tool argument in the turn before executing any tool from it. Providers can end with a DONE marker or a supported finish reason. HTTP and transport retries share two attempts per run and stop once the current attempt has emitted text.
 4. The registry validates tool arguments. Tools run sequentially with timeouts and a run deadline. The configured maxSteps limits tool rounds, with a reserved final text round. Distinct call IDs permit intentional repeated writes.
-5. Board writes commit with undo history before publishing. Render acknowledgements correlate element, revision, session, page, event and client. Persistence and rendering remain separate facts. The runtime allows one focused recovery turn for incomplete deliverables.
-6. The last chat event records completion, partial work or error. The web client can opt into sequenced deltas with a full snapshot every eight events. Terminal chat messages carry the entire result.
+5. Board writes commit with undo history before publishing. Render acknowledgements correlate element, revision, session, page, event and client. Batch outcomes record each element's render status. Completion checks discard evidence for deleted elements and invalidate confirmations for changed revisions. A write timeout ends tool execution for the turn because the write may have committed.
+6. The last chat event records completion, partial work or error. The web client can opt into sequenced deltas with a full snapshot every eight events. The messages endpoint also returns the latest published sequence during an active stream. Terminal chat messages carry the entire result.
 
 ## Teaching continuity
 

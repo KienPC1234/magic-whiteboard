@@ -1638,7 +1638,10 @@ class WhiteboardDB(LectureRepoMixin, LearningRepoMixin):
 
     def list_documents(self, session_id: str) -> list[dict[str, Any]]:
         with self._lock, self._connect() as conn:
-            rows = conn.execute("SELECT * FROM documents WHERE session_id = ? ORDER BY created_at DESC", (session_id,)).fetchall()
+            rows = conn.execute(
+                "SELECT id, session_id, filename, mime_type, page_count, created_at "
+                "FROM documents WHERE session_id = ? ORDER BY created_at DESC", (session_id,),
+            ).fetchall()
             return [
                 {
                     "id": r["id"],
@@ -1651,9 +1654,12 @@ class WhiteboardDB(LectureRepoMixin, LearningRepoMixin):
                 for r in rows
             ]
 
-    def get_document(self, doc_id: str) -> dict[str, Any] | None:
+    def get_document(self, doc_id: str, *, session_id: str | None = None) -> dict[str, Any] | None:
         with self._lock, self._connect() as conn:
-            r = conn.execute("SELECT * FROM documents WHERE id = ?", (doc_id,)).fetchone()
+            r = conn.execute(
+                "SELECT * FROM documents WHERE id = ? AND (? IS NULL OR session_id = ?)",
+                (doc_id, session_id, session_id),
+            ).fetchone()
             if not r:
                 return None
             return {
@@ -1827,6 +1833,14 @@ class WhiteboardDB(LectureRepoMixin, LearningRepoMixin):
         with self._lock, self._connect() as conn:
             row = conn.execute(
                 "SELECT * FROM chat_messages WHERE session_id = ? AND id = ?", (session_id, message_id),
+            ).fetchone()
+        return self._row_to_chat(row) if row else None
+
+    def get_chat_request(self, session_id: str, request_id: str) -> dict[str, Any] | None:
+        with self._lock, self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM chat_messages WHERE session_id = ? AND request_id = ? AND role = 'user' "
+                "ORDER BY rowid LIMIT 1", (session_id, request_id),
             ).fetchone()
         return self._row_to_chat(row) if row else None
 

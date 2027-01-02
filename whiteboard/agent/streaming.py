@@ -180,6 +180,22 @@ class SSEStreamAccumulator:
     def ordered_tool_calls(self) -> list[dict[str, str]]:
         return [self.tool_calls_map[k] for k in sorted(self.tool_calls_map)]
 
+    def parsed_tool_arguments(self) -> list[dict[str, Any] | str]:
+        """Reject a truncated tool round before any of its operations can commit."""
+        calls = self.ordered_tool_calls()
+        if self.finish_reason == "length":
+            return ["Lượt sinh lệnh bị cắt. Hãy thử từng lệnh ngắn hơn."] * len(calls)
+        parsed = []
+        for call in calls:
+            try:
+                arguments = json.loads(call["arguments"] or "{}")
+            except (ValueError, RecursionError):
+                return ["Tham số JSON của lượt công cụ chưa hoàn chỉnh. Hãy gửi lại lượt này."] * len(calls)
+            if not isinstance(arguments, dict):
+                return ["Tham số của mỗi công cụ phải là đối tượng JSON."] * len(calls)
+            parsed.append(arguments)
+        return parsed
+
 
 class DeltaFlusher:
     """Coalesces streamed tokens to avoid flooding WebSocket clients."""
