@@ -141,8 +141,12 @@ class TeachingDirector:
             mode=mode,
             existing_timeline=existing,
         )
+        prev_count = len(existing.segments) if existing else 0
         if auto_play and tl.status in ("ready", "completed") and tl.segments:
+            if tl.status == "completed" and len(tl.segments) > prev_count:
+                tl.current_segment_index = prev_count
             tl.status = "playing"
+            tl.generation_id = new_id("gen")
             tl.segments[tl.current_segment_index].status = "presenting"
         self.save_timeline(tl)
         # Passive exposure tracking only (never promotes mastery above level 1)
@@ -163,6 +167,9 @@ class TeachingDirector:
             return tl
         if tl.status == "completed":
             tl.current_segment_index = 0
+            tl.checkpoint["segmentIndex"] = 0
+            for seg in tl.segments:
+                seg.status = "pending"
         tl.status = "playing"
         tl.generation_id = new_id("gen")
         tl.segments[tl.current_segment_index].status = "presenting"
@@ -208,10 +215,26 @@ class TeachingDirector:
         await self._emit("teaching_presentation_state", tl, {"resumed": True})
         return tl
 
-    async def next_segment(self, session_id: str, page_id: str) -> TeachingTimeline | None:
+    async def next_segment(
+        self,
+        session_id: str,
+        page_id: str,
+        *,
+        auto_advance: bool = False,
+        expected_generation_id: str | None = None,
+        expected_segment_index: int | None = None,
+    ) -> TeachingTimeline | None:
         tl = self.get_timeline(session_id, page_id)
         if not tl or not tl.segments:
             return tl
+        if auto_advance:
+            # Guard against stale client timers firing after pause/interruption or duplicate tabs
+            if tl.status != "playing":
+                return tl
+            if expected_generation_id and tl.generation_id != expected_generation_id:
+                return tl
+            if expected_segment_index is not None and tl.current_segment_index != expected_segment_index:
+                return tl
         cur = tl.current_segment
         if cur and cur.status != "skipped":
             cur.status = "presented"
@@ -220,6 +243,7 @@ class TeachingDirector:
             tl.segments[tl.current_segment_index].status = "presenting"
         else:
             tl.status = "completed"
+        tl.generation_id = new_id("gen")
         tl.checkpoint["segmentIndex"] = tl.current_segment_index
         self.save_timeline(tl)
         await self._emit("teaching_segment_changed", tl)
@@ -294,8 +318,12 @@ class TeachingDirector:
         """
         tl = self.get_timeline(session_id, page_id)
         active = tl is not None and tl.status in ("playing", "paused", "interrupted", "ready")
-        kind = classify_interruption(prompt, has_active_presentation=active)
-        if not tl or kind == InterruptionKind.NONE:
+        kind = classify_interruption(
+            prompt,
+            has_active_presentation=active,
+            is_playing=bool(tl is not None and tl.status == "playing"),
+        )
+        if not tl or not active or kind == InterruptionKind.NONE:
             return {"interruptionKind": kind.value, "handledDirectly": False, "presentationContext": None}
 
         if kind == InterruptionKind.EXPLICIT_PAUSE:

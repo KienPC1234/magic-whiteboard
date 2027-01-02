@@ -201,7 +201,7 @@ def build_classroom_router(ctx: AppContext) -> APIRouter:
                     context["mathSources"] = [element.mathSource for element in elements if element.mathSource]
                 if elements and "selectionBox" not in context and sess.selectionBox:
                     context["selectionBox"] = sess.selectionBox.model_dump()
-            if pid:
+            if pid and not payload.attachments:
                 director = TeachingDirector(db, hub.broadcast)
                 interruption = await director.handle_student_message(sess.id, pid, prompt)
                 if interruption.get("handledDirectly"):

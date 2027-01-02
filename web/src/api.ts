@@ -496,10 +496,14 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ sessionId, pageId }),
     }),
-  teachingNext: (sessionId: string, pageId: string) =>
+  teachingNext: (
+    sessionId: string,
+    pageId: string,
+    options?: { autoAdvance?: boolean; expectedGenerationId?: string; expectedSegmentIndex?: number },
+  ) =>
     req<{ ok: boolean; timeline: any | null }>("/api/teaching/next", {
       method: "POST",
-      body: JSON.stringify({ sessionId, pageId }),
+      body: JSON.stringify({ sessionId, pageId, ...options }),
     }),
   teachingPrev: (sessionId: string, pageId: string) =>
     req<{ ok: boolean; timeline: any | null }>("/api/teaching/prev", {

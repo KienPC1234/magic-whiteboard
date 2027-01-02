@@ -37,7 +37,11 @@ export function useTeachingTimeline({ sessionId, pageId, onFocusElements }: UseT
   const [timeline, setTimeline] = useState<TeachingTimeline | null>(null);
   const [speechEnabled, setSpeechEnabled] = useState(false);
   const timerRef = useRef<number | null>(null);
+  const sessionIdRef = useRef<string | null>(sessionId);
+  const pageIdRef = useRef<string>(pageId);
   const onFocusRef = useRef(onFocusElements);
+  sessionIdRef.current = sessionId;
+  pageIdRef.current = pageId;
   onFocusRef.current = onFocusElements;
 
   const clearClock = useCallback(() => {
@@ -47,39 +51,28 @@ export function useTeachingTimeline({ sessionId, pageId, onFocusElements }: UseT
     }
   }, []);
 
-  // Load persisted timeline when session/page changes
+  // Reset timers and speech when navigating away from a page;
+  // timeline itself is hydrated directly from GET /api/state to avoid extra requests or flashes.
   useEffect(() => {
     clearClock();
     stopBrowserSpeech();
     if (!sessionId || !pageId) {
       setTimeline(null);
-      return;
     }
-    let active = true;
-    api
-      .getTeachingState(sessionId, pageId)
-      .then((res) => {
-        if (active) setTimeline(res.timeline ?? null);
-      })
-      .catch(() => {
-        if (active) setTimeline(null);
-      });
-    return () => {
-      active = false;
-    };
   }, [sessionId, pageId, clearClock]);
 
-  const applyServerTimeline = useCallback(
-    (incoming: TeachingTimeline | null) => {
-      if (!incoming) {
-        setTimeline(null);
-        return;
-      }
-      if (incoming.sessionId !== sessionId || incoming.pageId !== pageId) return;
-      setTimeline(incoming);
-    },
-    [sessionId, pageId],
-  );
+  // Referentially stable so WebSocket handlers never hold a stale closure.
+  const applyServerTimeline = useCallback((incoming: TeachingTimeline | null) => {
+    if (!incoming) {
+      setTimeline(null);
+      return;
+    }
+    const curSession = sessionIdRef.current;
+    const curPage = pageIdRef.current;
+    if (curSession && incoming.sessionId !== curSession) return;
+    if (curPage && incoming.pageId !== curPage) return;
+    setTimeline(incoming);
+  }, []);
 
   const activeSegment: TeachingSegment | null = useMemo(() => {
     if (!timeline || !timeline.segments.length) return null;
@@ -87,44 +80,53 @@ export function useTeachingTimeline({ sessionId, pageId, onFocusElements }: UseT
     return timeline.segments[idx] ?? null;
   }, [timeline]);
 
-  // Focus camera & optional speech when active segment changes while presenting
+  // Camera focus effect: depends ONLY on timeline identity/status/segment, NEVER on speech or speed.
   useEffect(() => {
-    if (!timeline || !activeSegment || timeline.status === "stopped") {
+    if (!timeline || !activeSegment || timeline.status !== "playing") return;
+    if (activeSegment.elementIds.length > 0) {
+      onFocusRef.current?.(activeSegment.elementIds);
+    }
+  }, [timeline?.id, timeline?.status, timeline?.currentSegmentIndex, activeSegment]);
+
+  // Optional speech synthesis effect: isolated from camera focus.
+  useEffect(() => {
+    if (!timeline || !activeSegment || timeline.status !== "playing" || !speechEnabled) {
       stopBrowserSpeech();
       return;
     }
-    if (timeline.status === "playing") {
-      if (activeSegment.elementIds.length > 0) {
-        onFocusRef.current?.(activeSegment.elementIds);
-      }
-      if (speechEnabled && activeSegment.narration) {
-        speakVietnameseText(activeSegment.narration, timeline.playbackSpeed);
-      }
-    } else {
-      stopBrowserSpeech();
+    if (activeSegment.narration) {
+      speakVietnameseText(activeSegment.narration, timeline.playbackSpeed);
     }
   }, [
     timeline?.id,
     timeline?.status,
     timeline?.currentSegmentIndex,
-    timeline?.generationId,
+    timeline?.playbackSpeed,
     activeSegment,
     speechEnabled,
-    timeline?.playbackSpeed,
   ]);
 
-  // Client-side adaptive presentation clock (non-blocking, zero extra LLM calls)
+  // Fenced client-side adaptive presentation clock (non-blocking, zero extra LLM calls)
   useEffect(() => {
     clearClock();
     if (!sessionId || !pageId || !timeline || timeline.status !== "playing" || !activeSegment) {
       return;
     }
+    const reqSession = sessionId;
+    const reqPage = pageId;
+    const expectedGenerationId = timeline.generationId;
+    const expectedSegmentIndex = timeline.currentSegmentIndex;
     const speed = Math.max(0.5, Math.min(2.0, timeline.playbackSpeed || 1.0));
     const delayMs = Math.max(1800, Math.round((activeSegment.estimatedDurationMs || 4500) / speed));
     timerRef.current = window.setTimeout(() => {
       api
-        .teachingNext(sessionId, pageId)
+        .teachingNext(reqSession, reqPage, {
+          autoAdvance: true,
+          expectedGenerationId,
+          expectedSegmentIndex,
+        })
         .then((res) => {
+          if (sessionIdRef.current !== reqSession || pageIdRef.current !== reqPage) return;
           if (res.timeline) setTimeline(res.timeline);
         })
         .catch(() => {});
@@ -149,59 +151,90 @@ export function useTeachingTimeline({ sessionId, pageId, onFocusElements }: UseT
     };
   }, [clearClock]);
 
+  const applyIfCurrent = useCallback((reqSession: string, reqPage: string, nextTl: TeachingTimeline | null) => {
+    if (sessionIdRef.current !== reqSession || pageIdRef.current !== reqPage) return;
+    setTimeline(nextTl);
+  }, []);
+
   const play = useCallback(async () => {
-    if (!sessionId || !pageId) return;
-    const res = await api.teachingPlay(sessionId, pageId);
-    setTimeline(res.timeline ?? null);
-  }, [sessionId, pageId]);
+    const sid = sessionIdRef.current;
+    const pid = pageIdRef.current;
+    if (!sid || !pid) return;
+    const res = await api.teachingPlay(sid, pid);
+    applyIfCurrent(sid, pid, res.timeline ?? null);
+  }, [applyIfCurrent]);
 
   const pause = useCallback(
     async (reason = "manual_pause") => {
       clearClock();
       stopBrowserSpeech();
-      if (!sessionId || !pageId) return;
-      const res = await api.teachingPause(sessionId, pageId, reason);
-      setTimeline(res.timeline ?? null);
+      const sid = sessionIdRef.current;
+      const pid = pageIdRef.current;
+      if (!sid || !pid) return;
+      const res = await api.teachingPause(sid, pid, reason);
+      applyIfCurrent(sid, pid, res.timeline ?? null);
     },
-    [sessionId, pageId, clearClock],
+    [clearClock, applyIfCurrent],
   );
 
   const resume = useCallback(async () => {
-    if (!sessionId || !pageId) return;
-    const res = await api.teachingResume(sessionId, pageId);
-    setTimeline(res.timeline ?? null);
-  }, [sessionId, pageId]);
+    const sid = sessionIdRef.current;
+    const pid = pageIdRef.current;
+    if (!sid || !pid) return;
+    const res = await api.teachingResume(sid, pid);
+    applyIfCurrent(sid, pid, res.timeline ?? null);
+  }, [applyIfCurrent]);
 
   const next = useCallback(async () => {
     clearClock();
-    if (!sessionId || !pageId) return;
-    const res = await api.teachingNext(sessionId, pageId);
-    setTimeline(res.timeline ?? null);
-  }, [sessionId, pageId, clearClock]);
+    const sid = sessionIdRef.current;
+    const pid = pageIdRef.current;
+    if (!sid || !pid) return;
+    const res = await api.teachingNext(sid, pid);
+    applyIfCurrent(sid, pid, res.timeline ?? null);
+  }, [clearClock, applyIfCurrent]);
 
   const prev = useCallback(async () => {
     clearClock();
-    if (!sessionId || !pageId) return;
-    const res = await api.teachingPrev(sessionId, pageId);
-    setTimeline(res.timeline ?? null);
-  }, [sessionId, pageId, clearClock]);
+    const sid = sessionIdRef.current;
+    const pid = pageIdRef.current;
+    if (!sid || !pid) return;
+    const res = await api.teachingPrev(sid, pid);
+    applyIfCurrent(sid, pid, res.timeline ?? null);
+  }, [clearClock, applyIfCurrent]);
+
+  const seek = useCallback(
+    async (segmentIndex: number) => {
+      clearClock();
+      const sid = sessionIdRef.current;
+      const pid = pageIdRef.current;
+      if (!sid || !pid) return;
+      const res = await api.teachingSeek(sid, pid, segmentIndex);
+      applyIfCurrent(sid, pid, res.timeline ?? null);
+    },
+    [clearClock, applyIfCurrent],
+  );
 
   const setSpeed = useCallback(
     async (speed: number) => {
-      if (!sessionId || !pageId) return;
-      const res = await api.teachingSetSpeed(sessionId, pageId, speed);
-      setTimeline(res.timeline ?? null);
+      const sid = sessionIdRef.current;
+      const pid = pageIdRef.current;
+      if (!sid || !pid) return;
+      const res = await api.teachingSetSpeed(sid, pid, speed);
+      applyIfCurrent(sid, pid, res.timeline ?? null);
     },
-    [sessionId, pageId],
+    [applyIfCurrent],
   );
 
   const stop = useCallback(async () => {
     clearClock();
     stopBrowserSpeech();
-    if (!sessionId || !pageId) return;
-    const res = await api.teachingStop(sessionId, pageId);
-    setTimeline(res.timeline ?? null);
-  }, [sessionId, pageId, clearClock]);
+    const sid = sessionIdRef.current;
+    const pid = pageIdRef.current;
+    if (!sid || !pid) return;
+    const res = await api.teachingStop(sid, pid);
+    applyIfCurrent(sid, pid, res.timeline ?? null);
+  }, [clearClock, applyIfCurrent]);
 
   const toggleSpeech = useCallback(() => {
     setSpeechEnabled((prevVal) => {
@@ -210,7 +243,6 @@ export function useTeachingTimeline({ sessionId, pageId, onFocusElements }: UseT
     });
   }, []);
 
-  // Hidden future elements during active progressive presentation (without mutating persisted board data)
   const hiddenFutureIds = useMemo(() => {
     if (!timeline || timeline.status === "stopped" || timeline.status === "completed") {
       return new Set<string>();
@@ -229,6 +261,7 @@ export function useTeachingTimeline({ sessionId, pageId, onFocusElements }: UseT
     resume,
     next,
     prev,
+    seek,
     setSpeed,
     stop,
     toggleSpeech,

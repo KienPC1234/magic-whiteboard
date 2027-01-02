@@ -348,6 +348,7 @@ export default function App() {
         setLecture(null);
         setLectureSteps([]);
         setActiveStepId(null);
+        teaching.applyServerTimeline(null);
         setNavigationHistory([]);
         setChatMessages([]);
         setAgentSnap(null);
@@ -442,6 +443,7 @@ export default function App() {
       setLecture(lecRes.lecture);
       setLectureSteps(lecRes.steps);
       setActiveStepId(lecRes.lecture?.currentStepId || lecRes.steps[0]?.stepId || null);
+      teaching.applyServerTimeline(st.teachingTimeline ?? null);
       setNewStepBadge(0);
       if (sessionData) {
         const [chatRes, promptRes, exRes, dashRes] = sessionData;
@@ -502,6 +504,9 @@ export default function App() {
   const handleViewportChange = useCallback((vp: Viewport) => {
     viewportChangeId.current += 1;
     setViewport(vp);
+    if (followRef.current) {
+      setFollowTeacher(false);
+    }
     const sid = sessionRef.current?.id;
     if (!sid) return;
     if (viewportSaveTimer.current) window.clearTimeout(viewportSaveTimer.current);
@@ -1142,6 +1147,12 @@ export default function App() {
     lectureReplayTimers.current = [];
     recordBoardPosition();
     setActiveStepId(step.stepId);
+    if (teaching.timeline && teaching.timeline.status !== "stopped") {
+      const segIdx = teaching.timeline.segments.findIndex((seg) => seg.lectureStepId === step.stepId);
+      if (segIdx >= 0 && segIdx !== teaching.timeline.currentSegmentIndex) {
+        void teaching.seek(segIdx);
+      }
+    }
     void api.patchLectureState(lecture.id, { currentStepId: step.stepId }).catch(() => {});
     const targetIds = [...new Set([...step.highlightIds, ...step.elementIds])];
     let targetElements = elements.filter((element) => !element.hidden && targetIds.includes(element.id));
@@ -1961,9 +1972,8 @@ export default function App() {
                 if (window.innerWidth < 900) setRightOpen(false);
               }).catch((error: Error) => showToast(error.message));
             }}
-            onSubmitExercise={async (exerciseId, answer, method) => {
-              const clientSubmissionId = `sub_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-              const res = await api.submitExercise(exerciseId, answer, method, { clientSubmissionId });
+            onSubmitExercise={async (exerciseId, answer, method, options) => {
+              const res = await api.submitExercise(exerciseId, answer, method, options);
               if (res.exercise) {
                 setExercises((prev) => prev.map((e) => (e.id === res.exercise.id ? res.exercise : e)));
               }

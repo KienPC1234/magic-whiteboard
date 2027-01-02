@@ -217,3 +217,36 @@ def test_interruption_classifier_variants():
     assert classify_interruption("Quay lại đồ thị vừa rồi", has_active_presentation=True) is InterruptionKind.PREVIOUS_SEGMENT
     assert classify_interruption("Tại sao lại chia cho h?", has_active_presentation=True) is InterruptionKind.TEMPORARY_CLARIFICATION
     assert classify_interruption("Cho ví dụ dễ hơn đi", has_active_presentation=True) is InterruptionKind.REPEAT_SIMPLER
+
+    # Domain academic questions must NEVER be hijacked as playback commands
+    for domain_q in (
+        "Tăng tốc độ xe từ 10 m/s lên 20 m/s thì gia tốc bằng bao nhiêu?",
+        "Giải thích thuật toán skip list",
+        "Nếu vật lùi lại 2 mét thì độ dịch chuyển là bao nhiêu?",
+    ):
+        kind = classify_interruption(domain_q, has_active_presentation=True, is_playing=True)
+        assert kind is InterruptionKind.TEMPORARY_CLARIFICATION
+
+    # Inactive/stopped/completed timeline must NOT hijack "Tiếp tục"
+    assert classify_interruption("Tiếp tục đi", has_active_presentation=False) is InterruptionKind.NONE
+
+
+def test_fenced_auto_advance_blocks_stale_timer_after_pause(tmp_path: Path):
+    db = WhiteboardDB(tmp_path / "fenced.db")
+    sid, pid, _ = _setup_lesson_with_steps(db)
+    director = TeachingDirector(db)
+    tl = asyncio.run(director.sync_from_lecture(sid, pid, auto_play=True))
+    assert tl is not None
+    stale_gen = tl.generation_id
+
+    # Pause rotates generation_id
+    asyncio.run(director.pause(sid, pid, reason="manual_pause"))
+
+    # Stale client timer tick with old generation_id must NOT advance segment
+    after_stale = asyncio.run(
+        director.next_segment(sid, pid, auto_advance=True, expected_generation_id=stale_gen, expected_segment_index=0)
+    )
+    assert after_stale is not None
+    assert after_stale.status == "paused"
+    assert after_stale.current_segment_index == 0
+

@@ -416,11 +416,14 @@ class LearningRepoMixin:
     # Evidence-based Misconception Tracking
     # ------------------------------------------------------------------
     def _row_to_misconception(self, r: sqlite3.Row) -> dict[str, Any]:
+        cols = set(r.keys())
         return {
             "id": r["id"],
             "subject": r["subject"],
             "topic": r["topic"],
             "concept": r["concept"],
+            "skillId": r["skill_id"] if "skill_id" in cols else "",
+            "errorCategory": r["error_category"] if "error_category" in cols else "unknown",
             "observedMistake": r["observed_mistake"],
             "evidence": r["evidence"],
             "evidenceCount": int(r["evidence_count"]),

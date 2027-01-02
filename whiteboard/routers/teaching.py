@@ -71,7 +71,14 @@ def build_teaching_router(ctx: AppContext) -> APIRouter:
     async def next_presentation_segment(payload: dict[str, Any] | None = None) -> dict[str, Any]:
         data = payload or {}
         sid, pid = _resolve_session_and_page(data.get("sessionId"), data.get("pageId"))
-        tl = await director.next_segment(sid, pid)
+        raw_idx = data.get("expectedSegmentIndex")
+        tl = await director.next_segment(
+            sid,
+            pid,
+            auto_advance=bool(data.get("autoAdvance", False)),
+            expected_generation_id=str(data["expectedGenerationId"]) if data.get("expectedGenerationId") else None,
+            expected_segment_index=int(raw_idx) if isinstance(raw_idx, int) else None,
+        )
         return {"ok": True, "timeline": tl.to_dict() if tl else None}
 
     @router.post("/api/teaching/prev")

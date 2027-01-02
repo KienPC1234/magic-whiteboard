@@ -81,29 +81,16 @@ def build_learning_router(ctx: AppContext) -> APIRouter:
 
     @router.post("/api/learning/mastery")
     async def upsert_mastery(payload: dict[str, Any]) -> dict[str, Any]:
-        level = int(payload.get("level") or 0)
-        evidence = str(payload.get("evidence") or "").strip()
-        if level >= 3:
-            low = evidence.casefold()
-            passive_only = any(
-                phrase in low
-                for phrase in ("đã giảng", "da giang", "đã xem", "da xem", "watched", "ai explained", "đã nhớ", "da nho")
-            ) and not any(
-                proof in low
-                for proof in ("độc lập", "doc lap", "tự giải", "tu giai", "tự làm", "tu lam", "verified", "independent")
+        try:
+            item = MasteryService(db).record_validated_mastery(
+                subject=str(payload.get("subject") or "Toán học"),
+                topic=str(payload.get("topic") or "Tổng quát"),
+                level=int(payload.get("level") or 0),
+                evidence=str(payload.get("evidence") or ""),
+                last_session_id=payload.get("lastSessionId"),
             )
-            if not evidence or passive_only:
-                raise HTTPException(
-                    400,
-                    "Không thể ghi nhận mức thành thạo >= 3 chỉ từ tiếp cận thụ động hoặc tự báo cáo. Cần bằng chứng tự giải độc lập.",
-                )
-        item = db.upsert_topic_mastery(
-            subject=str(payload.get("subject") or "Toán học"),
-            topic=str(payload.get("topic") or "Tổng quát"),
-            level=level,
-            evidence=evidence,
-            last_session_id=payload.get("lastSessionId"),
-        )
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
         await asyncio.to_thread(sync_memory_markdown, db)
         return {"ok": True, "item": item}
 

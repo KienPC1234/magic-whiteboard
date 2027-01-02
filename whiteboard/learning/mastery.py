@@ -422,21 +422,73 @@ class MasteryService:
                 conn.commit()
                 return self._row_to_skill_mastery(row)
 
+            # Compute distinct independently solved exercises for this skill so
+            # resubmitting the same exercise repeatedly cannot inflate mastery!
+            distinct_indep_ex = int(
+                conn.execute(
+                    """
+                    SELECT COUNT(DISTINCT exercise_id) AS c
+                    FROM exercise_attempts
+                    WHERE session_id = ? AND verdict = 'correct' AND assistance_status = 'independent'
+                      AND skill_ids_json LIKE ?
+                    """,
+                    (session_id, f'%"{skill_id}"%'),
+                ).fetchone()["c"]
+            )
+            distinct_transfer_ex = int(
+                conn.execute(
+                    """
+                    SELECT COUNT(DISTINCT exercise_id) AS c
+                    FROM exercise_attempts
+                    WHERE verdict = 'correct' AND assistance_status = 'independent'
+                      AND exercise_variant IN ('transfer', 'new_representation', 'applied')
+                      AND skill_ids_json LIKE ?
+                    """,
+                    (f'%"{skill_id}"%',),
+                ).fetchone()["c"]
+            )
+            distinct_retention_ex = int(
+                conn.execute(
+                    """
+                    SELECT COUNT(DISTINCT exercise_id) AS c
+                    FROM exercise_attempts
+                    WHERE verdict = 'correct' AND assistance_status = 'independent'
+                      AND assessment_context = 'delayed_retrieval'
+                      AND skill_ids_json LIKE ?
+                    """,
+                    (f'%"{skill_id}"%',),
+                ).fetchone()["c"]
+            )
+            total_distinct_indep_ex = int(
+                conn.execute(
+                    """
+                    SELECT COUNT(DISTINCT exercise_id) AS c
+                    FROM exercise_attempts
+                    WHERE verdict = 'correct' AND assistance_status = 'independent'
+                      AND skill_ids_json LIKE ?
+                    """,
+                    (f'%"{skill_id}"%',),
+                ).fetchone()["c"]
+            )
+
             assisted_cnt = int(row["assisted_count"]) + (0 if is_independent else 1)
             indep_att = int(row["independent_attempt_count"]) + (1 if is_independent else 0)
-            indep_cor = int(row["independent_correct_count"]) + (1 if (is_independent and is_correct) else 0)
-            transfer_cnt = int(row["transfer_count"]) + (1 if ev_type == EvidenceType.TRANSFER else 0)
-            retention_cnt = int(row["retention_count"]) + (1 if ev_type == EvidenceType.DELAYED_INDEPENDENT else 0)
+            indep_cor = max(int(row["independent_correct_count"]), total_distinct_indep_ex)
+            transfer_cnt = max(int(row["transfer_count"]), distinct_transfer_ex)
+            retention_cnt = max(int(row["retention_count"]), distinct_retention_ex)
             exposure_cnt = int(row["exposure_count"])
 
-            # Compute heuristic level strictly from evidence:
-            # Assisted/solution-revealed practice caps at level 2!
+            # Compute heuristic level strictly from distinct exercise evidence:
+            # - Assisted/solution-revealed practice caps at level 2.
+            # - Single exercise retries cannot inflate level 1 -> 3 or 3 -> 5.
             cur_lvl = int(row["level"])
-            if retention_cnt >= 1 and transfer_cnt >= 1 and indep_cor >= 2:
+            if retention_cnt >= 1 and transfer_cnt >= 1 and total_distinct_indep_ex >= 2:
                 next_lvl = 5
-            elif transfer_cnt >= 1 and indep_cor >= 2:
+            elif transfer_cnt >= 1 and total_distinct_indep_ex >= 2:
                 next_lvl = max(cur_lvl, 4)
-            elif indep_cor >= 2 or (indep_cor >= 1 and verdict == "correct" and is_independent and attempt["attemptNumber"] == 1):
+            elif total_distinct_indep_ex >= 2 or (
+                distinct_indep_ex >= 1 and verdict == "correct" and is_independent and attempt["attemptNumber"] == 1
+            ):
                 next_lvl = max(cur_lvl, 3)
             elif assisted_cnt >= 1 and is_correct:
                 next_lvl = max(cur_lvl, 2)
@@ -519,8 +571,9 @@ class MasteryService:
                 ).fetchall()
                 now = utc_now_iso()
                 for row in rows:
-                    row_skill = (row["skill_id"] or "").strip() or normalize_key(row["concept"])
-                    if row_skill != skill_id:
+                    row_skill = (row["skill_id"] or "").strip() or infer_skill_id(row["topic"], row["concept"])[0]
+                    inferred_row_skill = infer_skill_id(row["topic"], row["concept"])[0]
+                    if row_skill != skill_id and inferred_row_skill != skill_id:
                         continue
                     next_status = (
                         MisconceptionStatus.RESOLVED.value
@@ -549,7 +602,7 @@ class MasteryService:
         subj = subject.strip()[:60] or "Toán học"
         top = topic.strip()[:140] or "Tổng quát"
         con = concept.strip()[:140] or top
-        sk = normalize_key(skill_id or con)
+        sk = normalize_key(skill_id) if skill_id.strip() else infer_skill_id(top, con)[0]
         mistake = observed_mistake.strip()[:400]
         ev = evidence.strip()[:1000]
         now = utc_now_iso()
@@ -704,6 +757,87 @@ class MasteryService:
                 )
             conn.commit()
 
+    def record_validated_mastery(
+        self,
+        *,
+        subject: str,
+        topic: str,
+        level: int,
+        evidence: str,
+        last_session_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Single validated entry point for manual/agent topic_mastery writes.
+
+        Rejects level >= 3 unless backed by actual independent attempts in SQLite
+        or explicit independent-assessment evidence (never passive/short/generic text).
+        """
+        lvl = max(0, min(5, int(level)))
+        subj = subject.strip()[:60] or "Toán học"
+        top = topic.strip()[:140] or "Tổng quát"
+        ev = evidence.strip()[:2000]
+        if lvl > 0 and not ev:
+            raise ValueError("Cần ghi rõ bằng chứng từ bài làm hoặc câu trả lời của người học.")
+        if lvl >= 3:
+            low = ev.casefold()
+            has_passive = any(
+                phrase in low
+                for phrase in (
+                    "đã giảng", "da giang", "đã giải thích", "da giai thich",
+                    "đã xem", "da xem", "đã nhớ", "da nho", "nói đã hiểu", "noi da hieu",
+                    "hiểu bài", "hieu bai", "ai explained", "watched", "tổng kết", "tong ket",
+                )
+            )
+            has_strong_proof = any(
+                proof in low
+                for proof in (
+                    "độc lập", "doc lap", "tự làm", "tu lam", "tự giải", "tu giai",
+                    "trả lời đúng", "tra loi dung", "solved independently", "verified", "independent",
+                )
+            )
+            # Check if DB actually has independent correct attempts for this subject/topic
+            with self.db._lock, self.db._connect() as conn:
+                db_attempts = conn.execute(
+                    """
+                    SELECT COUNT(DISTINCT a.exercise_id) AS c
+                    FROM exercise_attempts a
+                    JOIN exercises e ON e.id = a.exercise_id
+                    WHERE a.verdict = 'correct' AND a.assistance_status = 'independent'
+                      AND e.subject = ?
+                    """,
+                    (subj,),
+                ).fetchone()["c"]
+            if has_passive or len(ev) < 16 or (not has_strong_proof and int(db_attempts) == 0):
+                raise ValueError(
+                    "Không thể ghi nhận mức thành thạo >= 3 chỉ từ nhận xét chung, tiếp cận thụ động hay tự báo cáo. "
+                    "Cần bằng chứng người học tự giải đúng độc lập."
+                )
+
+        existing = next(
+            (m for m in self.db.list_topic_mastery(subj) if topics_match(m["topic"], top)),
+            None,
+        )
+        canonical_topic = existing["topic"] if existing else top
+        item = self.db.upsert_topic_mastery(
+            subject=subj,
+            topic=canonical_topic,
+            level=lvl,
+            evidence=ev,
+            last_session_id=last_session_id,
+        )
+        with self.db._lock, self.db._connect() as conn:
+            self._log_evidence_once(
+                conn,
+                evidence_key=f"manual_mastery:{normalize_key(subj)}:{normalize_key(canonical_topic)}:{lvl}:{normalize_key(ev[:60])}",
+                session_id=last_session_id,
+                subject=subj,
+                topic=canonical_topic,
+                skill_id=normalize_key(canonical_topic),
+                evidence_type=EvidenceType.INDEPENDENT_CORRECT if lvl >= 3 else EvidenceType.EXPOSURE,
+                payload={"level": lvl, "evidence": ev[:200]},
+            )
+            conn.commit()
+        return item
+
     def wrapup_session(
         self,
         *,
@@ -742,13 +876,13 @@ class MasteryService:
                         independent_correct_ids.append(ex["id"])
                     else:
                         assisted_correct_ids.append(ex["id"])
-                elif latest["verdict"] == "incorrect":
+                elif latest["verdict"] in ("incorrect", "partially_correct"):
                     incorrect_ids.append(ex["id"])
             else:
                 # Backward compatibility for legacy exercises created before schema v3
                 if ex["verdict"] == "correct":
                     independent_correct_ids.append(ex["id"])
-                elif ex["verdict"] == "incorrect":
+                elif ex["verdict"] in ("incorrect", "partially_correct"):
                     incorrect_ids.append(ex["id"])
 
         lectures = self.db.list_lectures(sess.id)
@@ -808,9 +942,10 @@ class MasteryService:
                 next_level = max(cur_level, 1)
                 evidence = "Đã tiếp cận nội dung bài giảng (chưa có bằng chứng tự giải bài tập cùng chủ đề)."
 
+            canonical_topic = existing["topic"] if existing else topic
             mastery = self.db.upsert_topic_mastery(
                 subject=subject,
-                topic=topic,
+                topic=canonical_topic,
                 level=next_level,
                 evidence=evidence,
                 last_session_id=sess.id,
@@ -821,13 +956,14 @@ class MasteryService:
             (r for r in self.db.list_review_items(due_only=False) if r["subject"] == subject and topics_match(r["topic"], topic)),
             None,
         )
+        review_topic = existing_review["topic"] if existing_review else (existing["topic"] if existing else topic)
         auto_mistakes = mistake_notes or (
             f"Còn {len(incorrect_ids)} bài tập chưa đúng cần xem lại." if incorrect_ids else ""
         )
         if existing_review and int(existing_review["intervalDays"]) > 1 and not incorrect_ids:
             review = self.db.upsert_review_item(
                 subject=subject,
-                topic=topic,
+                topic=review_topic,
                 due_date=existing_review["dueDate"],
                 interval_days=existing_review["intervalDays"],
                 last_result=existing_review["lastResult"],
@@ -838,7 +974,7 @@ class MasteryService:
             due_date = (datetime.now(UTC) + timedelta(days=1)).date().isoformat()
             review = self.db.upsert_review_item(
                 subject=subject,
-                topic=topic,
+                topic=review_topic,
                 due_date=due_date,
                 interval_days=1,
                 last_result="studied",
@@ -878,10 +1014,11 @@ class MasteryService:
             row = conn.execute("SELECT * FROM review_items WHERE id = ?", (review_id,)).fetchone()
             if not row:
                 raise KeyError(f"Review item not found: {review_id}")
-            active_mis = conn.execute(
-                "SELECT COUNT(*) AS c FROM learner_misconceptions WHERE subject = ? AND status != 'resolved'",
+            mis_rows = conn.execute(
+                "SELECT topic FROM learner_misconceptions WHERE subject = ? AND status != 'resolved'",
                 (row["subject"],),
-            ).fetchone()["c"]
+            ).fetchall()
+            active_mis = sum(1 for m in mis_rows if topics_match(m["topic"], row["topic"]))
             next_iv = compute_next_review_interval(
                 current_interval=int(row["interval_days"]),
                 quality=quality,

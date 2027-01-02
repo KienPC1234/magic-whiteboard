@@ -464,3 +464,68 @@ def test_learning_rest_endpoints_assistance_and_attempts(tmp_path: Path, monkeyp
     assert att_res.status_code == 200
     assert len(att_res.json()["attempts"]) == 1
     assert len(att_res.json()["assistanceEvents"]) == 1
+
+
+def test_auditor_regression_bypasses_negation_and_single_exercise_resubmit(tmp_path: Path, monkeypatch):
+    client, _ = _make_client(tmp_path, monkeypatch)
+
+    # 1. Manual mastery endpoint rejects weak/passive/generic evidence for level >= 3
+    for bad_ev in ("ok", "Học sinh nói đã hiểu", "AI đã giảng bài tập này xong"):
+        res = client.post(
+            "/api/learning/mastery",
+            json={"subject": "Toán học", "topic": "Đạo hàm", "level": 5, "evidence": bad_ev},
+        )
+        assert res.status_code == 400
+
+    # 2. Negated full-solution prompts must NOT be classified as WORKED_EXAMPLE
+    ctrl = TeachingController()
+    for prompt in (
+        "Đừng cho mình lời giải chi tiết",
+        "Không cần cho mình đáp án chi tiết",
+        "Đừng đưa đáp án nhé",
+    ):
+        assert ctrl.is_explicit_full_solution_request(prompt) is False
+        assert detect_teaching_mode(prompt) is not TeachingMode.WORKED_EXAMPLE
+
+    # 3. Single exercise repeated resubmissions cannot inflate skill mastery to level 3 or 5
+    db = WhiteboardDB(tmp_path / "single_ex.db")
+    sess = db.create_session("Đạo hàm", subject="Toán học")
+    service = MasteryService(db)
+    ex = db.create_exercise(
+        session_id=sess.id, prompt_md="Tính đạo hàm x^2", subject="Toán học", topic="Đạo hàm", expected_solution="2x"
+    )
+    service.record_exercise_attempt(
+        exercise=ex, student_answer="x", student_method="", verdict="incorrect", feedback="Sai", verified_by_python=True
+    )
+    for variant, ctx_name in (("standard", "practice"), ("transfer", "practice"), ("transfer", "delayed_retrieval")):
+        service.record_exercise_attempt(
+            exercise=ex,
+            student_answer="2x",
+            student_method="",
+            verdict="correct",
+            feedback="Đúng",
+            verified_by_python=True,
+            exercise_variant=variant,
+            assessment_context=ctx_name,
+        )
+    sk = service.list_skill_mastery("Toán học")[0]
+    assert sk["independentCorrectCount"] == 1
+    assert sk["level"] < 3
+
+    # 4. Worked example parser rejects inline mentions, future announcements with '=', and filler prose
+    assert count_substantive_worked_examples("Trong thực tế, ví dụ: xe chạy nhanh; ví dụ: nước chảy mạnh.") == 0
+    assert count_substantive_worked_examples("Ví dụ 1: Chúng ta sẽ giải thích sau về hàm f(x) = x^2 ở phần kế tiếp.") == 0
+    assert count_substantive_worked_examples(
+        "Ví dụ 1: Đây là một đoạn văn bản mô tả rất dài về lịch sử toán học cổ đại mà hoàn toàn không có phép tính hay lời giải cụ thể nào cả."
+    ) == 0
+
+    # 5. Cross-topic misconception does not cap SRS interval of an unrelated topic
+    service.record_misconception(
+        subject="Toán học", topic="Đạo hàm", concept="Quy tắc hàm hợp", observed_mistake="Quên nhân u'"
+    )
+    rev_int = db.upsert_review_item(
+        subject="Toán học", topic="Tích phân", due_date="2027-01-01", interval_days=7, last_result="good"
+    )
+    completed = service.complete_review(rev_int["id"], "good", verified_recall=False)
+    assert completed["intervalDays"] == 14
+

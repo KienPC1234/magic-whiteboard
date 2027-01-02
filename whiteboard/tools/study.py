@@ -10,6 +10,7 @@ from whiteboard.agent.student_interaction import (
     teaching_checkpoint,
 )
 from whiteboard.context import MEMORY_FILES
+from whiteboard.learning import MasteryService
 from whiteboard.learning_sync import read_memory, sync_memory_markdown, write_memory
 from whiteboard.models import new_id
 
@@ -72,50 +73,16 @@ async def record_mastery(call: ToolCall) -> dict[str, Any]:
     agent = call.agent
     args = call.args
     sess = call.session
-    level = int(args.get("level") or 0)
-    evidence = str(args.get("evidence") or "").strip()
-    if level > 0 and not evidence:
-        return {"ok": False, "error": "Cần ghi rõ bằng chứng từ câu trả lời hoặc bài làm của người học."}
-    if level >= 3:
-        low = evidence.casefold()
-        has_passive_marker = any(
-            phrase in low
-            for phrase in (
-                "đã giảng", "da giang", "đã giải thích", "da giai thich",
-                "đã xem", "da xem", "đã nhớ", "da nho",
-                "ai explained", "explained the concept", "watched simulation",
-                "tổng kết", "tong ket",
-            )
+    try:
+        item = MasteryService(agent.db).record_validated_mastery(
+            subject=str(args.get("subject") or sess.subject or "Toán học"),
+            topic=str(args.get("topic") or sess.title),
+            level=int(args.get("level") or 0),
+            evidence=str(args.get("evidence") or ""),
+            last_session_id=agent.session_id,
         )
-        has_independent_proof = any(
-            proof in low
-            for proof in (
-                "độc lập", "doc lap", "tự làm", "tu lam", "tự giải", "tu giai",
-                "bài tập", "bai tap", "trả lời đúng", "tra loi dung",
-                "solved independently", "verified", "independent",
-            )
-        )
-        weak_only = (
-            len(evidence) < 12
-            or (has_passive_marker and not has_independent_proof)
-            or (not has_independent_proof and low in {"correct", "đúng", "dung", "ok"})
-        )
-        if weak_only:
-            return {
-                "ok": False,
-                "error": (
-                    "Không thể đánh dấu mức thành thạo >= 3 chỉ dựa trên việc AI đã giảng, tổng kết hay tự báo cáo. "
-                    "Cần bằng chứng người học tự giải đúng độc lập."
-                ),
-            }
-
-    item = agent.db.upsert_topic_mastery(
-        subject=str(args.get("subject") or sess.subject or "Toán học"),
-        topic=str(args.get("topic") or sess.title),
-        level=level,
-        evidence=evidence[:2000],
-        last_session_id=agent.session_id,
-    )
+    except ValueError as exc:
+        return {"ok": False, "error": str(exc)}
     await asyncio.to_thread(sync_memory_markdown, agent.db)
     return {"ok": True, "mastery": item}
 

@@ -13,7 +13,7 @@ import {
 import { api } from "../api";
 import type { LectureInfo, LectureStep, SimulationActionButton } from "../types";
 import { LectureSidebar } from "./LectureSidebar";
-import { PracticePanel, type ExerciseItem } from "./PracticePanel";
+import { PracticePanel, type ExerciseItem, type ExerciseSubmitOptions } from "./PracticePanel";
 import { SimulationLibrary, type EmbedSimulation } from "./SimulationLibrary";
 
 export type SidebarTab = "lecture" | "chat" | "practice" | "sim" | "docs";
@@ -49,7 +49,7 @@ interface RightPanelProps {
   onEmbedSimulation: EmbedSimulation;
   onOpenImport: () => void;
   onSelectPage: (pageId: string) => void;
-  onSubmitExercise: (exerciseId: string, answer: string, method: string) => Promise<void>;
+  onSubmitExercise: (exerciseId: string, answer: string, method: string, options?: ExerciseSubmitOptions) => Promise<void>;
   onRequestExercises: (difficulty: string) => void;
   onAskExerciseHelp: (ex: ExerciseItem, action: "hint" | "solution" | "similar") => void;
 }

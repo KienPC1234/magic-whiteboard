@@ -244,13 +244,13 @@ _REVIEW_PATTERNS: tuple[re.Pattern[str], ...] = (
 
 
 _NEGATION_PREFIX_RE = re.compile(
-    r"(?:^|\b)(?:đừng|dung|không|khong|chưa|chua)(?:\s+\w+){0,2}\s*$"
+    r"(?:^|\b)(?:đừng|dung|không|khong|chưa|chua)(?:\s+\w+){0,5}\s*$"
 )
 
 _WITHHOLD_ANSWER_RE = re.compile(
     r"\b(?:đừng|dung|không|khong|chưa|chua)\s+"
     r"(?:(?:cần|can|vội|voi|được|duoc)\s+)?"
-    r"(?:(?:cho|nói|noi|tiết lộ|tiet lo)\s+(?:(?:mình|minh|em)\s+)?(?:đáp án|dap an|kết quả|ket qua|lời giải|loi giai)"
+    r"(?:(?:cho|đưa|dua|nói|noi|tiết lộ|tiet lo)\s+(?:(?:mình|minh|em)\s+)?(?:đáp án|dap an|kết quả|ket qua|lời giải|loi giai)"
     r"|(?:giải|giai)\s+(?:hết|het|luôn|luon))\b"
     r"|\bcho\s+(?:mình|minh|em)\s+(?:thử |thu )?tự làm\b|\bcho\s+(?:mình|minh|em)\s+(?:thu )?tu lam\b"
 )
@@ -412,13 +412,11 @@ class TeachingController:
             level = HintLevel(ctx.hint_level)
             lines.append(f"Hint level: {int(level)}/4 ({_HINT_LEVEL_PROMPTS[level]})")
 
-        if ctx.mode in _WITHHOLDING_MODES:
-            withhold = not ctx.allow_full_solution and (ctx.withhold_final_answer or ctx.hint_level < HintLevel.DETAILED)
-            if withhold:
-                lines.append("Answer policy: Withhold the final answer and offer step-by-step hints.")
-            else:
-                lines.append("Answer policy: The full solution is allowed.")
-        elif ctx.allow_full_solution:
+        if ctx.allow_full_solution:
+            lines.append("Answer policy: The full solution is allowed.")
+        elif ctx.withhold_final_answer or (ctx.mode in _WITHHOLDING_MODES and ctx.hint_level < HintLevel.DETAILED):
+            lines.append("Answer policy: Withhold the final answer and offer step-by-step hints.")
+        elif ctx.mode in _WITHHOLDING_MODES:
             lines.append("Answer policy: The full solution is allowed.")
 
         if ctx.student_attempts:

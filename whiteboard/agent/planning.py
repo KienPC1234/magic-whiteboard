@@ -499,25 +499,28 @@ def _extract_graph_requirement(
 
 
 _EXAMPLE_HEADING_RE = re.compile(
-    r"(?:^|\n|\s)(?:#{1,4}\s*)?(?:\*{1,2})?"
+    r"(?:^|\n)\s*(?:#{1,4}\s*)?(?:\*{1,2})?(?:\d+[.)]\s*)?"
     r"(?:vi du(?:\s+(?:mau|thuc te))?|example)"
     r"(?:\s*(?:\d+|mot|hai|ba|bon|nam))?"
-    r"\s*(?:[:.\-–—]|\*{1,2})",
+    r"(?:\s+(?:ve|cho)\b[^\n:]{0,40})?"
+    r"\s*(?:[:.\-–—]|\*{1,2}|\n)",
     re.IGNORECASE,
 )
 _FUTURE_ANNOUNCEMENT_RE = re.compile(
     r"\b(?:se giai thich sau|se trinh bay sau|lat nua|o phan sau|de sau|will explain later|coming next)\b"
 )
 _SUBSTANTIVE_WORKED_SIGNAL_RE = re.compile(
-    r"(?:=|=>|->|≈|\b(?:ta co|suy ra|ap dung|thay|buoc|ket qua|vay|do do|nen|giai|dap so|kiem tra|chung minh|output|return)\b)"
+    r"(?:=|=>|->|≈|\b(?:ta co|suy ra|ap dung|thay\s+\w+|buoc\s+\d+|ket qua|vay\b|do do|dap so|kiem tra|chung minh|output|return)\b)"
 )
 
 
 def count_substantive_worked_examples(text: str) -> int:
-    """Count distinct, substantive worked examples while rejecting bare headings and announcements."""
+    """Count distinct, substantive worked examples while rejecting bare headings, filler, and announcements."""
     if not text or len(text.strip()) < 30:
         return 0
-    normalized = normalize_vietnamese(text)
+    # Preserve newlines when normalizing so line-start example headings are accurately detected
+    lines = [normalize_vietnamese(line) for line in text.splitlines()]
+    normalized = "\n".join(lines)
     matches = list(_EXAMPLE_HEADING_RE.finditer(normalized))
     if not matches:
         return 0
@@ -527,15 +530,13 @@ def count_substantive_worked_examples(text: str) -> int:
     for idx, match in enumerate(matches):
         body_start = match.end()
         body_end = matches[idx + 1].start() if idx + 1 < len(matches) else len(normalized)
-        body = normalized[body_start:body_end].strip(" .:-–—*")
+        body = normalized[body_start:body_end].strip(" .:-–—*\n")
         if len(body) < 30:
             continue
-        has_signal = bool(_SUBSTANTIVE_WORKED_SIGNAL_RE.search(body))
-        if _FUTURE_ANNOUNCEMENT_RE.search(body) and not has_signal:
+        if _FUTURE_ANNOUNCEMENT_RE.search(body):
             continue
-        if not has_signal and len(body) < 90:
+        if not _SUBSTANTIVE_WORKED_SIGNAL_RE.search(body):
             continue
-        # Fingerprint body (first 120 alphanumeric chars) to prevent counting duplicates
         fingerprint = re.sub(r"[^a-z0-9=+-]", "", body)[:120]
         if len(fingerprint) < 16 or fingerprint in seen_fingerprints:
             continue

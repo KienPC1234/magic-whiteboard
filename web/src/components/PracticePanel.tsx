@@ -20,9 +20,16 @@ export interface ExerciseItem {
   createdAt: string;
 }
 
+export interface ExerciseSubmitOptions {
+  clientSubmissionId?: string;
+  hintCount?: number;
+  highestHintLevel?: number;
+  solutionRevealed?: boolean;
+}
+
 interface PracticePanelProps {
   exercises: ExerciseItem[];
-  onSubmitAnswer: (exerciseId: string, answer: string, method: string) => Promise<void>;
+  onSubmitAnswer: (exerciseId: string, answer: string, method: string, options?: ExerciseSubmitOptions) => Promise<void>;
   onRequestExercises: (difficulty: string) => void;
   onAskHelp: (exercise: ExerciseItem, action: "hint" | "solution" | "similar") => void;
   onOpenWrapup?: () => void;
@@ -37,15 +44,34 @@ export const PracticePanel: React.FC<PracticePanelProps> = ({
   const [submittingId, setSubmittingId] = useState<string | null>(null);
   const pending = useRef(false);
   const [revealedHints, setRevealedHints] = useState<Record<string, number>>({});
+  const [solutionViewed, setSolutionViewed] = useState<Record<string, boolean>>({});
+  const submissionKeysRef = useRef<Record<string, { sig: string; id: string }>>({});
 
   const handleSubmit = async (exercise: ExerciseItem) => {
     const answer = (drafts[exercise.id] ?? exercise.studentAnswer).trim();
+    const method = (methods[exercise.id] ?? exercise.studentMethod ?? "").trim();
     if (!answer || pending.current) return;
     pending.current = true;
     setSubmittingId(exercise.id);
     setErrors((previous) => ({ ...previous, [exercise.id]: "" }));
+
+    // Keep the same clientSubmissionId across retries of the exact same answer/method draft
+    const sig = `${answer}\u0000${method}`;
+    let entry = submissionKeysRef.current[exercise.id];
+    if (!entry || entry.sig !== sig) {
+      entry = { sig, id: `sub_${Date.now()}_${Math.random().toString(36).slice(2, 8)}` };
+      submissionKeysRef.current[exercise.id] = entry;
+    }
+
+    const hintCount = revealedHints[exercise.id] || 0;
     try {
-      await onSubmitAnswer(exercise.id, answer, (methods[exercise.id] ?? exercise.studentMethod ?? "").trim());
+      await onSubmitAnswer(exercise.id, answer, method, {
+        clientSubmissionId: entry.id,
+        hintCount,
+        highestHintLevel: hintCount,
+        solutionRevealed: Boolean(solutionViewed[exercise.id]),
+      });
+      delete submissionKeysRef.current[exercise.id];
     } catch {
       setErrors((previous) => ({ ...previous, [exercise.id]: "Chưa gửi được đáp án. Bạn có thể thử lại." }));
     } finally {
@@ -121,6 +147,7 @@ export const PracticePanel: React.FC<PracticePanelProps> = ({
                 }
               }}><Lightbulb size={14} /> {hintCount === 0 ? "Gợi ý" : "Gợi ý tiếp"}</button>
               <button type="button" className="studio-button" onClick={() => {
+                setSolutionViewed((previous) => ({ ...previous, [exercise.id]: true }));
                 void api.recordExerciseAssistance(exercise.id, {
                   eventType: "full_solution",
                   hintLevel: 4,
