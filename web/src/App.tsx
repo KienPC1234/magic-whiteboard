@@ -25,6 +25,9 @@ import { useBoardSocket } from "./hooks/useBoardSocket";
 import { useBoardShortcuts } from "./hooks/useBoardShortcuts";
 import { useStableEvent } from "./hooks/useStableEvent";
 import { useStudentPrompt } from "./hooks/useStudentPrompt";
+import { PresentationControls } from "./features/presentation/PresentationControls";
+import { TeachingCaption } from "./features/presentation/TeachingCaption";
+import { useTeachingTimeline } from "./features/presentation/useTeachingTimeline";
 import { computeFitViewport, computeFocusViewport, computeReadingViewport, getElementBBox, placeBoardWidget } from "./utils/geometry";
 import { findLectureLinks } from "./utils/lectureLinks";
 import { boardMutation, mergeBoardSnapshot, type BoardMutation } from "./utils/boardRealtime";
@@ -279,6 +282,16 @@ export default function App() {
     followTeacher,
     focusElementIds,
     showToast,
+  });
+
+  const teaching = useTeachingTimeline({
+    sessionId: session?.id ?? null,
+    pageId: activePageId,
+    onFocusElements: (ids) => {
+      if (followRef.current && ids.length > 0) {
+        focusElementIds(ids);
+      }
+    },
   });
 
   useEffect(() => {
@@ -768,6 +781,13 @@ export default function App() {
             })
           );
           if (msg.stepId) setActiveStepId(msg.stepId);
+          break;
+        case "teaching_timeline_updated":
+        case "teaching_presentation_state":
+        case "teaching_segment_changed":
+          if (msg.timeline) {
+            teaching.applyServerTimeline(msg.timeline);
+          }
           break;
         case "classroom_status":
           if (msg.agent) {
@@ -1581,7 +1601,13 @@ export default function App() {
             <div className="studio-canvas-wrap">
           <WhiteboardCanvas
             key={activePageId}
-            elements={captureMode && captureAuthorOnly ? replayElements.filter((el) => el.author === "agent" || el.author === "system") : replayElements}
+            elements={
+              captureMode && captureAuthorOnly
+                ? replayElements.filter((el) => el.author === "agent" || el.author === "system")
+                : !captureMode && !replayOpen && teaching.hiddenFutureIds.size > 0
+                  ? replayElements.filter((el) => !teaching.hiddenFutureIds.has(el.id))
+                  : replayElements
+            }
             viewport={viewport}
             background={activePage?.background || "grid"}
             dark={dark}
@@ -1611,6 +1637,45 @@ export default function App() {
             onSimStateChange={canvasUpdateSimulation}
             onElementRenderStatus={handleElementRenderStatus}
           />
+
+          {!captureMode && !replayOpen && teaching.timeline && teaching.timeline.status !== "stopped" && teaching.activeSegment && (
+            <div className="pointer-events-none absolute inset-x-0 bottom-4 z-20 flex flex-col items-center gap-2 px-4">
+              <TeachingCaption
+                timeline={teaching.timeline}
+                segment={teaching.activeSegment}
+                onRespondReflection={(question) => {
+                  void teaching.pause("reflection_response");
+                  setSidebarTab("chat");
+                  setRightOpen(true);
+                  setBoardPrompt(`Về câu hỏi "${question}": `);
+                }}
+              />
+              <PresentationControls
+                timeline={teaching.timeline}
+                speechEnabled={teaching.speechEnabled}
+                followTeacher={followTeacher}
+                onPlay={() => void teaching.play()}
+                onPause={() => void teaching.pause("manual_pause")}
+                onResume={() => void teaching.resume()}
+                onPrev={() => void teaching.prev()}
+                onNext={() => void teaching.next()}
+                onSetSpeed={(speed) => void teaching.setSpeed(speed)}
+                onToggleSpeech={teaching.toggleSpeech}
+                onAskQuestion={() => {
+                  void teaching.pause("student_question");
+                  setSidebarTab("chat");
+                  setRightOpen(true);
+                }}
+                onRestoreFollow={() => {
+                  setFollowTeacher(true);
+                  if (teaching.activeSegment?.elementIds.length) {
+                    focusElementIds(teaching.activeSegment.elementIds);
+                  }
+                }}
+                onStop={() => void teaching.stop()}
+              />
+            </div>
+          )}
 
           {!captureMode && !loadingBoard && !replayOpen && tool === "select" && selectedElement && contextBox &&
             selectedElement.type !== "simulation" && selectedElement.type !== "graph" &&
@@ -1897,7 +1962,8 @@ export default function App() {
               }).catch((error: Error) => showToast(error.message));
             }}
             onSubmitExercise={async (exerciseId, answer, method) => {
-              const res = await api.submitExercise(exerciseId, answer, method);
+              const clientSubmissionId = `sub_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+              const res = await api.submitExercise(exerciseId, answer, method, { clientSubmissionId });
               if (res.exercise) {
                 setExercises((prev) => prev.map((e) => (e.id === res.exercise.id ? res.exercise : e)));
               }

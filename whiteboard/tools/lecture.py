@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING, Any
 
 from whiteboard.models import ExplanationBlock, LectureStepCreate
 from whiteboard.pedagogy.teaching_prompt import title_revision_needed
+from whiteboard.teaching import TeachingDirector
 
 if TYPE_CHECKING:
     from .executor import ToolCall
@@ -73,6 +74,11 @@ async def add_lecture_step(call: ToolCall) -> dict[str, Any]:
     )
     step = agent.db.add_lecture_step(lec_id, step_payload)
     await agent.broadcast({"type": "lecture_step_added", "lectureId": lec_id, "step": step.model_dump()})
+    await TeachingDirector(agent.db, agent.broadcast).sync_from_lecture(
+        agent.session_id,
+        lecture.pageId,
+        auto_play=True,
+    )
     return {"ok": True, "stepId": step.stepId}
 
 
@@ -109,13 +115,19 @@ async def link_lecture_elements(call: ToolCall) -> dict[str, Any]:
     lec_id = str(args.get("lectureId") or "")
     step_id = str(args.get("stepId") or "")
     el_ids = [str(x) for x in (args.get("elementIds") or [])]
-    if agent.db.get_lecture(lec_id).sessionId != agent.session_id:
+    lecture = agent.db.get_lecture(lec_id)
+    if lecture.sessionId != agent.session_id:
         return {"ok": False, "error": f"Lecture not found: {lec_id}"}
     live_ids = {el.id for el in agent.db.get_visible_elements_by_ids(agent.session_id, el_ids)}
     if live_ids != set(el_ids):
         return {"ok": False, "error": "Một số đối tượng không còn trên bảng hoặc không thuộc bài học này."}
     updated = agent.db.append_lecture_step_elements(lec_id, step_id, el_ids)
     await agent.broadcast({"type": "lecture_step_updated", "lectureId": lec_id, "step": updated.model_dump()})
+    await TeachingDirector(agent.db, agent.broadcast).sync_from_lecture(
+        agent.session_id,
+        lecture.pageId,
+        auto_play=False,
+    )
     return {"ok": True, "lectureId": lec_id, "stepId": step_id, "elementIds": updated.elementIds}
 
 

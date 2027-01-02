@@ -15,7 +15,8 @@ from ..llm_config import (
     mask_llm_config,
     save_llm_config,
 )
-from ..models import BBox
+from ..models import BBox, new_id
+from ..teaching import TeachingDirector
 
 
 class ChatRequest(BaseModel):
@@ -200,6 +201,41 @@ def build_classroom_router(ctx: AppContext) -> APIRouter:
                     context["mathSources"] = [element.mathSource for element in elements if element.mathSource]
                 if elements and "selectionBox" not in context and sess.selectionBox:
                     context["selectionBox"] = sess.selectionBox.model_dump()
+            if pid:
+                director = TeachingDirector(db, hub.broadcast)
+                interruption = await director.handle_student_message(sess.id, pid, prompt)
+                if interruption.get("handledDirectly"):
+                    rid = payload.requestId or new_id("req")
+                    user_msg = db.add_chat_message(
+                        sess.id,
+                        role="user",
+                        content=prompt,
+                        request_id=rid,
+                        status="completed",
+                        context={"pageId": pid, "interruptionKind": interruption["interruptionKind"]},
+                    )
+                    reply_msg = db.add_chat_message(
+                        sess.id,
+                        role="assistant",
+                        content=str(interruption.get("assistantReply") or "Đã cập nhật trạng thái bài giảng."),
+                        request_id=rid,
+                        status="completed",
+                        context={"pageId": pid, "interruptionKind": interruption["interruptionKind"]},
+                    )
+                    await hub.broadcast({"type": "chat_message", "sessionId": sess.id, "message": user_msg})
+                    await hub.broadcast({"type": "chat_message", "sessionId": sess.id, "message": reply_msg})
+                    return {
+                        "ok": True,
+                        "requestId": rid,
+                        "handledDirectly": True,
+                        "interruptionKind": interruption["interruptionKind"],
+                        "userMessage": user_msg,
+                        "assistantMessage": reply_msg,
+                        "timeline": interruption.get("timeline"),
+                        "agent": agent_mgr.get(sess.id).snapshot(),
+                    }
+                if interruption.get("presentationContext"):
+                    context["presentationContext"] = interruption["presentationContext"]
             try:
                 return await agent_mgr.get(sess.id).enqueue_message(
                     prompt,
