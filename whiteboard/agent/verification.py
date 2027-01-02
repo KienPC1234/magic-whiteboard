@@ -67,12 +67,17 @@ class VerificationReport:
     checks: list[VerificationCheck] = field(default_factory=list)
     issues: list[str] = field(default_factory=list)
     progress_summary: list[dict[str, Any]] = field(default_factory=list)
+    spatial_issues: list[SpatialIssue] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "status": self.status,
             "issues": self.issues,
             "progressSummary": self.progress_summary,
+            "spatialIssues": [
+                {"kind": s.kind, "elementIds": list(s.element_ids), "detail": s.detail}
+                for s in self.spatial_issues
+            ],
             "checks": [
                 {
                     "level": c.level,
@@ -91,6 +96,7 @@ def verify_plan_completion(
     assistant_text: str = "",
     paused_for_student: bool = False,
     cancelled: bool = False,
+    page_elements: list[BoardElement] | None = None,
 ) -> VerificationReport:
     """Evaluate structural, content, and rendering evidence for a TaskPlan."""
     if assistant_text:
@@ -197,10 +203,15 @@ def verify_plan_completion(
         )
         issues.append(f"Phần tử chưa hiển thị ổn định: {', '.join(untracked_failures)}.")
 
+    spatial_issues = check_spatial_health(page_elements) if page_elements else []
+    for sp in spatial_issues:
+        checks.append(VerificationCheck("spatial", ",".join(sp.element_ids), False, sp.detail))
+
     status = plan.overall_status()
     return VerificationReport(
         status=status,
         checks=checks,
         issues=issues,
         progress_summary=plan.progress_summary(),
+        spatial_issues=spatial_issues,
     )

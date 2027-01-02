@@ -183,6 +183,21 @@ def build_learning_router(ctx: AppContext) -> APIRouter:
             feedback=feedback,
             verified_by_python=verified_by_python,
         )
+        topic_label = (ex.get("topic") or "Bài tập").strip()
+        subject_label = (ex.get("subject") or "Toán học").strip()
+        if verdict == "incorrect":
+            db.record_misconception(
+                subject=subject_label,
+                topic=topic_label,
+                concept=topic_label,
+                observed_mistake=f"Trả lời '{student_answer[:120]}' chưa khớp cho bài: {ex['promptMd'][:140]}",
+                evidence=feedback[:300],
+                session_id=ex["sessionId"],
+            )
+        elif verdict == "correct":
+            for item in db.list_misconceptions(subject=subject_label, limit=20):
+                if item["status"] != "resolved" and item["topic"].lower() == topic_label.lower():
+                    db.resolve_misconception(item["id"], evidence=f"Tự giải đúng bài tập {exercise_id}.")
         await hub.broadcast({"type": "exercise_updated", "sessionId": ex["sessionId"], "exercise": updated})
         response: dict[str, Any] = {"ok": True, "exercise": updated}
         if verification_payload is not None:

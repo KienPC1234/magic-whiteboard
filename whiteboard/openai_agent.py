@@ -27,7 +27,7 @@ from .agent.finalization import (
     determine_terminal_status,
 )
 from .agent.orchestrator import AgentOrchestrator
-from .agent.planning import TaskPlan
+from .agent.planning import TaskPlan, is_plan_adaptation
 from .agent.render_wait import broadcast_board_render_events
 from .agent.streaming import DeltaFlusher
 from .agent.student_interaction import (
@@ -386,7 +386,10 @@ class OpenAICompatAgentSession:
 
             context_started_at = time.monotonic()
             adaptive_tools = cfg.get("adaptiveTools", True) is not False
-            if not req.context.get("resumedFromPromptId") and infer_teaching_intent(req.raw_prompt, req.context) == TeachingIntent.CONTINUE_LESSON:
+            if not req.context.get("resumedFromPromptId") and (
+                infer_teaching_intent(req.raw_prompt, req.context) == TeachingIntent.CONTINUE_LESSON
+                or is_plan_adaptation(req.raw_prompt)
+            ):
                 previous = self.db.get_partial_checkpoint(self.session_id, req.context.get("pageId"), req.user_msg_id)
                 req.context.update(previous)
             if (not req.context.get("originalGoal") and is_document_turn(req.raw_prompt, req.context)
@@ -589,9 +592,15 @@ class OpenAICompatAgentSession:
                         highlightIds=pending_teaching_visuals,
                     ))
                     await self.broadcast({"type": "lecture_step_added", "lectureId": created_lecture_id, "step": step.model_dump()})
+            page_elements = (
+                self.db.get_elements(init_page_id)
+                if init_page_id and round_state.state_revision > 0
+                else None
+            )
             verification = verify_plan_completion(
                 plan,
                 assistant_text=self.active_text_buf,
+                page_elements=page_elements,
             )
             lesson_limited, db_status, done_status = determine_terminal_status(
                 plan,
@@ -631,6 +640,8 @@ class OpenAICompatAgentSession:
             metrics["status"] = db_status
             metrics["verificationStatus"] = verification.status
             metrics["progressSummary"] = verification.progress_summary
+            if verification.spatial_issues:
+                metrics["spatialIssues"] = len(verification.spatial_issues)
             await self.broadcast(
                 {
                     "type": "chat_done",

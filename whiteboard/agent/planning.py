@@ -160,13 +160,26 @@ def extract_requested_expressions(raw_prompt: str) -> tuple[str, ...]:
 
 
 def _normalize_expr(expr: str) -> str:
-    return (
+    cleaned = (
         str(expr or "")
         .replace("²", "^2")
         .replace("³", "^3")
         .replace("**", "^")
         .replace(" ", "")
         .lower()
+    )
+    return re.sub(r"^(?:y|[fgh]\(x\))=", "", cleaned)
+
+
+def is_plan_adaptation(prompt: str) -> bool:
+    """Return True when a follow-up modifies quantity or constraints of an active partial task."""
+    normalized = normalize_vietnamese(prompt)
+    return bool(
+        re.search(
+            r"\b(?:thoi chi can|chi can|giam xuong|rut gon con|bo phan chung minh|khong can chung minh|"
+            r"dung dua dap an|khong can dap an|giai day du luon|cho dap an luon)\b",
+            normalized,
+        )
     )
 
 

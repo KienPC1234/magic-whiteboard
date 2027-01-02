@@ -383,3 +383,119 @@ def test_negative_instruction_preserves_existing_visual():
     assert intent == TeachingIntent.EDIT_BOARD
     plan = TaskPlan.for_turn(prompt, {"activeSimStates": {"sim1": {"simKey": "matter-scene"}}}, intent)
     assert plan.constraints.get("preserveExisting") is True
+
+
+# ---------------------------------------------------------------------------
+# Audit regression tests for newly discovered production defects
+# ---------------------------------------------------------------------------
+
+
+def test_add_plot_curve_labels_with_y_prefix_satisfy_expected_expressions():
+    plan = TaskPlan.for_turn("Vẽ đồ thị y=x² và y=x³ trên cùng hệ trục.", {}, TeachingIntent.VISUALIZE)
+    plan.observe("add_plot", "{}", {
+        "ok": True,
+        "elementId": "pl1",
+        "persisted": True,
+        "rendered": True,
+        "renderStatus": "rendered",
+        "revision": 1,
+        "curves": ["y = x²", "y = x³"],
+    })
+    assert not plan.steps[0].missing_expressions
+    assert not plan.remaining
+
+
+def test_mid_task_quantity_reduction_loads_partial_checkpoint_end_to_end(tmp_path: Path, monkeypatch):
+    db = WhiteboardDB(tmp_path / "adapt.db")
+    session = db.ensure_default_session()
+    page = session.activePageId
+
+    turns = iter([
+        _tool_turn([
+            ("c1", "create_exercise", {"promptMd": "Bài 1: Đạo hàm của x^2"}),
+            ("c2", "create_exercise", {"promptMd": "Bài 2: Đạo hàm của x^3"}),
+        ]),
+        _text_turn("Đã tạo 2 bài đầu."),
+        _text_turn("Gửi Tiếp tục nếu muốn thêm."),
+        # User says "Thôi chỉ cần 2 bài." -> no new exercises needed
+        _text_turn("Đã giữ 2 bài tập như bạn yêu cầu."),
+    ])
+
+    def stream(_):
+        return _sse_response(next(turns))
+
+    async def broadcast(_):
+        pass
+
+    real_async_client = httpx.AsyncClient
+    monkeypatch.setattr(
+        openai_agent.httpx, "AsyncClient", lambda **_: real_async_client(transport=httpx.MockTransport(stream))
+    )
+    monkeypatch.setattr(openai_agent, "load_llm_config", lambda: {"apiKey": "mock", "maxSteps": 6})
+    monkeypatch.setattr(openai_agent, "resolve_api_key", lambda _: "mock")
+
+    async def run():
+        agent = openai_agent.OpenAICompatAgentSession(session.id, db, broadcast)
+        await agent.enqueue_message("Cho mình 5 bài tập về đạo hàm.", context={"pageId": page})
+        await agent._runner
+        assert db.list_chat_messages(session.id)[-1]["status"] == "partial"
+        assert len(db.list_exercises(session.id)) == 2
+
+        await agent.enqueue_message("Thôi chỉ cần 2 bài.", context={"pageId": page})
+        await agent._runner
+        assert db.list_chat_messages(session.id)[-1]["status"] == "completed"
+        assert len(db.list_exercises(session.id)) == 2
+
+    asyncio.run(run())
+
+
+def test_numbered_worked_example_intent_routes_properly():
+    i1 = infer_teaching_intent("Cho mình 1 ví dụ về đạo hàm.", {})
+    assert i1 == TeachingIntent.WORKED_EXAMPLE
+    p1 = TaskPlan.for_turn("Cho mình 1 ví dụ về đạo hàm.", {}, i1)
+    assert any(s.kind == "worked_example" and s.expected_count == 1 for s in p1.steps)
+
+    i3 = infer_teaching_intent("Cho mình 3 ví dụ về tích phân.", {})
+    assert i3 == TeachingIntent.WORKED_EXAMPLE
+    p3 = TaskPlan.for_turn("Cho mình 3 ví dụ về tích phân.", {}, i3)
+    assert any(s.kind == "worked_example" and s.expected_count == 3 for s in p3.steps)
+
+
+def test_submit_exercise_endpoint_records_and_resolves_misconceptions(tmp_path: Path):
+    from types import SimpleNamespace
+
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from whiteboard.realtime import ConnectionHub
+    from whiteboard.routers.learning import build_learning_router
+
+    db = WhiteboardDB(tmp_path / "router-mis.db")
+    session = db.ensure_default_session()
+    ex = db.create_exercise(
+        session_id=session.id,
+        prompt_md="Tính đạo hàm của x^2",
+        subject="Toán học",
+        topic="Đạo hàm",
+        expected_solution="2*x",
+    )
+    app = FastAPI()
+    ctx = SimpleNamespace(db=db, hub=ConnectionHub())
+    app.include_router(build_learning_router(ctx))  # type: ignore[arg-type]
+    client = TestClient(app)
+
+    r1 = client.post(f"/api/learning/exercises/{ex['id']}/submit", json={"answer": "x"})
+    assert r1.status_code == 200 and r1.json()["exercise"]["verdict"] == "incorrect"
+    mis = db.list_misconceptions(subject="Toán học")
+    assert len(mis) == 1 and mis[0]["status"] == "observed"
+
+    r2 = client.post(f"/api/learning/exercises/{ex['id']}/submit", json={"answer": "x^2"})
+    assert r2.status_code == 200 and r2.json()["exercise"]["verdict"] == "incorrect"
+    mis = db.list_misconceptions(subject="Toán học")
+    assert mis[0]["status"] == "needs_review" and mis[0]["evidenceCount"] == 2
+
+    r3 = client.post(f"/api/learning/exercises/{ex['id']}/submit", json={"answer": "2*x"})
+    assert r3.status_code == 200 and r3.json()["exercise"]["verdict"] == "correct"
+    mis = db.list_misconceptions(subject="Toán học")
+    assert mis[0]["status"] == "resolved"
+

@@ -43,7 +43,7 @@ _REQUESTS = (
     (TeachingIntent.NEW_TOPIC, r"\b(?:day (?:minh|em|toi) (?:ve |hoc )?|giang (?:bai|ve|cho (?:minh|em|toi))|hoc\b.{0,40}\btu dau|teach me)\b"),
     (TeachingIntent.WHY_QUESTION, r"^(?:(?:minh muon biet|giai thich) )?(?:tai sao|vi sao|sao (?!chep\b)|why)\b"),
     (TeachingIntent.VISUALIZE, r"\b(?:(?:ve|chen|tao|hien thi) (?:minh |giup minh |mot )?(?:do thi|hinh|so do|mo phong)|(?:bang|qua) (?:hinh ve|do thi|mo phong)|minh hoa|visualize|plot|mermaid)\b"),
-    (TeachingIntent.WORKED_EXAMPLE, r"\b(?:vi du (?:mau|thuc te|thu)|(?:cho|lay|xem) (?:minh |em |mot )*(?:vi du|loi giai)|giai bang cach khac|worked example)\b"),
+    (TeachingIntent.WORKED_EXAMPLE, r"\b(?:vi du (?:mau|thuc te|thu)|(?:cho|lay|xem) (?:minh |em |toi )*(?:(?:\d{1,2}|mot|hai|ba|bon|nam|vai) )*(?:vi du|loi giai)|giai bang cach khac|worked example)\b"),
     (TeachingIntent.CONCEPT_DEEP_DIVE, r"\b(?:chua hieu|giai thich (?:ky|sau|ro hon|de hieu hon|tung buoc)|giang (?:ky|chi tiet)|chung minh|phai lam the nao)\b"),
     (TeachingIntent.SOLVE_PROBLEM, r"\b(?:giai (?:het|chi tiet|luon|(?:giup|ho) (?:minh|em)?|bai|phuong trinh|he phuong trinh)|loi giai day du|solve)\b|^(?:(?:hay |giup (?:minh|em) |tinh giup (?:minh|em) ))?(?:tinh\s+(?!chat\b)|tim\s+(?:gia tri|nghiem)\b)"),
     (TeachingIntent.QUICK_EXPLANATION, r"\b(?:la gi|nghia la sao|the nao la|dinh nghia|ngan gon|tom tat|what is)\b"),
